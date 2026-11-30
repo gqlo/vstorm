@@ -110,10 +110,10 @@ def _hdb_payload(
         "workload_kind": "hammerdb",
         "status": status,
         "error_message": None if status == "ok" else "hammerdb failed",
+        # Real producer emits only hdb_start/hdb_stop (no generic aliases); the
+        # collector must recognize them for hammerdb durations.
         "hdb_start": "2026-07-22T05:50:50Z",
         "hdb_stop": "2026-07-22T05:52:00Z",
-        "started_at": "2026-07-22T05:50:50Z",
-        "stopped_at": "2026-07-22T05:52:00Z",
         "reported_at": "2026-07-22T05:52:03Z",
         "boot_timestamp": "2026-07-22T05:50:25Z",
         "hostname": vm,
@@ -2044,6 +2044,92 @@ class TestGenericMetrics(unittest.TestCase):
             json.loads(row["metrics_json"]),
             {"iops": 500.0, "bw_bytes": 2048.0, "lat_ns": 900.0},
         )
+
+    def test_ingest_hammerdb_recognizes_hdb_timestamps(self) -> None:
+        # Producer emits hdb_start/hdb_stop (no generic aliases); the collector
+        # must index them so hammerdb runs get a duration.
+        self.store.ingest(_hdb_payload(batch_id="gt1"))
+        row = self.store._conn.execute(
+            "SELECT started_at, stopped_at FROM results WHERE batch_id = 'gt1'"
+        ).fetchone()
+        self.assertEqual(row["started_at"], wr._coerce_unix("2026-07-22T05:50:50Z"))
+        self.assertEqual(row["stopped_at"], wr._coerce_unix("2026-07-22T05:52:00Z"))
+
+    def test_error_count_uses_generic_rc(self) -> None:
+        # status 'ok' but a nonzero generic rc must still count as a failure.
+        self.store.ingest(_hdb_payload(batch_id="gr1", hdb_rc=2, status="ok"))
+        row = self.store._conn.execute(
+            "SELECT error_count FROM batches WHERE batch_id = 'gr1'"
+        ).fetchone()
+        self.assertEqual(row["error_count"], 1)
+
+    def test_status_fallback_from_rc(self) -> None:
+        # No status/agent_state: fall back to the generic rc, not fio_rc.
+        base = {
+            "schema_version": 1,
+            "record_type": "result",
+            "source": "guest",
+            "workload_kind": "hammerdb",
+            "vm_name": "vm1",
+            "cycle": 1,
+        }
+        self.store.ingest({**base, "batch_id": "gs1", "hdb_rc": 0})
+        self.store.ingest({**base, "batch_id": "gs2", "hdb_rc": 5})
+        ok = self.store._conn.execute(
+            "SELECT status FROM results WHERE batch_id = 'gs1'"
+        ).fetchone()
+        bad = self.store._conn.execute(
+            "SELECT status FROM results WHERE batch_id = 'gs2'"
+        ).fetchone()
+        self.assertEqual(ok["status"], "ok")
+        self.assertEqual(bad["status"], "error")
+
+    def test_non_finite_metrics_omitted(self) -> None:
+        self.assertEqual(
+            wr.extract_metrics("hammerdb", {"tpm": float("inf"), "nopm": 5}),
+            {"nopm": 5.0},
+        )
+        self.assertEqual(
+            wr.aggregate_metric_bags([{"tpm": float("nan")}, {"tpm": 10.0}]),
+            {"tpm": {"avg": 10.0, "p50": 10.0, "p99": 10.0}},
+        )
+
+    def test_backfill_batch_metrics_json_cold_start(self) -> None:
+        self.store.ingest(_hdb_payload(batch_id="gc1", vm="vm1", tpm=100.0, nopm=40.0))
+        self.store.ingest(_hdb_payload(batch_id="gc1", vm="vm2", tpm=300.0, nopm=60.0))
+        # Simulate an upgrade: clear the denormalized columns so the cold-start
+        # backfill path recomputes them.
+        self.store._conn.execute(
+            "UPDATE batches SET batch_metrics_json = NULL, list_sort_at = NULL"
+        )
+        self.store._conn.commit()
+        self.store._backfill_batch_list_stats_columns()
+        agg = self._batch_metrics("gc1")
+        self.assertEqual(agg["tpm"]["avg"], 200.0)
+        self.assertEqual(agg["nopm"]["avg"], 50.0)
+
+    def test_backfill_batch_metrics_json_null_without_metrics(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "result",
+                "source": "guest",
+                "workload_kind": "stress-ng",
+                "status": "ok",
+                "batch_id": "gc2",
+                "vm_name": "vm1",
+                "cycle": 1,
+            }
+        )
+        self.store._conn.execute(
+            "UPDATE batches SET batch_metrics_json = NULL, list_sort_at = NULL"
+        )
+        self.store._conn.commit()
+        self.store._backfill_batch_list_stats_columns()
+        row = self.store._conn.execute(
+            "SELECT batch_metrics_json FROM batches WHERE batch_id = 'gc2'"
+        ).fetchone()
+        self.assertIsNone(row["batch_metrics_json"])
 
 
 if __name__ == "__main__":

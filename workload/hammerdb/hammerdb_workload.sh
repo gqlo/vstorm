@@ -276,11 +276,15 @@ PY
         return 1
     fi
 
+    # Spool under a unique per-run name so one run cannot overwrite or discard
+    # another run's pending result (the results dir persists across boots).
+    local spool_file="${pending_dir}/${JOB_NAME}-${reported_at_unix}-$$.json"
+
     # Without curl we cannot POST, but the payload is already built -- spool it so
     # a later run (or manual collection) can still recover the result.
     if ! command -v curl &>/dev/null; then
         echo "curl missing; spooling result payload for later POST"
-        cp -f "$payload_file" "${pending_dir}/${JOB_NAME}-payload.json" 2>/dev/null || \
+        cp -f "$payload_file" "$spool_file" 2>/dev/null || \
             echo "ERROR: failed to spool $payload_file into $pending_dir" >&2
         return 0
     fi
@@ -297,11 +301,10 @@ PY
     shopt -u nullglob
 
     if _post_payload_file "$payload_file" "Result ($status)"; then
-        rm -f "${pending_dir}/${JOB_NAME}-payload.json"
         return 0
     fi
 
-    if ! cp -f "$payload_file" "${pending_dir}/${JOB_NAME}-payload.json"; then
+    if ! cp -f "$payload_file" "$spool_file"; then
         echo "ERROR: failed to spool $payload_file into $pending_dir" >&2
     fi
     echo "Collector unreachable; payload spooled under $pending_dir"
@@ -372,6 +375,10 @@ else
     if ! grep -qiE 'schema complete|all virtual users complete' "$HDB_BUILD_LOG" \
         || grep -qiE 'error in virtual user|fatal error|could not|failed to' "$HDB_BUILD_LOG"; then
         echo "HammerDB build did not complete cleanly; not running benchmark" >&2
+        # Report a terminal error so the collector doesn't leave this VM stuck at
+        # "running" (post_agent_heartbeat running fired earlier). The benchmark
+        # never runs here, so there is no result payload to post.
+        post_agent_heartbeat error || true
         exit 1
     fi
     mkdir -p "$(dirname "$BUILD_MARKER")"
@@ -379,7 +386,10 @@ else
 fi
 
 # Run the timed benchmark. Point HammerDB's TMP at HDB_RESULTS_DIR so `jobs save`
-# (in run.tcl) writes hdb_<jobid>.json where we can find it.
+# (in run.tcl) writes hdb_<jobid>.json where we can find it. Clear stale reports
+# from prior runs first (the results dir persists across boots) so the report we
+# pick up below is unambiguously this run's, not an earlier one's.
+rm -f "$HDB_RESULTS_DIR"/hdb_*.json
 started_at=$(date -u +%s)
 run_rc=0
 TMP="$HDB_RESULTS_DIR" TEMP="$HDB_RESULTS_DIR" \

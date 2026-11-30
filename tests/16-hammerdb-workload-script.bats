@@ -167,7 +167,6 @@ _hdb_cleanup() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"POST failed"* || "$output" == *"Collector unreachable"* ]]
     local payload="$HDB_RESULTS_DIR/tproc-c-payload.json"
-    local pending="$HDB_RESULTS_DIR/pending/tproc-c-payload.json"
     [[ -f "$payload" ]]
     grep -q '"record_type": "result"' "$payload"
     grep -q '"workload_kind": "hammerdb"' "$payload"
@@ -175,6 +174,36 @@ _hdb_cleanup() {
     grep -q '"nopm": 12345' "$payload"
     grep -q '"tpm": 67890' "$payload"
     grep -q '"hammerdb_report"' "$payload"
-    [[ -f "$pending" ]]
+    # Spooled under a unique per-run name, not the shared JOB_NAME path.
+    [[ -n "$(ls "$HDB_RESULTS_DIR"/pending/*.json 2>/dev/null)" ]]
+    [[ ! -f "$HDB_RESULTS_DIR/pending/tproc-c-payload.json" ]]
+    _hdb_cleanup
+}
+
+@test "HDB: failed rebuild clears the stale marker so the next run rebuilds" {
+    _hdb_prepare
+    # Marker claims the 4-warehouse schema is already built.
+    printf 'db=pg warehouses=4\n' > "$HDB_BUILD_MARKER"
+    # Force a rebuild (config changed to 20) whose build log fails validation.
+    export HDB_WAREHOUSES=20
+    export HDB_MOCK_BUILD_OUT="Vuser 1:fatal error during build"
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"did not complete cleanly"* ]]
+    # Marker removed before DROP, so reverting to warehouses=4 cannot skip the build.
+    [[ ! -f "$HDB_BUILD_MARKER" ]]
+    _hdb_cleanup
+}
+
+@test "HDB: build failure reports a terminal error status to the collector" {
+    _hdb_prepare
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
+    export VSTORM_BATCH_ID="hdbtest"
+    export RESULT_RETRY=1 RESULT_TIMEOUT=1
+    export HDB_MOCK_BUILD_OUT="Vuser 1:fatal error during build"
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    # An error heartbeat is emitted (POST attempted) so the VM isn't stuck "running".
+    [[ "$output" == *"Agent heartbeat (error)"* ]]
     _hdb_cleanup
 }

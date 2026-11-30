@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import mimetypes
 import re
 import shutil
@@ -246,12 +247,9 @@ def _fio_metric_bag(payload: dict[str, Any]) -> dict[str, float]:
     """fio metrics as a named bag: iops, bw_bytes, lat_ns (omit missing)."""
     iops, bw, lat = extract_fio_metrics(payload)
     bag: dict[str, float] = {}
-    if iops is not None:
-        bag["iops"] = iops
-    if bw is not None:
-        bag["bw_bytes"] = bw
-    if lat is not None:
-        bag["lat_ns"] = lat
+    for name, val in (("iops", iops), ("bw_bytes", bw), ("lat_ns", lat)):
+        if val is not None and math.isfinite(val):
+            bag[name] = val
     return bag
 
 
@@ -263,9 +261,11 @@ def _hammerdb_metric_bag(payload: dict[str, Any]) -> dict[str, float]:
         if val is None:
             continue
         try:
-            bag[key] = float(val)
+            num = float(val)
         except (TypeError, ValueError):
-            pass
+            continue
+        if math.isfinite(num):
+            bag[key] = num
     return bag
 
 
@@ -344,6 +344,7 @@ def aggregate_metric_bags(
             float(bag[name])
             for bag in bags
             if isinstance(bag.get(name), (int, float))
+            and math.isfinite(bag[name])
         )
         if not vals:
             continue
@@ -598,8 +599,8 @@ class Store:
         now = int(time.time())
         # Prefer ISO strings (…Z / offset); accept legacy *_unix ints.
         reported_at = _payload_unix(payload, "reported_at", "reported_at_unix") or now
-        started_at = _payload_unix(payload, "fio_start", "started_at", "fio_start_unix")
-        stopped_at = _payload_unix(payload, "fio_stop", "stopped_at", "fio_stop_unix")
+        started_at = _payload_unix(payload, "fio_start", "hdb_start", "started_at", "fio_start_unix")
+        stopped_at = _payload_unix(payload, "fio_stop", "hdb_stop", "stopped_at", "fio_stop_unix")
         boot_ts = _payload_unix(payload, "boot_timestamp", "boot_timestamp_unix")
 
         result_id = str(uuid.uuid4())
@@ -648,7 +649,7 @@ class Store:
         vm_name = payload.get("vm_name") or payload.get("hostname")
         hostname = payload.get("hostname")
         status = payload.get("status") or payload.get("agent_state") or (
-            "ok" if payload.get("fio_rc", 0) in (0, None) else "fio_error"
+            "ok" if rc in (0, None) else "error"
         )
         error_message = payload.get("error_message")
 
@@ -1140,7 +1141,8 @@ class Store:
                       AND r.record_type IN ('result', 'cycle')
                       AND (
                         (r.status IS NOT NULL AND r.status != 'ok')
-                        OR (r.fio_rc IS NOT NULL AND r.fio_rc != 0)
+                        OR (COALESCE(r.rc, r.fio_rc) IS NOT NULL
+                            AND COALESCE(r.rc, r.fio_rc) != 0)
                       )
                 ),
                 vms_reporting = (
@@ -1194,6 +1196,35 @@ class Store:
             WHERE list_sort_at IS NULL
             """
         )
+        self._conn.commit()
+        # batch_metrics_json isn't expressible in the bulk SQL above (per-metric
+        # percentiles), so backfill it in Python for batches that have result
+        # metrics; batches with none keep it NULL.
+        for row in self._conn.execute(
+            "SELECT batch_id FROM batches WHERE batch_metrics_json IS NULL"
+        ).fetchall():
+            bid = row["batch_id"]
+            bags: list[dict[str, float]] = []
+            for r in self._conn.execute(
+                """
+                SELECT metrics_json FROM results
+                WHERE batch_id = ? AND record_type IN ('result', 'cycle')
+                  AND metrics_json IS NOT NULL
+                """,
+                (bid,),
+            ):
+                try:
+                    bag = json.loads(r["metrics_json"])
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(bag, dict):
+                    bags.append(bag)
+            agg = aggregate_metric_bags(bags)
+            if agg:
+                self._conn.execute(
+                    "UPDATE batches SET batch_metrics_json = ? WHERE batch_id = ?",
+                    (json.dumps(agg, sort_keys=True), bid),
+                )
         self._conn.commit()
 
     def _refresh_batch_vm_summary(self, batch_id: str) -> None:
@@ -1637,7 +1668,7 @@ class Store:
         cycles = self._conn.execute(
             """
             SELECT iops, bw_bytes, lat_ns, metrics_json, vm_name, started_at, stopped_at,
-                   fingerprint, status, fio_rc
+                   fingerprint, status, fio_rc, rc
             FROM results
             WHERE batch_id = ? AND record_type IN ('result', 'cycle')
             """,
@@ -1667,12 +1698,13 @@ class Store:
         vms = {r["vm_name"] for r in cycles if r["vm_name"]}
         fingerprints = [r["fingerprint"] for r in cycles if r["fingerprint"]]
         started = [r["started_at"] for r in cycles if r["started_at"] is not None]
-        error_count = sum(
-            1
-            for r in cycles
-            if (r["status"] and r["status"] != "ok")
-            or (r["fio_rc"] is not None and int(r["fio_rc"]) != 0)
-        )
+        error_count = 0
+        for r in cycles:
+            effective_rc = r["rc"] if r["rc"] is not None else r["fio_rc"]
+            if (r["status"] and r["status"] != "ok") or (
+                effective_rc is not None and int(effective_rc) != 0
+            ):
+                error_count += 1
         return {
             "cycle_count": len(cycles),
             "event_count": events,
