@@ -26,13 +26,14 @@ setup_file() {
 # line and writes the `jobs save` JSON report under $TMP, echoing its path.
 script="${2:-}"
 case "$script" in
-    *build*) echo "${HDB_MOCK_BUILD_OUT:-Vuser 1:Schema complete}" ;;
+    *build*) echo "${HDB_MOCK_BUILD_OUT:-Vuser 1:Schema complete}"; exit "${HDB_MOCK_BUILD_EXIT:-0}" ;;
     *run*)
         echo "Vuser 1:TEST RESULT : System achieved 12345 NOPM from 67890 PostgreSQL TPM"
         [[ -n "${HDB_MOCK_RUN_EXTRA:-}" ]] && echo "$HDB_MOCK_RUN_EXTRA"
         jobfile="${TMP:-/tmp}/hdb_ABC123DEF.json"
         printf '%s\n' '{"jobid":"ABC123DEF","tproc-c":{"nopm":12345,"tpm":67890}}' > "$jobfile"
         echo "Saved job report JSON to $jobfile"
+        exit "${HDB_MOCK_RUN_EXIT:-0}"
         ;;
 esac
 exit 0
@@ -227,6 +228,23 @@ _hdb_cleanup() {
     run bash "$SCRIPT"
     [ "$status" -ne 0 ]
     # An error heartbeat is emitted (POST attempted) so the VM isn't stuck "running".
+    [[ "$output" == *"Agent heartbeat (error)"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: a crashed build (nonzero exit, clean-looking log) still reports an error" {
+    _hdb_prepare
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
+    export VSTORM_BATCH_ID="hdbtest"
+    export RESULT_RETRY=1 RESULT_TIMEOUT=1
+    # hammerdbcli exits nonzero but its log still shows the completion marker.
+    # Under `set -o pipefail` the `| tee` pipeline would trip errexit and abort
+    # before the guard; capturing the status must instead let the guard fire the
+    # error heartbeat so the VM isn't stuck "running".
+    export HDB_MOCK_BUILD_EXIT=3
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"did not complete cleanly"* ]]
     [[ "$output" == *"Agent heartbeat (error)"* ]]
     _hdb_cleanup
 }

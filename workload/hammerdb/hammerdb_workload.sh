@@ -366,13 +366,18 @@ else
     # stale marker survives to skip the (now-missing) schema on the next run.
     rm -f "$BUILD_MARKER"
     sudo -u postgres psql -c "DROP DATABASE IF EXISTS tpcc;"
-    ./hammerdbcli auto "$HDB_BUILD_TCL" 2>&1 | tee "$HDB_BUILD_LOG"
-    # Trust the build only when it shows a completion marker (6.0+ prints
-    # "Schema complete" and/or "ALL VIRTUAL USERS COMPLETE") and no real error
-    # line. A broad 'error|failed' match false-positives on benign text; keep the
-    # error patterns specific. These markers are HammerDB-version-specific --
-    # validate them against your release.
-    if ! grep -qiE 'schema complete|all virtual users complete' "$HDB_BUILD_LOG" \
+    # Capture the pipeline status without tripping errexit (set -o pipefail): a
+    # crashed hammerdbcli must fall through to the guard below so the error
+    # heartbeat still fires, instead of aborting the script mid-pipe.
+    build_rc=0
+    ./hammerdbcli auto "$HDB_BUILD_TCL" 2>&1 | tee "$HDB_BUILD_LOG" || build_rc=$?
+    # Trust the build only when hammerdbcli exited cleanly AND the log shows a
+    # completion marker (6.0+ prints "Schema complete" and/or "ALL VIRTUAL USERS
+    # COMPLETE") and no real error line. A broad 'error|failed' match
+    # false-positives on benign text; keep the error patterns specific. These
+    # markers are HammerDB-version-specific -- validate them against your release.
+    if (( build_rc != 0 )) \
+        || ! grep -qiE 'schema complete|all virtual users complete' "$HDB_BUILD_LOG" \
         || grep -qiE 'error in virtual user|fatal error|could not|failed to|finished failed' "$HDB_BUILD_LOG"; then
         echo "HammerDB build did not complete cleanly; not running benchmark" >&2
         # Report a terminal error so the collector doesn't leave this VM stuck at

@@ -24,13 +24,18 @@ setup() {
 	#  - a review pass (/code-review, /security-review) emits one stream-json
 	#    assistant block whose text is the report. CLAUDE_STUB_VERDICT lets a
 	#    test force an important finding; it defaults to a clean "(none)".
+	#  - CLAUDE_STUB_CLASS overrides the classifier verdict (default CLEAN);
+	#  - CLAUDE_STUB_SLEEP / CLAUDE_STUB_CLASS_SLEEP make the review / classifier
+	#    call hang so a wrapping `timeout` fires (exercises the fail-closed paths).
 	cat > "$_PP_STUB/claude" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >> "$CLAUDE_CALL_LOG"
 if [[ "$*" == *"--model haiku"* ]]; then
-	printf 'CLEAN\n'
+	[[ -n "${CLAUDE_STUB_CLASS_SLEEP:-}" ]] && sleep "$CLAUDE_STUB_CLASS_SLEEP"
+	printf '%s\n' "${CLAUDE_STUB_CLASS:-CLEAN}"
 	exit 0
 fi
+[[ -n "${CLAUDE_STUB_SLEEP:-}" ]] && sleep "$CLAUDE_STUB_SLEEP"
 text="${CLAUDE_STUB_VERDICT:-(none)}"
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$text"
 exit 0
@@ -182,6 +187,47 @@ _isolated_path() {
 	grep -q -- "/code-review" "$CLAUDE_CALL_LOG"
 }
 
+# hooks/pre-push: a free-form (security) review classified as anything but an
+# exact CLEAN is unclassified -> fail closed.
+@test "PP: a non-CLEAN classifier verdict blocks the push" {
+	local base head
+	base=$(_commit README.md "v1")
+	head=$(_commit helpers/foo.sh "echo hi")
+	# /code-review returns a clean "(none)"; the /security-review verdict is the
+	# classifier's, which here is not exactly CLEAN.
+	run env CLAUDE_STUB_CLASS="unsure" PATH="$_PP_STUB:$PATH" \
+		bash "$HOOK" origin "file://$_REPO" <<< "refs/heads/feature $head refs/heads/feature $ZERO"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"Push blocked"* ]]
+	grep -q -- "/security-review" "$CLAUDE_CALL_LOG"
+}
+
+# hooks/pre-push: a review that exceeds the cap is treated as a finding.
+@test "PP: a review timeout is treated as a finding" {
+	command -v timeout >/dev/null 2>&1 || skip "timeout utility not available"
+	local base head
+	base=$(_commit README.md "v1")
+	head=$(_commit helpers/foo.sh "echo hi")
+	run env CLAUDE_REVIEW_TIMEOUT=1 CLAUDE_STUB_SLEEP=3 PATH="$_PP_STUB:$PATH" \
+		bash "$HOOK" origin "file://$_REPO" <<< "refs/heads/feature $head refs/heads/feature $ZERO"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"timed out"* ]]
+	[[ "$output" == *"Push blocked"* ]]
+}
+
+# hooks/pre-push: a classifier that exceeds the cap is unclassified -> fail closed.
+@test "PP: a classifier timeout blocks the push" {
+	command -v timeout >/dev/null 2>&1 || skip "timeout utility not available"
+	local base head
+	base=$(_commit README.md "v1")
+	head=$(_commit helpers/foo.sh "echo hi")
+	# The reviews answer promptly; only the free-form classifier hangs.
+	run env CLAUDE_REVIEW_TIMEOUT=1 CLAUDE_STUB_CLASS_SLEEP=3 PATH="$_PP_STUB:$PATH" \
+		bash "$HOOK" origin "file://$_REPO" <<< "refs/heads/feature $head refs/heads/feature $ZERO"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"Push blocked"* ]]
+}
+
 # ===================================================================
 # PP: reviewed-tip marker
 # ===================================================================
@@ -200,4 +246,22 @@ _isolated_path() {
 		bash "$HOOK" origin "file://$_REPO" <<< "refs/heads/feature $head refs/heads/feature $ZERO"
 	[ "$status" -eq 0 ]
 	[[ ! -s "$CLAUDE_CALL_LOG" ]]
+}
+
+# hooks/pre-push: a tip carrying only the code-review marker (reviewed while it
+# was NOT HEAD) must still take /security-review once it becomes HEAD.
+@test "PP: a code-review-only cached tip still gets security review when HEAD" {
+	local base head reviewed_dir
+	base=$(_commit README.md "v1")
+	head=$(_commit helpers/foo.sh "echo hi")
+	# Seed the code-review marker but NOT the sec-<sha> marker, as if this tip were
+	# reviewed earlier as a non-HEAD commit in a multi-commit push.
+	reviewed_dir=$(git rev-parse --git-path ai-reviewed)
+	mkdir -p "$reviewed_dir"
+	: > "$reviewed_dir/$head"
+	run env PATH="$_PP_STUB:$PATH" \
+		bash "$HOOK" origin "file://$_REPO" <<< "refs/heads/feature $head refs/heads/feature $ZERO"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Reviews clean"* ]]
+	grep -q -- "/security-review" "$CLAUDE_CALL_LOG"
 }

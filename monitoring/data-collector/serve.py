@@ -770,10 +770,11 @@ class Store:
                 self._consume_cycle_policy(batch_id, vm_for_policy)
                 # Result means the cycle finished; clear mid-run "running" so the UI
                 # does not stay stuck after a one-shot guest that only heartbeats once.
-                result_status = str(payload.get("status") or "ok")
+                # Any non-ok status or nonzero rc is an error, generically across
+                # workloads (fio, hammerdb, …) -- not just the fio status strings.
                 agent_state = (
                     "error"
-                    if result_status in ("fio_error", "missing_fio_json", "fio_json_error")
+                    if str(status) != "ok" or (rc is not None and rc != 0)
                     else "idle"
                 )
                 self._touch_agent_status(batch_id, vm_for_policy, agent_state)

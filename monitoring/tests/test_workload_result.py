@@ -710,6 +710,19 @@ class TestStorePolicy(unittest.TestCase):
         self.store.ingest(_fio_payload(batch_id="p1", vm="vm1", cycle=2, status="fio_error"))
         self.assertEqual(self.store.get_policy("p1", "vm1")["agent_state"], "error")
 
+    def test_result_terminal_state_is_generic_across_workloads(self) -> None:
+        # A clean hammerdb result settles to idle; a failed one (non-ok status or
+        # nonzero rc) must be error -- derived generically, not from fio-only names.
+        self.store.ingest(_hdb_payload(batch_id="h1", vm="vmh", status="ok"))
+        self.assertEqual(self.store.get_policy("h1", "vmh")["agent_state"], "idle")
+        self.store.ingest(
+            _hdb_payload(batch_id="h1", vm="vmh", cycle=2, status="hammerdb_error", hdb_rc=1)
+        )
+        self.assertEqual(self.store.get_policy("h1", "vmh")["agent_state"], "error")
+        # Nonzero rc alone (status defaults to ok in the payload) is still an error.
+        self.store.ingest(_hdb_payload(batch_id="h1", vm="vmh", cycle=3, hdb_rc=2))
+        self.assertEqual(self.store.get_policy("h1", "vmh")["agent_state"], "error")
+
     def test_heartbeat_vmi_phase_in_summary(self) -> None:
         self.store.ingest(
             {

@@ -59,6 +59,8 @@ CLAUDE_REVIEW_TIMEOUT=${CLAUDE_REVIEW_TIMEOUT:-600}
 
 REVIEW_SHAS=()
 FINDINGS=0
+HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+AI_REVIEWED_DIR="$(git rev-parse --git-path ai-reviewed)"
 
 # Collect commits to review; reject any direct push to main up front.
 while read -r _local_ref local_sha remote_ref _remote_sha; do
@@ -70,7 +72,15 @@ while read -r _local_ref local_sha remote_ref _remote_sha; do
     [[ "$local_sha" == "$ZERO" ]] && continue   # branch deletion -- nothing to review
     # Commits already reviewed clean in a prior run are marked under
     # .git/ai-reviewed/<sha>; skip them so a re-push of the same tip is fast.
-    [[ -f "$(git rev-parse --git-path ai-reviewed)/$local_sha" ]] && continue
+    # /security-review runs for HEAD only, so a tip reviewed while it was NOT
+    # HEAD carries just the code-review marker. Don't let that suppress the
+    # security pass once the tip becomes HEAD: only skip HEAD when its separate
+    # security marker (sec-<sha>) also exists.
+    if [[ -f "$AI_REVIEWED_DIR/$local_sha" ]]; then
+        if [[ "$local_sha" != "$HEAD_SHA" || -f "$AI_REVIEWED_DIR/sec-$local_sha" ]]; then
+            continue
+        fi
+    fi
     REVIEW_SHAS+=("$local_sha")
 done
 
@@ -90,8 +100,6 @@ if (( CLAUDE_REVIEW_TIMEOUT > 0 )) && ! type -p timeout &>/dev/null; then
     echo -e "${YELLOW}⚠ 'timeout' not found; running reviews without a time cap${NC}"
     CLAUDE_REVIEW_TIMEOUT=0
 fi
-
-HEAD_SHA="$(git rev-parse HEAD)"
 
 # Resolve the base to review commits against: the remote's main branch. Fall back
 # so a fresh clone / non-main default / first push (where "$remote/main" may not
@@ -113,7 +121,7 @@ fi
 run_review() {
     echo ""
     echo -e "${YELLOW}━━━ Claude $1 ━━━${NC}"
-    local out raw rc verdict
+    local out raw rc verdict verdict_rc
     raw="$(mktemp)"
     # stdin is redirected (git feeds the ref list on it). Capture the raw event
     # stream to a file first so `timeout`'s own exit (124) is observable -- piping
@@ -173,11 +181,23 @@ print(texts[-1] if texts else "")
     fi
 
     # Free-form review (or an odd /code-review format): let a cheap model decide.
-    verdict="$(printf '%s' "$out" | claude -p --model haiku \
-        "This is a code review report. Reply with exactly FINDINGS if it reports at least one important, \
-high-severity or vulnerability finding. Reply with exactly CLEAN if it reports none, or only nits, minor, \
-pre-existing or unverified notes." 2>/dev/null)"
-    [[ "$verdict" == *CLEAN* && "$verdict" != *FINDINGS* ]] || FINDINGS=1
+    # Cap the classifier with the same budget as the review -- a hung or timed-out
+    # classifier means the result went unclassified, so fail closed.
+    local prompt="This is a code review report. Reply with exactly FINDINGS if it reports at least one important, high-severity or vulnerability finding. Reply with exactly CLEAN if it reports none, or only nits, minor, pre-existing or unverified notes."
+    if (( CLAUDE_REVIEW_TIMEOUT > 0 )); then
+        verdict="$(printf '%s' "$out" | timeout "$CLAUDE_REVIEW_TIMEOUT" \
+            claude -p --model haiku "$prompt" 2>/dev/null)"
+        verdict_rc=$?
+    else
+        verdict="$(printf '%s' "$out" | claude -p --model haiku "$prompt" 2>/dev/null)"
+        verdict_rc=$?
+    fi
+    # Trust only an exact CLEAN; a timeout (124) or any other response is
+    # unclassified -> fail closed.
+    verdict="${verdict//[[:space:]]/}"
+    if (( verdict_rc == 124 )) || [[ "$verdict" != "CLEAN" ]]; then
+        FINDINGS=1
+    fi
 }
 
 for sha in "${REVIEW_SHAS[@]}"; do
@@ -197,10 +217,15 @@ if (( FINDINGS == 1 )); then
     exit 1
 fi
 
-# Mark the reviewed tips clean so an unchanged re-push skips re-review.
-marker_dir="$(git rev-parse --git-path ai-reviewed)"
-mkdir -p "$marker_dir" 2>/dev/null \
-    && for sha in "${REVIEW_SHAS[@]}"; do : > "$marker_dir/$sha" 2>/dev/null; done
+# Mark the reviewed tips clean so an unchanged re-push skips re-review. HEAD also
+# passed /security-review, so record its separate sec-<sha> marker; non-HEAD tips
+# get only the code-review marker and must still take the security pass if they
+# are later promoted to HEAD.
+mkdir -p "$AI_REVIEWED_DIR" 2>/dev/null \
+    && for sha in "${REVIEW_SHAS[@]}"; do
+        : > "$AI_REVIEWED_DIR/$sha" 2>/dev/null
+        [[ "$sha" == "$HEAD_SHA" ]] && : > "$AI_REVIEWED_DIR/sec-$sha" 2>/dev/null
+    done
 
 echo -e "${GREEN}✓ Reviews clean -- push continues${NC}"
 exit 0
