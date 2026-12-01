@@ -7,116 +7,187 @@
 # Or:
 #   ln -sf ../../hooks/pre-push .git/hooks/pre-push
 #
-# Runs advisory AI reviews via the `claude` CLI in headless mode before pushing:
-#   /code-review      -- correctness/quality review of the pushed changes
-#   /security-review  -- security review of the pushed changes
+# BLOCKING gate. Two guards:
+#   1. Direct pushes to main are rejected -- open a pull request instead.
+#   2. Each pushed commit (vs origin/main) is reviewed via the `claude` CLI in
+#      headless mode -- /code-review (correctness/quality) and, for HEAD only,
+#      /security-review (security). The push is BLOCKED when either review
+#      reports an important finding, or when a review result cannot be
+#      classified (empty output, timeout). Fix the findings and push again, or
+#      override after inspecting them with VSTORM_SKIP_REVIEW=1 git push.
 #
-# ADVISORY ONLY: findings are printed but the push is NEVER blocked. The hook
-# runs only when the pushed commits touch code (not docs-only pushes) and can be
-# skipped entirely with VSTORM_SKIP_REVIEW=1. The /code-review and /security-review
-# commands only read the repo, but they run with --permission-mode bypassPermissions
-# (CLAUDE_REVIEW_FLAGS) so they are not prompted -- this grants the nested claude
-# session unprompted tool access and is NOT a sandboxed read-only boundary, so only
-# enable this hook on a trusted dev workstation. Each review is capped by
-# CLAUDE_REVIEW_TIMEOUT (seconds) so a hung claude cannot stall the push. Missing
-# `claude`, a timeout, or a failed review is a warning, not a block.
+# /code-review emits findings from a subagent, so they arrive in the event
+# stream (captured via --output-format stream-json), not the final result. Its
+# output has a fixed `file:line -- severity -- ...` form, classified directly;
+# /security-review is free-form, so a cheap `haiku` model decides whether it
+# reported anything important.
+#
+# The /code-review and /security-review commands only read the repo, but they run
+# with --permission-mode bypassPermissions (CLAUDE_REVIEW_FLAGS) so they are not
+# prompted -- this grants the nested claude session unprompted tool access and is
+# NOT a sandboxed read-only boundary, so only enable this hook on a trusted dev
+# workstation. Each review is capped by CLAUDE_REVIEW_TIMEOUT (seconds); a missing
+# `claude`/`python3` CLI is a warning (push allowed), but a timeout fails closed
+# (push blocked) because the change went unreviewed.
+#
+# Env:
+#   VSTORM_SKIP_REVIEW=1       skip the AI reviews (the main-branch guard still applies)
+#   CLAUDE_REVIEW_LEVEL=<lvl>  review effort passed to /code-review (default: low)
+#   CLAUDE_REVIEW_FLAGS=...    flags for the review claude session (default: --permission-mode bypassPermissions)
+#   CLAUDE_REVIEW_TIMEOUT=<s>  per-review cap in seconds (default: 600; 0 disables)
 #
 # stdin: one line per pushed ref -- "<local_ref> <local_sha> <remote_ref> <remote_sha>"
 # args:  $1 = remote name, $2 = remote URL
 
 # Intentionally `set -u` only, NOT `set -eu`: a pre-push hook that exits non-zero
 # blocks the push, so `set -e` would turn any incidental non-zero (e.g. the
-# base-resolution fallback chain) into a blocked push -- the opposite of this
-# hook's advisory, never-block contract. (pre-commit uses `set -eu` because there
-# failing *should* block.)
+# base-resolution fallback chain or a grep that finds no match) into a blocked
+# push for the wrong reason. Blocks here must be deliberate, not incidental.
 set -u
+
+RED='\033[0;31m'
+YELLOW='\033[1;33m'
+GREEN='\033[0;32m'
+NC='\033[0m'
 
 remote="${1:-origin}"
 ZERO="0000000000000000000000000000000000000000"
 
-if [[ "${VSTORM_SKIP_REVIEW:-0}" == "1" ]]; then
-    echo "pre-push: VSTORM_SKIP_REVIEW=1 -- skipping AI reviews"
-    exit 0
-fi
-
-# Collect files changed across all pushed (non-deleted) refs.
-changed=""
-force_review=0
-while read -r _local_ref local_sha _remote_ref remote_sha; do
-    [[ -z "${local_sha:-}" ]] && continue
-    [[ "$local_sha" == "$ZERO" ]] && continue   # branch deletion -- nothing to review
-    if [[ "${remote_sha:-$ZERO}" == "$ZERO" ]]; then
-        # New branch on the remote: diff against the remote's default branch if
-        # known, else against this branch's root commit.
-        base=$(git merge-base "$local_sha" "refs/remotes/$remote/HEAD" 2>/dev/null) \
-            || base=$(git merge-base "$local_sha" "$remote/main" 2>/dev/null) \
-            || base=$(git rev-list --max-parents=0 "$local_sha" 2>/dev/null | tail -1)
-    else
-        base="$remote_sha"
-    fi
-    [[ -z "${base:-}" ]] && continue
-    # --no-renames so a rename shows both the old and new path: code moved out of
-    # a reviewed directory still triggers that directory's review. A failed diff
-    # (e.g. base is not a local object in a shallow clone) must not look like
-    # "no changes" and silently skip the reviews -- force a review in that case.
-    if _diff=$(git diff --name-only --no-renames "$base" "$local_sha" 2>/dev/null); then
-        changed+=$'\n'"$_diff"
-    else
-        echo "pre-push: WARNING -- could not diff ${base}..${local_sha}; running reviews to be safe"
-        force_review=1
-    fi
-done
-
-# Gate: only review when code (same scope as the pre-commit test trigger) changed.
-run_review=0
-while IFS= read -r f; do
-    [[ -z "$f" ]] && continue
-    case "$f" in
-        vstorm|templates/*|helpers/*|workload/*|hooks/*|tests/*.bats|tests/helpers.bash|\
-        monitoring/data-collector/*|monitoring/scripts/*|monitoring/tests/*)
-            run_review=1; break ;;
-    esac
-done <<< "$changed"
-
-# A diff that could not be computed above forces a review regardless of the gate.
-(( force_review )) && run_review=1
-
-if ((run_review == 0)); then
-    echo "pre-push: no code changes in push -- skipping AI reviews"
-    exit 0
-fi
-
-if ! type -p claude &>/dev/null; then
-    echo "pre-push: WARNING -- claude CLI not found, skipping AI reviews (push not blocked)"
-    exit 0
-fi
-
+LEVEL="${CLAUDE_REVIEW_LEVEL:-low}"
 CLAUDE_REVIEW_FLAGS=${CLAUDE_REVIEW_FLAGS:---permission-mode bypassPermissions}
-# Cap each advisory review so a hung/slow claude CLI can't stall the push
-# indefinitely (the feature is non-blocking). Seconds; 0 disables the cap.
 CLAUDE_REVIEW_TIMEOUT=${CLAUDE_REVIEW_TIMEOUT:-600}
 
-for cmd in "/code-review" "/security-review"; do
-    echo "pre-push: running ${cmd} (advisory; VSTORM_SKIP_REVIEW=1 to skip)..."
-    if (( CLAUDE_REVIEW_TIMEOUT > 0 )); then
-        # A cap was requested: if `timeout` is unavailable (e.g. stock macOS),
-        # skip the review rather than run it unbounded -- an unbounded claude is
-        # exactly the hang this cap exists to prevent. Set CLAUDE_REVIEW_TIMEOUT=0
-        # to opt into running without a cap.
-        if ! type -p timeout &>/dev/null; then
-            echo "pre-push: WARNING -- 'timeout' not found; skipping ${cmd} to avoid an unbounded review (set CLAUDE_REVIEW_TIMEOUT=0 to run without a cap)"
-            continue
-        fi
-        # shellcheck disable=SC2086 -- CLAUDE_REVIEW_FLAGS is an intentional flag list
-        timeout "$CLAUDE_REVIEW_TIMEOUT" claude -p "$cmd" $CLAUDE_REVIEW_FLAGS \
-            || echo "pre-push: WARNING -- ${cmd} timed out or did not complete cleanly (push not blocked)"
-    else
-        # CLAUDE_REVIEW_TIMEOUT=0: run without a cap (explicit opt-out).
-        # shellcheck disable=SC2086 -- CLAUDE_REVIEW_FLAGS is an intentional flag list
-        claude -p "$cmd" $CLAUDE_REVIEW_FLAGS \
-            || echo "pre-push: WARNING -- ${cmd} did not complete cleanly (push not blocked)"
+REVIEW_SHAS=()
+FINDINGS=0
+
+# Collect commits to review; reject any direct push to main up front.
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+    if [[ "$remote_ref" == "refs/heads/main" ]]; then
+        echo -e "${RED}✗ Direct push to main is blocked. Open a pull request instead.${NC}"
+        exit 1
     fi
+    [[ -z "${local_sha:-}" ]] && continue
+    [[ "$local_sha" == "$ZERO" ]] && continue   # branch deletion -- nothing to review
+    # Commits already reviewed clean in a prior run are marked under
+    # .git/ai-reviewed/<sha>; skip them so a re-push of the same tip is fast.
+    [[ -f "$(git rev-parse --git-path ai-reviewed)/$local_sha" ]] && continue
+    REVIEW_SHAS+=("$local_sha")
 done
 
-echo "pre-push: advisory reviews done -- push continues"
+if [[ "${VSTORM_SKIP_REVIEW:-0}" == "1" ]]; then
+    echo "pre-push: VSTORM_SKIP_REVIEW=1 -- skipping AI reviews (main-branch guard still enforced)"
+    exit 0
+fi
+
+[[ ${#REVIEW_SHAS[@]} -eq 0 ]] && exit 0
+
+if ! type -p claude &>/dev/null || ! type -p python3 &>/dev/null; then
+    echo -e "${YELLOW}⚠ claude CLI or python3 not found; skipping AI review (push not blocked)${NC}"
+    exit 0
+fi
+
+if (( CLAUDE_REVIEW_TIMEOUT > 0 )) && ! type -p timeout &>/dev/null; then
+    echo -e "${YELLOW}⚠ 'timeout' not found; running reviews without a time cap${NC}"
+    CLAUDE_REVIEW_TIMEOUT=0
+fi
+
+git fetch --quiet "$remote" main 2>/dev/null
+
+# Run one review command, print its final report, and raise FINDINGS when it
+# reports something important (or cannot be classified). $1 is the full command,
+# e.g. "/code-review low origin/main...<sha>" or "/security-review".
+run_review() {
+    echo ""
+    echo -e "${YELLOW}━━━ Claude $1 ━━━${NC}"
+    local out raw rc verdict
+    raw="$(mktemp)"
+    # stdin is redirected (git feeds the ref list on it). Capture the raw event
+    # stream to a file first so `timeout`'s own exit (124) is observable -- piping
+    # straight into python3 would mask it behind python's exit.
+    # shellcheck disable=SC2086 -- CLAUDE_REVIEW_FLAGS is an intentional flag list
+    if (( CLAUDE_REVIEW_TIMEOUT > 0 )); then
+        timeout "$CLAUDE_REVIEW_TIMEOUT" \
+            claude -p "$1" $CLAUDE_REVIEW_FLAGS --output-format stream-json --verbose \
+            < /dev/null > "$raw" 2>/dev/null
+        rc=$?
+    else
+        claude -p "$1" $CLAUDE_REVIEW_FLAGS --output-format stream-json --verbose \
+            < /dev/null > "$raw" 2>/dev/null
+        rc=$?
+    fi
+
+    # A timeout (124) means the change went unreviewed -- fail closed.
+    if (( rc == 124 )); then
+        rm -f "$raw"
+        echo -e "${RED}${1} timed out after ${CLAUDE_REVIEW_TIMEOUT}s -- treating as a finding${NC}"
+        FINDINGS=1
+        return
+    fi
+
+    # Extract the last assistant text block from the streamed events.
+    out="$(python3 -c '
+import json, sys
+texts = []
+for line in sys.stdin:
+    try:
+        event = json.loads(line)
+    except ValueError:
+        continue
+    if event.get("type") != "assistant":
+        continue
+    for block in event.get("message", {}).get("content", []):
+        if block.get("type") == "text" and block.get("text", "").strip():
+            texts.append(block["text"].strip())
+print(texts[-1] if texts else "")
+' < "$raw")"
+    rm -f "$raw"
+
+    echo "${out:-No review output.}"
+    # Empty output: cannot classify -> fail closed.
+    [[ -z "$out" ]] && FINDINGS=1 && return
+
+    # /code-review has a fixed format: `(none)`, or `file:line — important|pre_existing|nit — …`.
+    if [[ "$1" == /code-review* ]]; then
+        # Severity is the field right after `path:line` (optionally bulleted or in backticks).
+        local sev='^[[:space:]*-]*`?[^[:space:]`]+:[0-9]+`?[[:space:]]+(—|-)[[:space:]]+'
+        printf '%s\n' "$out" | grep -qE "${sev}important[[:space:]]+(—|-)" && FINDINGS=1 && return
+        # Clean only when the format proves it: exactly `(none)`, or every non-blank
+        # line is a nit/pre_existing finding. Anything else goes to the model.
+        [[ "$out" == "(none)" ]] && return
+        printf '%s\n' "$out" | grep -v '^[[:space:]]*$' \
+            | grep -qvE "${sev}(pre_existing|nit)[[:space:]]+(—|-)" || return
+    fi
+
+    # Free-form review (or an odd /code-review format): let a cheap model decide.
+    verdict="$(printf '%s' "$out" | claude -p --model haiku \
+        "This is a code review report. Reply with exactly FINDINGS if it reports at least one important, \
+high-severity or vulnerability finding. Reply with exactly CLEAN if it reports none, or only nits, minor, \
+pre-existing or unverified notes." 2>/dev/null)"
+    [[ "$verdict" == *CLEAN* && "$verdict" != *FINDINGS* ]] || FINDINGS=1
+}
+
+HEAD_SHA="$(git rev-parse HEAD)"
+for sha in "${REVIEW_SHAS[@]}"; do
+    # Nothing to review if this commit has no diff against origin/main.
+    git diff --quiet "origin/main...$sha" 2>/dev/null && continue
+    run_review "/code-review $LEVEL origin/main...$sha"
+    # /security-review takes no target and reviews the checked-out branch, so run
+    # it once, for HEAD.
+    [[ "$sha" == "$HEAD_SHA" ]] && run_review "/security-review"
+done
+
+echo ""
+if (( FINDINGS == 1 )); then
+    echo -e "${RED}✗ Push blocked: a review reported important findings.${NC}"
+    echo "  Fix them, e.g.:  claude \"/code-review --fix origin/main...HEAD\"  then commit and push again."
+    echo "  False positive? Override with:  VSTORM_SKIP_REVIEW=1 git push"
+    exit 1
+fi
+
+# Mark the reviewed tips clean so an unchanged re-push skips re-review.
+marker_dir="$(git rev-parse --git-path ai-reviewed)"
+mkdir -p "$marker_dir" 2>/dev/null \
+    && for sha in "${REVIEW_SHAS[@]}"; do : > "$marker_dir/$sha" 2>/dev/null; done
+
+echo -e "${GREEN}✓ Reviews clean -- push continues${NC}"
 exit 0
