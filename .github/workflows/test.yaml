@@ -18,7 +18,19 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y bats
 
       - name: Run tests
-        run: bats tests/
+        run: |
+          set -o pipefail
+          bats --print-output-on-failure tests/ | tee bats-results.tap
+
+      - name: Summarize failing tests
+        if: failure()
+        run: |
+          {
+            echo "## Failed bats tests"
+            echo
+            grep -E '^not ok' bats-results.tap || echo "(no failing test lines captured)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^not ok' bats-results.tap | sed 's/^/::error::/' || true
 
   test-python:
     runs-on: ubuntu-latest
