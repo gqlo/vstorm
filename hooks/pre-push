@@ -91,7 +91,21 @@ if (( CLAUDE_REVIEW_TIMEOUT > 0 )) && ! type -p timeout &>/dev/null; then
     CLAUDE_REVIEW_TIMEOUT=0
 fi
 
+HEAD_SHA="$(git rev-parse HEAD)"
+
+# Resolve the base to review commits against: the remote's main branch. Fall back
+# so a fresh clone / non-main default / first push (where "$remote/main" may not
+# resolve) does not turn a missing ref into a wrong-reason block.
 git fetch --quiet "$remote" main 2>/dev/null
+BASE_REF="$remote/main"
+if ! git rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+    BASE_REF="$(git merge-base "$HEAD_SHA" "refs/remotes/$remote/HEAD" 2>/dev/null)" \
+        || BASE_REF="$(git rev-list --max-parents=0 "$HEAD_SHA" 2>/dev/null | tail -1)"
+fi
+if [[ -z "${BASE_REF:-}" ]]; then
+    echo -e "${YELLOW}⚠ could not resolve a base to review against (${remote}/main missing); skipping AI review (push not blocked)${NC}"
+    exit 0
+fi
 
 # Run one review command, print its final report, and raise FINDINGS when it
 # reports something important (or cannot be classified). $1 is the full command,
@@ -166,11 +180,10 @@ pre-existing or unverified notes." 2>/dev/null)"
     [[ "$verdict" == *CLEAN* && "$verdict" != *FINDINGS* ]] || FINDINGS=1
 }
 
-HEAD_SHA="$(git rev-parse HEAD)"
 for sha in "${REVIEW_SHAS[@]}"; do
-    # Nothing to review if this commit has no diff against origin/main.
-    git diff --quiet "origin/main...$sha" 2>/dev/null && continue
-    run_review "/code-review $LEVEL origin/main...$sha"
+    # Nothing to review if this commit has no diff against the base.
+    git diff --quiet "$BASE_REF...$sha" 2>/dev/null && continue
+    run_review "/code-review $LEVEL $BASE_REF...$sha"
     # /security-review takes no target and reviews the checked-out branch, so run
     # it once, for HEAD.
     [[ "$sha" == "$HEAD_SHA" ]] && run_review "/security-review"
@@ -179,7 +192,7 @@ done
 echo ""
 if (( FINDINGS == 1 )); then
     echo -e "${RED}✗ Push blocked: a review reported important findings.${NC}"
-    echo "  Fix them, e.g.:  claude \"/code-review --fix origin/main...HEAD\"  then commit and push again."
+    echo "  Fix them, e.g.:  claude \"/code-review --fix ${BASE_REF}...HEAD\"  then commit and push again."
     echo "  False positive? Override with:  VSTORM_SKIP_REVIEW=1 git push"
     exit 1
 fi
