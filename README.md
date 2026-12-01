@@ -89,11 +89,11 @@ no workload) is auto-injected.
 
 | Profile (`workload/`) | Purpose | Key `--env` knobs | Docs |
 |---|---|---|---|
-| `cloudinit-default.yaml` | SSH access + boot-timestamp heartbeat only; **no** workload (auto-injected when `--cloudinit` is omitted) | `RESULT_SERVER_URL` | — |
-| `cloudinit-stress-ng-workload.yaml` | CPU / memory stress via stress-ng | `WORKLOAD_TYPE` (`cpu-heavy`\|`balanced`\|`memory-heavy`), `STRESS_TOGETHER`, `CPU_ACTIVE_PROBABILITY`, `MEM_ACTIVE_PROBABILITY`, `*_PERCENT_MIN/MAX`, `DURATION_MIN/MAX` | [stress-ng](docs/cloud-init-stress-ng-workload.md) |
-| `cloudinit-fio-workload.yaml` | Storage I/O via fio (randrw default) | `WORKLOAD_TYPE`, `FIO_SIZE`, `FIO_RW`, `FIO_BS`, `FIO_IODEPTH`, `FIO_NUMJOBS`, `FIO_RUNTIME` | [fio](docs/cloud-init-fio-workload.md) |
-| `cloudinit-dirty-mem-pages.yaml` | Steady anonymous dirty memory (compiles `dirty-mem-pages.c` on first boot) | `DIRTY_RATE_FRACTION` (0.1–0.9 \| byte count \| size e.g. `2G`; default 0.5) | [dirty-mem-pages.c](workload/dirty-mem/dirty-mem-pages.c) |
-| HammerDB TPROC-C *(design plan — no cloud-init file yet)* | OLTP database load | — | [HammerDB plan](docs/cloud-init-hammerdb-workload.md) |
+| `shared/cloudinit-default.yaml` | SSH access + boot-timestamp heartbeat only; **no** workload (auto-injected when `--cloudinit` is omitted) | `RESULT_SERVER_URL` | — |
+| `stress-ng/cloudinit-stress-ng-workload.yaml` | CPU / memory stress via stress-ng | `WORKLOAD_TYPE` (`cpu-heavy`\|`balanced`\|`memory-heavy`), `STRESS_TOGETHER`, `CPU_ACTIVE_PROBABILITY`, `MEM_ACTIVE_PROBABILITY`, `*_PERCENT_MIN/MAX`, `DURATION_MIN/MAX` | [stress-ng](docs/cloud-init-stress-ng-workload.md) |
+| `fio/cloudinit-fio-workload.yaml` | Storage I/O via fio (randrw default) | `WORKLOAD_TYPE`, `FIO_SIZE`, `FIO_RW`, `FIO_BS`, `FIO_IODEPTH`, `FIO_NUMJOBS`, `FIO_RUNTIME` | [fio](docs/cloud-init-fio-workload.md) |
+| `dirty-mem/cloudinit-dirty-mem-pages.yaml` | Steady anonymous dirty memory (compiles `dirty-mem-pages.c` on first boot) | `DIRTY_RATE_FRACTION` (0.1–0.9 \| byte count \| size e.g. `2G`; default 0.5) | [dirty-mem-pages.c](workload/dirty-mem/dirty-mem-pages.c) |
+| `hammerdb/cloudinit-hammerdb-workload.yaml` | OLTP database load via HammerDB TPROC-C | `HDB_DB`, `HDB_WAREHOUSES`, `HDB_VU`, `HDB_RAMPUP`, `HDB_DURATION` | [HammerDB](docs/cloud-init-hammerdb-workload.md) |
 
 ### stress-ng (CPU / memory)
 
@@ -351,20 +351,37 @@ If any check fails, the commit is aborted. Fix the issues and commit again. In e
 
 ### Pre-push hook
 
-A git pre-push hook in `hooks/` runs **advisory** AI reviews via the `claude` CLI
-before a push (enabled by the same `git config core.hooksPath hooks`):
+A git pre-push hook in `hooks/` is a **blocking** gate (enabled by the same
+`git config core.hooksPath hooks`) with two guards:
 
-| Review | Command |
-|---|---|
-| Correctness / quality | `/code-review` |
-| Security | `/security-review` |
+1. **Direct pushes to `main` are rejected** — open a pull request instead.
+2. Each pushed commit (vs `origin/main`) is reviewed via the `claude` CLI in
+   headless mode, and the push is **blocked** on an important finding:
 
-It is **advisory only** — findings are printed but the push is never blocked. It
-runs only when the pushed commits touch code (not docs-only pushes) and is skipped
-entirely with `VSTORM_SKIP_REVIEW=1 git push`. A missing `claude` CLI or a failed
-review is a warning, not a block. Override the CLI flags with `CLAUDE_REVIEW_FLAGS`.
-Each review is capped by `CLAUDE_REVIEW_TIMEOUT` seconds (default 600; `0`
-disables the cap) so a hung `claude` cannot stall the push.
+| Review | Command | Scope |
+|---|---|---|
+| Correctness / quality | `/code-review` | each pushed commit |
+| Security | `/security-review` | `HEAD` only |
+
+`/code-review` emits findings from a subagent (captured from the streamed
+events) in a fixed `file:line — severity — …` form that the hook classifies
+directly; `/security-review` is free-form, so a cheap `haiku` model decides
+whether it reported anything important. A result that cannot be classified
+(empty output or a timeout) **fails closed** (push blocked). A missing `claude`
+or `python3` CLI is a warning, not a block. Reviewed tips are marked clean under
+`.git/ai-reviewed/` so an unchanged re-push skips re-review.
+
+Environment overrides:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `VSTORM_SKIP_REVIEW=1` | — | Skip the AI reviews (the `main`-branch guard still applies) |
+| `CLAUDE_REVIEW_LEVEL` | `low` | Review effort passed to `/code-review` |
+| `CLAUDE_REVIEW_FLAGS` | `--permission-mode bypassPermissions` | Flags for the review `claude` session |
+| `CLAUDE_REVIEW_TIMEOUT` | `600` | Per-review cap in seconds (`0` disables the cap) |
+
+After inspecting a flagged finding you can override with
+`VSTORM_SKIP_REVIEW=1 git push`.
 
 ### Project layout
 
@@ -396,7 +413,7 @@ workload/
   *.service                          # systemd units for the above
 hooks/
   pre-commit         # git pre-commit hook (runs tests and linters)
-  pre-push           # git pre-push hook (advisory /code-review + /security-review)
+  pre-push           # git pre-push hook (blocks pushes to main + on important review findings)
 templates/
   namespace.yaml     # namespace template
   udn-l2.yaml        # UserDefinedNetwork (Layer 2 primary UDN)
