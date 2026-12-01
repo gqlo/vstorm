@@ -373,7 +373,7 @@ else
     # error patterns specific. These markers are HammerDB-version-specific --
     # validate them against your release.
     if ! grep -qiE 'schema complete|all virtual users complete' "$HDB_BUILD_LOG" \
-        || grep -qiE 'error in virtual user|fatal error|could not|failed to' "$HDB_BUILD_LOG"; then
+        || grep -qiE 'error in virtual user|fatal error|could not|failed to|finished failed' "$HDB_BUILD_LOG"; then
         echo "HammerDB build did not complete cleanly; not running benchmark" >&2
         # Report a terminal error so the collector doesn't leave this VM stuck at
         # "running" (post_agent_heartbeat running fired earlier). The benchmark
@@ -396,6 +396,13 @@ TMP="$HDB_RESULTS_DIR" TEMP="$HDB_RESULTS_DIR" \
     ./hammerdbcli auto "$HDB_RUN_TCL" > "$HDB_RESULT_TXT" 2>&1 || run_rc=$?
 stopped_at=$(date -u +%s)
 cat "$HDB_RESULT_TXT"
+
+# hammerdbcli can exit 0 even when a virtual user aborts mid-run; HammerDB prints
+# "FINISHED FAILED" per failed vuser. Treat that as a failed run so report_result
+# records it as an error, but never downgrade an already-nonzero exit code.
+if (( run_rc == 0 )) && grep -qiE 'finished failed' "$HDB_RESULT_TXT"; then
+    run_rc=1
+fi
 
 # Locate the JSON report `jobs save` wrote (parse its printed path; fall back to
 # the newest hdb_*.json), and pull NOPM/TPM from the result line.

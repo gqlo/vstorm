@@ -29,6 +29,7 @@ case "$script" in
     *build*) echo "${HDB_MOCK_BUILD_OUT:-Vuser 1:Schema complete}" ;;
     *run*)
         echo "Vuser 1:TEST RESULT : System achieved 12345 NOPM from 67890 PostgreSQL TPM"
+        [[ -n "${HDB_MOCK_RUN_EXTRA:-}" ]] && echo "$HDB_MOCK_RUN_EXTRA"
         jobfile="${TMP:-/tmp}/hdb_ABC123DEF.json"
         printf '%s\n' '{"jobid":"ABC123DEF","tproc-c":{"nopm":12345,"tpm":67890}}' > "$jobfile"
         echo "Saved job report JSON to $jobfile"
@@ -192,6 +193,28 @@ _hdb_cleanup() {
     [[ "$output" == *"did not complete cleanly"* ]]
     # Marker removed before DROP, so reverting to warehouses=4 cannot skip the build.
     [[ ! -f "$HDB_BUILD_MARKER" ]]
+    _hdb_cleanup
+}
+
+@test "HDB: build guard rejects FINISHED FAILED even with a completion marker" {
+    _hdb_prepare
+    # A vuser can abort yet still print the completion marker; FINISHED FAILED
+    # must override the marker so a broken schema is not trusted.
+    export HDB_MOCK_BUILD_OUT=$'Vuser 1:ALL VIRTUAL USERS COMPLETE\nVuser 1:FINISHED FAILED'
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"did not complete cleanly"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: run treats FINISHED FAILED as a failure despite a zero exit" {
+    _hdb_prepare
+    # hammerdbcli exits 0 (mock) but a vuser reports FINISHED FAILED in the run
+    # output, so the run must be recorded as a failure.
+    export HDB_MOCK_RUN_EXTRA="Vuser 1:FINISHED FAILED"
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"HammerDB run finished (rc=1"* ]]
     _hdb_cleanup
 }
 
