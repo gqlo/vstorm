@@ -1088,6 +1088,7 @@ async function renderRun(app, batchId) {
         <div class="stat"><span class="stat-label">Failed</span><span class="stat-value ${wl.failed ? "bad" : ""}">${escapeHtml(String(wl.failed))}</span></div>
         ${wl.queued ? `<div class="stat"><span class="stat-label">Queued</span><span class="stat-value">${escapeHtml(String(wl.queued))}</span></div>` : ""}
         ${wl.waiting ? `<div class="stat"><span class="stat-label">Waiting</span><span class="stat-value">${escapeHtml(String(wl.waiting))}</span></div>` : ""}
+        ${wl.stale ? `<div class="stat"><span class="stat-label">Stale</span><span class="stat-value">${escapeHtml(String(wl.stale))}</span></div>` : ""}
       </div>
     </div>
 
@@ -1123,6 +1124,10 @@ async function renderRun(app, batchId) {
   drawBootHistogram([]); // placeholder until async chart loads
   loadBootChart(batchId);
 
+  // closeActionsMenu removes the document listener; menu-item handlers below
+  // call it before they re-render/navigate so the listener never outlives the
+  // menu nodes (default no-op when there is no menu).
+  let closeActionsMenu = () => {};
   const actionsToggle = $("#btn-actions-menu");
   const actionsMenu = $("#actions-menu");
   if (actionsToggle && actionsMenu) {
@@ -1131,10 +1136,10 @@ async function renderRun(app, batchId) {
     // listener per visit.
     const onDocClick = (e) => {
       if (!actionsMenu.contains(e.target) && e.target !== actionsToggle) {
-        closeMenu();
+        closeActionsMenu();
       }
     };
-    const closeMenu = () => {
+    closeActionsMenu = () => {
       actionsMenu.hidden = true;
       actionsToggle.setAttribute("aria-expanded", "false");
       document.removeEventListener("click", onDocClick);
@@ -1146,12 +1151,13 @@ async function renderRun(app, batchId) {
         actionsToggle.setAttribute("aria-expanded", "true");
         document.addEventListener("click", onDocClick);
       } else {
-        closeMenu();
+        closeActionsMenu();
       }
     };
   }
 
   $("#btn-archive").onclick = async () => {
+    closeActionsMenu();
     try {
       await api("/v1/batches/" + encodeURIComponent(batchId), {
         method: "PATCH",
@@ -1164,6 +1170,7 @@ async function renderRun(app, batchId) {
   };
   $("#btn-delete").onclick = async () => {
     if (!confirm(`Delete batch ${batchId} and all stored payloads?`)) return;
+    closeActionsMenu();
     try {
       await api("/v1/batches/" + encodeURIComponent(batchId), { method: "DELETE" });
       location.hash = "#/runs";

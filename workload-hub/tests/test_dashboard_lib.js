@@ -109,8 +109,9 @@ describe("summarizeWorkload", () => {
     assert.equal(w.failed, 1);
     assert.equal(w.queued, 1);
     assert.equal(w.waiting, 2);
-    // succeeded = checked_in - running - queued - error = 8 - 3 - 1 - 1 = 3 (idle+stale)
-    assert.equal(w.succeeded, 3);
+    assert.equal(w.stale, 1);
+    // succeeded = checked_in - running - queued - error - stale = 8-3-1-1-1 = 2 (idle)
+    assert.equal(w.succeeded, 2);
   });
 
   it("joins multiple kinds and never returns a negative succeeded", () => {
@@ -127,8 +128,8 @@ describe("summarizeWorkload", () => {
     assert.equal(w.kind, null);
     assert.equal(w.configured, 5);
     assert.deepEqual(
-      [w.running, w.succeeded, w.failed, w.queued, w.waiting, w.checkedIn],
-      [0, 0, 0, 0, 0, 0]
+      [w.running, w.succeeded, w.failed, w.queued, w.waiting, w.stale, w.checkedIn],
+      [0, 0, 0, 0, 0, 0, 0]
     );
   });
 });

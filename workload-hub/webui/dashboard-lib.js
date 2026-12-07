@@ -88,7 +88,9 @@
   /**
    * Workload progress for a single batch summary, for the batch-detail
    * "Workload" panel. `succeeded` = checked-in VMs that finished cleanly
-   * (not running/queued/errored); `failed` = VMs in agent error state.
+   * (idle); `failed` = VMs in agent error state. `stale` (agent stopped
+   * reporting) is tracked separately rather than folded into succeeded, since
+   * a stale VM may have crashed mid-workload.
    */
   function summarizeWorkload(b) {
     const vs = (b && b.vm_summary) || {};
@@ -98,10 +100,11 @@
     const failed = num(vs.error);
     const queued = num(vs.queued);
     const waiting = num(vs.waiting);
+    const stale = num(vs.stale);
     const checkedIn = num(vs.checked_in);
-    // checked_in = idle + running + queued + error + stale; so this leaves the
-    // VMs that reported in and are neither running, queued, nor errored.
-    const succeeded = Math.max(0, checkedIn - running - queued - failed);
+    // checked_in = idle + running + queued + error + stale; subtracting the
+    // non-idle states leaves the VMs that reported in and finished cleanly.
+    const succeeded = Math.max(0, checkedIn - running - queued - failed - stale);
     return {
       kind: (b && b.workload_kind) || null,
       configured,
@@ -110,6 +113,7 @@
       failed,
       queued,
       waiting,
+      stale,
       checkedIn,
     };
   }
