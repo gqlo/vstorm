@@ -3254,11 +3254,26 @@ def make_handler(app: App):
             m = re.fullmatch(r"/v1/batches/([^/]+)/results", path)
             if m:
                 if (qs.get("export") or ["0"])[0] not in ("0", "", "false"):
+                    # Fetch one past the cap so a full result set can be
+                    # distinguished from a truncated one; reject rather than
+                    # silently save an incomplete export.
                     payloads = app.store.iter_result_payloads(
                         m.group(1),
                         vm=(qs.get("vm") or [None])[0],
                         record_type=(qs.get("record_type") or [None])[0],
+                        limit=RESULTS_EXPORT_MAX + 1,
                     )
+                    if len(payloads) > RESULTS_EXPORT_MAX:
+                        self._json(
+                            413,
+                            {
+                                "error": (
+                                    f"export exceeds {RESULTS_EXPORT_MAX} results; "
+                                    "narrow it with vm or record_type"
+                                )
+                            },
+                        )
+                        return
                     body = "".join(
                         json.dumps(p, separators=(",", ":"), sort_keys=True) + "\n"
                         for p in payloads

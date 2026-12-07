@@ -31,6 +31,8 @@ const {
   fmtBw,
   fmtWorkloadStatus,
   cycleLabel,
+  resultsExportPath,
+  resultsExportFilename,
   parseRoute,
   statusBadge,
   bootDurationsSeconds,
@@ -792,7 +794,7 @@ async function renderRuns(app) {
       <div class="row" style="justify-content:space-between;align-items:center">
         <div class="muted mono">
           ${escapeHtml(String(totals.batches))} batches ·
-          ${escapeHtml(String(totals.configured))} VMs created
+          ${escapeHtml(String(totals.configured))} VMs configured
           ${totals.error ? ` · ${escapeHtml(String(totals.error))} error` : ""}
         </div>
         <a class="btn" href="#/timestamps">Timestamps</a>
@@ -875,7 +877,7 @@ async function renderRuns(app) {
                   state.selectedBatches.has(b.batch_id) ? "checked" : ""
                 } />
               </td>
-              <td class="mono">${escapeHtml(b.batch_id)}${b.archived ? ' <span class="badge archived">archived</span>' : ""}</td>
+              <td class="mono" title="${escapeHtml(b.batch_id)}">${escapeHtml(b.batch_id)}${b.archived ? ' <span class="badge archived">archived</span>' : ""}</td>
               <td class="mono" title="${escapeHtml(b.api_server || "")}">${escapeHtml(
                 b.api_server
                   ? b.api_server.replace(/^https?:\/\//, "").replace(/:6443$/, "")
@@ -1307,18 +1309,16 @@ async function downloadResultsNdjson(batchId, vm, btn) {
     btn.textContent = "Downloading…";
   }
   try {
-    const qp = new URLSearchParams({ export: "1", record_type: "result" });
-    if (vm) qp.set("vm", vm);
-    const text = await api(
-      `/v1/batches/${encodeURIComponent(batchId)}/results?${qp.toString()}`,
-      { raw: true }
-    );
+    const text = await api(resultsExportPath(batchId, { vm }), { raw: true });
     if (!text || !text.trim()) {
       alert("No results to download yet.");
       return;
     }
-    const name = vm ? `results-${batchId}-${vm}.ndjson` : `results-${batchId}.ndjson`;
-    downloadTextFile(name, text, "application/x-ndjson;charset=utf-8");
+    downloadTextFile(
+      resultsExportFilename(batchId, vm),
+      text,
+      "application/x-ndjson;charset=utf-8"
+    );
   } catch (err) {
     alert("Download failed: " + (err && err.message ? err.message : String(err)));
   } finally {

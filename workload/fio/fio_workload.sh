@@ -122,8 +122,10 @@ die_setup() {
 }
 
 # set -e is active during setup; catch any failing setup command, report it to
-# the collector, then exit. fio itself runs under `set +e` (see below), so this
-# trap never fires for a normal fio failure — those go through report_result.
+# the collector, then exit. The ERR trap fires even under `set +e`, so it is
+# explicitly cleared (`trap - ERR`) right before the fio block — otherwise a
+# nonzero fio exit would hit this trap and report setup_error instead of letting
+# report_result post the fio failure.
 _fio_on_err() {
     local code="$1" cmd="$2"
     trap - ERR
@@ -191,8 +193,7 @@ if [[ -b "$FIO_DATA_DEVICE" && "$_fio_dev_type" != "iso9660" && "$_fio_dev_label
         if mount "$FIO_DIRECTORY" 2>/dev/null || mount "$FIO_DATA_DEVICE" "$FIO_DIRECTORY"; then
             echo "Mounted $FIO_DATA_DEVICE on $FIO_DIRECTORY"
         else
-            echo "ERROR: failed to mount $FIO_DATA_DEVICE on $FIO_DIRECTORY" >&2
-            exit 1
+            die_setup "failed to mount $FIO_DATA_DEVICE on $FIO_DIRECTORY"
         fi
     else
         echo "Data disk already mounted: $_fio_src -> $FIO_DIRECTORY"
@@ -210,8 +211,7 @@ if [[ -b "$FIO_DATA_DEVICE" && "$_fio_dev_type" != "iso9660" && "$_fio_dev_label
         fi
     fi
     if ((_fio_ok == 0)); then
-        echo "ERROR: $FIO_DIRECTORY is not on $FIO_DATA_DEVICE (SOURCE=${_fio_src:-none}); refusing to fill the root disk" >&2
-        exit 1
+        die_setup "$FIO_DIRECTORY is not on $FIO_DATA_DEVICE (SOURCE=${_fio_src:-none}); refusing to fill the root disk"
     fi
 else
     # No dedicated data disk: either FIO_DATA_DEVICE is absent, or it is the
@@ -560,6 +560,9 @@ post_agent_heartbeat running || true
 fio_json="${FIO_DIRECTORY}/results/${JOB_NAME}.json"
 started_at=$(date -u +%s)
 fio_rc=0
+# Clear the setup ERR trap: it fires even under `set +e`, and would otherwise
+# intercept a nonzero fio exit and report setup_error before report_result runs.
+trap - ERR
 set +e
 if [[ -n "${FIO_CUSTOM_OPTS:-}" ]]; then
     if [[ "$FIO_TIME_BASED" == "1" ]]; then

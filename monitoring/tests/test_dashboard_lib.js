@@ -57,6 +57,39 @@ describe("cycleLabel", () => {
   });
 });
 
+describe("resultsExportPath", () => {
+  it("builds a batch-scoped export path", () => {
+    assert.equal(
+      lib.resultsExportPath("a1b2c3"),
+      "/v1/batches/a1b2c3/results?export=1&record_type=result"
+    );
+  });
+
+  it("adds the vm filter when given", () => {
+    assert.equal(
+      lib.resultsExportPath("a1b2c3", { vm: "vm-1" }),
+      "/v1/batches/a1b2c3/results?export=1&record_type=result&vm=vm-1"
+    );
+  });
+
+  it("honors a custom record_type and encodes the batch id", () => {
+    assert.equal(
+      lib.resultsExportPath("a b/c", { recordType: "error" }),
+      "/v1/batches/a%20b%2Fc/results?export=1&record_type=error"
+    );
+  });
+});
+
+describe("resultsExportFilename", () => {
+  it("names batch and vm scopes", () => {
+    assert.equal(lib.resultsExportFilename("a1b2c3"), "results-a1b2c3.ndjson");
+    assert.equal(
+      lib.resultsExportFilename("a1b2c3", "vm-1"),
+      "results-a1b2c3-vm-1.ndjson"
+    );
+  });
+});
+
 describe("parseRoute", () => {
   it("defaults to runs list", () => {
     assert.deepEqual(lib.parseRoute("#/runs"), { name: "runs" });

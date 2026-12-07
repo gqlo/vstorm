@@ -498,6 +498,70 @@ CURL
     rm -rf "$dir"
 }
 
+@test "FIO: nonzero fio exit reports fio_error, not setup_error" {
+    # Regression: the setup ERR trap fires even under `set +e`, so it must be
+    # cleared before the fio block. Otherwise a nonzero fio exit hits the trap
+    # and posts setup_error before report_result can post the fio failure.
+    local script_path dir mockbin capture
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_ALLOW_ROOT_DISK=1
+    export FIO_DATA_DEVICE="/nonexistent/datadisk"
+    export FIO_DIRECTORY="$dir"
+    export RESULT_SERVER_URL="http://collector.example/v1/results"
+    export VSTORM_BATCH_ID="fiorc" VSTORM_VM_NAME="vmrc"
+    export RESULT_RETRY=1 RESULT_TIMEOUT=1
+    _fio_args_reset
+    mockbin=$(mktemp -d)
+    capture="$dir/captured.json"
+    # fio writes its JSON output but exits nonzero (simulated I/O failure).
+    cat > "$mockbin/fio" <<'FIO'
+#!/bin/bash
+out=""
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+    case "${args[i]}" in
+        --output=*) out="${args[i]#--output=}" ;;
+        --output) (( i + 1 < ${#args[@]} )) && out="${args[i+1]}" ;;
+    esac
+done
+if [[ -n "$out" ]]; then
+    mkdir -p "$(dirname "$out")"
+    printf '%s\n' '{"jobs":[{"jobname":"mock","read":{"iops":0,"bw_bytes":0,"lat_ns":{"mean":0}},"write":{"iops":0,"bw_bytes":0,"lat_ns":{"mean":0}}}]}' > "$out"
+fi
+exit 1
+FIO
+    chmod +x "$mockbin/fio"
+    cat > "$mockbin/curl" <<CURL
+#!/bin/bash
+f=""
+args=("\$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+    case "\${args[i]}" in
+        --data-binary) f="\${args[i+1]#@}" ;;
+        --data-binary=*) f="\${args[i]#--data-binary=}"; f="\${f#@}" ;;
+    esac
+done
+[[ -n "\$f" && -f "\$f" ]] && cat "\$f" > "$capture"
+printf '200'
+exit 0
+CURL
+    chmod +x "$mockbin/curl"
+    PATH="$mockbin:$PATH" run bash "$script_path"
+    rm -f "$script_path"
+    rm -rf "$mockbin"
+    # Script exits with fio's code and reports the fio failure (not setup_error).
+    [[ "$status" -eq 1 ]]
+    [[ "$output" == *"fio exited with status 1"* ]]
+    [[ -f "$capture" ]]
+    grep -q '"record_type": "result"' "$capture"
+    grep -q '"status": "fio_error"' "$capture"
+    ! grep -q '"status": "setup_error"' "$capture"
+    grep -q '"batch_id": "fiorc"' "$capture"
+    rm -rf "$dir"
+}
+
 @test "FIO: unreachable RESULT_SERVER_URL does not prevent local fio success" {
     local script_path
     script_path=$(_extract_fio_script)

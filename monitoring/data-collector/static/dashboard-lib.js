@@ -68,6 +68,22 @@
     return c == null ? "—" : String(c);
   }
 
+  /** Build the NDJSON bulk-export request path for a batch (optionally one VM). */
+  function resultsExportPath(batchId, opts) {
+    const o = opts || {};
+    const qp = new URLSearchParams({
+      export: "1",
+      record_type: o.recordType || "result",
+    });
+    if (o.vm) qp.set("vm", o.vm);
+    return `/v1/batches/${encodeURIComponent(batchId)}/results?${qp.toString()}`;
+  }
+
+  /** Filename for a downloaded NDJSON export (batch- or VM-scoped). */
+  function resultsExportFilename(batchId, vm) {
+    return vm ? `results-${batchId}-${vm}.ndjson` : `results-${batchId}.ndjson`;
+  }
+
   /** Parse location hash (or a hash string) into a route object. */
   function parseRoute(hash) {
     const raw =
@@ -484,6 +500,8 @@
     fmtBw,
     fmtWorkloadStatus,
     cycleLabel,
+    resultsExportPath,
+    resultsExportFilename,
     parseRoute,
     statusBadge,
     createAnchorUnix,

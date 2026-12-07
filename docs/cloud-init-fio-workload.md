@@ -14,6 +14,9 @@ Run a configurable fio storage I/O workload inside VMs at boot. For VM CPU and m
 | Dry-run to preview | `vstorm -n --cloudinit=workload/fio/cloudinit-fio-workload.yaml --env WORKLOAD_TYPE=randread --vms=5` |
 
 Default preset is **randrw** (no `--env` needed). Combine with any VM sizing.
+Each non-dry-run example also needs a data disk — add `--data-disk-size=10Gi`
+(sized for `FIO_SIZE`), or `--env FIO_ALLOW_ROOT_DISK=1` to benchmark the root
+disk; without either the workload refuses to run (see below).
 
 ## Image requirements and recommendation
 

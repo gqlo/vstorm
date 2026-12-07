@@ -2009,6 +2009,40 @@ class TestHTTPApi(unittest.TestCase):
         # Full payload survives the round-trip.
         self.assertTrue(all("fio_group_reporting" in p for p in payloads))
 
+    def test_results_export_rejects_over_cap(self) -> None:
+        for cycle in (1, 2, 3):
+            self._json("POST", "/v1/results", _fio_payload(batch_id="cap1", cycle=cycle))
+
+        original = wr.RESULTS_EXPORT_MAX
+        wr.RESULTS_EXPORT_MAX = 2
+        try:
+            status, body = self._json(
+                "GET", "/v1/batches/cap1/results?export=1&record_type=result"
+            )
+        finally:
+            wr.RESULTS_EXPORT_MAX = original
+        self.assertEqual(status, 413)
+        self.assertIn("exceeds", body.get("error", ""))
+
+    def test_results_export_at_cap_still_works(self) -> None:
+        for cycle in (1, 2):
+            self._json("POST", "/v1/results", _fio_payload(batch_id="cap2", cycle=cycle))
+
+        original = wr.RESULTS_EXPORT_MAX
+        wr.RESULTS_EXPORT_MAX = 2
+        try:
+            req = urllib.request.Request(
+                self.base + "/v1/batches/cap2/results?export=1&record_type=result",
+                method="GET",
+            )
+            req.add_header("Authorization", "Bearer secret")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                lines = [ln for ln in resp.read().decode("utf-8").splitlines() if ln.strip()]
+        finally:
+            wr.RESULTS_EXPORT_MAX = original
+        self.assertEqual(len(lines), 2)
+
 
 class TestGenericMetrics(unittest.TestCase):
     """Generic metric model: per-workload metric bag, rc, and batch aggregation."""
