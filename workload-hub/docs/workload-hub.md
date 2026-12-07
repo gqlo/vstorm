@@ -12,7 +12,7 @@ the browser dashboard. Design notes:
 | [`restart-service.sh`](../utils/restart-service.sh) | After `git pull`: sync unit if needed, `daemon-reload`, restart, healthz |
 | [`auto-update.sh`](../utils/auto-update.sh) | Fetch `main`; if HEAD moved, ff-only pull + `restart-service.sh` |
 | [`workload-hub.service`](../utils/workload-hub.service) | systemd unit |
-| [`workload-hub-auto-update.service`](../utils/workload-hub-auto-update.service) / [`.timer`](../utils/workload-hub-auto-update.timer) | Optional: run `auto-update.sh` every 5 minutes |
+| [`workload-hub-auto-update.service`](../utils/workload-hub-auto-update.service) / [`.timer`](../utils/workload-hub-auto-update.timer) | Optional: run `auto-update.sh` every minute |
 | [`workload-hub.env.example`](../utils/workload-hub.env.example) | Env file template |
 | [`webui/`](../webui/) | Dashboard assets (`index.html`, `app.js`, `dashboard-lib.js`, `style.css`) |
 | [`post_sample_data.py`](../utils/post_sample_data.py) | Optional dummy data for UI demos |
@@ -355,7 +355,7 @@ sudo systemctl restart workload-hub.service
 
 ### 5b. Auto-update from `main` (optional)
 
-On a deploy host that should stay on `origin/main`, poll every 5 minutes and
+On a deploy host that should stay on `origin/main`, poll every minute and
 restart only when the checkout actually moves:
 
 ```bash
