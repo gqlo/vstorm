@@ -349,6 +349,90 @@ _fio_prepare() {
         [[ -f "$FIO_DIRECTORY/results/pending/job1-post-error.json" ]]
 }
 
+@test "FIO: skips cloud-init config drive (iso9660/cidata) and runs on root fs" {
+    local script_path dev mockbin args
+    # Need a real block device so `[[ -b ]]` is true. We never read/write it:
+    # the mocked blkid makes the script classify it as the config drive and skip.
+    dev=""
+    for d in /dev/loop0 /dev/loop1 /dev/loop2 /dev/ram0 /dev/sr0 /dev/zram0; do
+        [[ -b "$d" ]] && { dev="$d"; break; }
+    done
+    [[ -n "$dev" ]] || skip "no block device available to simulate a config drive"
+    script_path=$(_extract_fio_script)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_DATA_DEVICE="$dev"
+    _fio_prepare
+    mockbin=$(mktemp -d)
+    cat > "$mockbin/blkid" <<'BLKID'
+#!/bin/bash
+# Report the device as the cloud-init config drive.
+case "$*" in
+    *"-s TYPE"*)  echo "iso9660" ;;
+    *"-s LABEL"*) echo "cidata" ;;
+    *)            echo 'TYPE="iso9660" LABEL="cidata"' ;;
+esac
+exit 0
+BLKID
+    chmod +x "$mockbin/blkid"
+    PATH="$mockbin:$PATH" run bash "$script_path"
+    rm -f "$script_path"
+    rm -rf "$mockbin"
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *"cloud-init config drive"* ]]
+    [[ "$output" == *"root filesystem"* ]]
+    # fio still ran against FIO_DIRECTORY.
+    args=$(_fio_args)
+    [[ "$args" == *"--rw=randrw"* ]]
+    [[ "$args" == *"--size=8M"* ]]
+    [[ "$output" == *"One-shot workload finished"* ]]
+}
+
+@test "FIO: setup failure reports a setup_error record to the collector" {
+    local script_path dir mockbin capture
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    # Force the results-dir creation (mkdir -p "$FIO_DIRECTORY/results") to fail
+    # by planting a regular file where the directory should be.
+    : > "$dir/results"
+    export FIO_DIRECTORY="$dir"
+    export RESULT_SERVER_URL="http://collector.example/v1/results"
+    export VSTORM_BATCH_ID="fiosetup" VSTORM_VM_NAME="vm9"
+    export RESULT_RETRY=1 RESULT_TIMEOUT=1
+    _fio_args_reset
+    # Mock curl to capture the POSTed payload and return HTTP 200.
+    mockbin=$(mktemp -d)
+    capture="$dir/captured.json"
+    cat > "$mockbin/curl" <<CURL
+#!/bin/bash
+f=""
+args=("\$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+    case "\${args[i]}" in
+        --data-binary) f="\${args[i+1]#@}" ;;
+        --data-binary=*) f="\${args[i]#--data-binary=}"; f="\${f#@}" ;;
+    esac
+done
+[[ -n "\$f" && -f "\$f" ]] && cat "\$f" > "$capture"
+printf '200'
+exit 0
+CURL
+    chmod +x "$mockbin/curl"
+    PATH="$mockbin:$PATH" run bash "$script_path"
+    rm -f "$script_path"
+    rm -rf "$mockbin"
+    # Setup failed, so the script exits non-zero (the service fails), but it
+    # reported the error to the collector first.
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"failed during setup"* ]]
+    [[ "$output" == *"Setup error reported to collector"* ]]
+    [[ -f "$capture" ]]
+    grep -q '"record_type": "error"' "$capture"
+    grep -q '"status": "setup_error"' "$capture"
+    grep -q '"batch_id": "fiosetup"' "$capture"
+    grep -q '"vm_name": "vm9"' "$capture"
+    rm -rf "$dir"
+}
+
 @test "FIO: unreachable RESULT_SERVER_URL does not prevent local fio success" {
     local script_path
     script_path=$(_extract_fio_script)

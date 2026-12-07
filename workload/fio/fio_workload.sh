@@ -52,13 +52,96 @@ FIO_RW="${FIO_RW:-$_rw}"
 FIO_RWMIXREAD="${FIO_RWMIXREAD:-$_rwmix}"
 RESULT_RETRY="${RESULT_RETRY:-3}"
 RESULT_TIMEOUT="${RESULT_TIMEOUT:-30}"
+
+# Report a fatal setup failure (anything before fio runs) to the collector so
+# it is visible in the dashboard instead of only in the guest journal.
+# Best-effort: a no-op when no collector URL is set or python3/curl are missing.
+report_fatal() {
+    local code="$1" failed_cmd="$2"
+    [[ -n "${RESULT_SERVER_URL:-}" ]] || return 0
+    command -v python3 &>/dev/null || return 0
+    command -v curl &>/dev/null || return 0
+    local vm_name hostname_s err_file
+    vm_name="${VSTORM_VM_NAME:-$(hostname -s 2>/dev/null || hostname || echo unknown)}"
+    hostname_s=$(hostname -s 2>/dev/null || hostname || echo unknown)
+    err_file=$(mktemp)
+    ERR_CODE="$code" ERR_CMD="$failed_cmd" python3 - "$err_file" \
+        "$hostname_s" "${VSTORM_BATCH_ID:-}" "$vm_name" <<'PY'
+import json, os, sys
+from datetime import datetime, timezone
+out, hostname, batch_id, vm_name = sys.argv[1:5]
+now = datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+code = os.environ.get("ERR_CODE") or "1"
+cmd = os.environ.get("ERR_CMD") or ""
+payload = {
+    "schema_version": 1,
+    "record_type": "error",
+    "source": "guest",
+    "workload_kind": "fio",
+    "status": "setup_error",
+    "error_message": (f"fio workload setup failed (exit {code}): {cmd}").strip(),
+    "reported_at": now,
+    "hostname": hostname,
+    "batch_id": batch_id,
+    "vm_name": vm_name,
+    "cycle": 1,
+    "job_name": "job1",
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(payload, f)
+    f.write("\n")
+PY
+    local -a auth_args=()
+    [[ -n "${RESULT_SERVER_TOKEN:-}" ]] && auth_args+=(-H "Authorization: Bearer ${RESULT_SERVER_TOKEN}")
+    local attempt=1 http_code
+    while (( attempt <= RESULT_RETRY )); do
+        http_code=$(curl -sS -X POST -H "Content-Type: application/json" \
+            --data-binary @"$err_file" \
+            --connect-timeout "$RESULT_TIMEOUT" --max-time "$RESULT_TIMEOUT" \
+            "${auth_args[@]}" -o /dev/null -w '%{http_code}' \
+            "$RESULT_SERVER_URL" 2>/dev/null) || true
+        if [[ "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+            echo "Setup error reported to collector"
+            rm -f "$err_file"
+            return 0
+        fi
+        sleep 1
+        ((attempt++)) || true
+    done
+    echo "WARN: failed to report setup error to collector (HTTP ${http_code:-000})" >&2
+    rm -f "$err_file"
+    return 0
+}
+
+# set -e is active during setup; catch any failing setup command, report it to
+# the collector, then exit. fio itself runs under `set +e` (see below), so this
+# trap never fires for a normal fio failure — those go through report_result.
+_fio_on_err() {
+    local code="$1" cmd="$2"
+    trap - ERR
+    echo "ERROR: fio workload failed during setup (exit ${code}): ${cmd}" >&2
+    report_fatal "$code" "$cmd" || true
+    exit "$code"
+}
+trap '_fio_on_err "$?" "$BASH_COMMAND"' ERR
+
 # Optional blank data disk from vstorm --data-disk-size (usually /dev/vdb).
 # Format once, mount, and add /etc/fstab so the mount survives reboot.
 # NOTE: do not use bare `findmnt --target $dir` to decide whether to mount —
 # that succeeds for paths on `/` even when vdb is not mounted there.
 FIO_DATA_DEVICE="${FIO_DATA_DEVICE:-/dev/vdb}"
 
+# Distinguish a real data disk from the cloud-init config drive, which also
+# shows up as an extra block device (TYPE=iso9660 / LABEL=cidata) and is
+# read-only. Only treat FIO_DATA_DEVICE as a data disk when it is neither.
+_fio_dev_type=""
+_fio_dev_label=""
 if [[ -b "$FIO_DATA_DEVICE" ]]; then
+    _fio_dev_type=$(blkid -s TYPE -o value "$FIO_DATA_DEVICE" 2>/dev/null || true)
+    _fio_dev_label=$(blkid -s LABEL -o value "$FIO_DATA_DEVICE" 2>/dev/null || true)
+fi
+
+if [[ -b "$FIO_DATA_DEVICE" && "$_fio_dev_type" != "iso9660" && "$_fio_dev_label" != "cidata" ]]; then
     if ! blkid "$FIO_DATA_DEVICE" &>/dev/null; then
         echo "Formatting data disk $FIO_DATA_DEVICE for $FIO_DIRECTORY..."
         if command -v mkfs.xfs &>/dev/null; then
@@ -121,6 +204,10 @@ if [[ -b "$FIO_DATA_DEVICE" ]]; then
         echo "ERROR: $FIO_DIRECTORY is not on $FIO_DATA_DEVICE (SOURCE=${_fio_src:-none}); refusing to fill the root disk" >&2
         exit 1
     fi
+elif [[ -b "$FIO_DATA_DEVICE" ]]; then
+    echo "Skipping $FIO_DATA_DEVICE (type='${_fio_dev_type:-none}' label='${_fio_dev_label:-none}'): looks like the cloud-init config drive, not a data disk; using $FIO_DIRECTORY on the root filesystem"
+else
+    echo "No data disk at $FIO_DATA_DEVICE; using $FIO_DIRECTORY on the root filesystem"
 fi
 
 mkdir -p "$FIO_DIRECTORY/results"
