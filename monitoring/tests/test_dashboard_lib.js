@@ -113,6 +113,26 @@ describe("hasExportableResults", () => {
   });
 });
 
+describe("utcDateDaysAgo", () => {
+  it("returns the UTC date N days before the given instant", () => {
+    const now = new Date("2026-12-07T03:00:00Z");
+    assert.equal(lib.utcDateDaysAgo(0, now), "2026-12-07");
+    assert.equal(lib.utcDateDaysAgo(6, now), "2026-12-01");
+  });
+
+  it("crosses month boundaries", () => {
+    assert.equal(
+      lib.utcDateDaysAgo(7, new Date("2026-01-03T12:00:00Z")),
+      "2025-12-27"
+    );
+  });
+
+  it("accepts a unix-ms timestamp and defaults days to 0", () => {
+    assert.equal(lib.utcDateDaysAgo(1, Date.UTC(2026, 11, 7)), "2026-12-06");
+    assert.equal(typeof lib.utcDateDaysAgo(undefined, Date.UTC(2026, 11, 7)), "string");
+  });
+});
+
 describe("resultsExportPath", () => {
   it("builds a batch-scoped export path", () => {
     assert.equal(

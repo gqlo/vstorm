@@ -9,9 +9,8 @@ const state = {
   filters: {
     q: "",
     archived: "0",
-    datePreset: "all", // all | today | day
+    datePreset: "week", // week | all | today | day
     date: "",
-    batch_id: "",
     namespace: "",
     api_server: "",
   },
@@ -33,6 +32,7 @@ const {
   cycleLabel,
   summarizeBatchList,
   hasExportableResults,
+  utcDateDaysAgo,
   resultsExportPath,
   resultsExportFilename,
   parseRoute,
@@ -272,8 +272,8 @@ function filterQueryParams() {
   if (f.q) params.set("q", f.q);
   if (f.archived !== "all") params.set("archived", f.archived);
   if (f.datePreset === "today") params.set("today", "1");
+  else if (f.datePreset === "week") params.set("date_from", utcDateDaysAgo(6));
   else if (f.datePreset === "day" && f.date) params.set("date", f.date);
-  if (f.batch_id) params.set("batch_id", f.batch_id);
   if (f.namespace) params.set("namespace", f.namespace);
   if (f.api_server) params.set("api_server", f.api_server);
   return params;
@@ -787,7 +787,7 @@ async function renderRuns(app) {
       <div class="row" style="justify-content:space-between;align-items:center">
         <div class="muted mono">
           ${escapeHtml(String(totals.batches))} batches ·
-          ${escapeHtml(String(totals.configured))} VMs configured
+          ${escapeHtml(String(totals.configured))} VMs created
           ${totals.error ? ` · ${escapeHtml(String(totals.error))} error` : ""}
         </div>
         <a class="btn" href="#/timestamps">Timestamps</a>
@@ -800,6 +800,7 @@ async function renderRuns(app) {
         <label class="filter-field">
           <span>Date</span>
           <select id="filter-date-preset">
+            ${opt("week", "Past 7 days", f.datePreset === "week")}
             ${opt("all", "All dates", f.datePreset === "all")}
             ${opt("today", "Today (UTC)", f.datePreset === "today")}
             ${opt("day", "Specific day…", f.datePreset === "day")}
@@ -808,11 +809,6 @@ async function renderRuns(app) {
         <label class="filter-field" id="filter-date-wrap" style="${f.datePreset === "day" ? "" : "display:none"}">
           <span>Day (UTC)</span>
           <input type="date" id="filter-date" value="${escapeHtml(f.date)}" />
-        </label>
-        <label class="filter-field">
-          <span>Batch</span>
-          <input type="search" id="filter-batch" list="facet-batches" placeholder="batch id…" value="${escapeHtml(f.batch_id)}" />
-          <datalist id="facet-batches">${(facets.batch_ids || []).map((v) => `<option value="${escapeHtml(v)}">`).join("")}</datalist>
         </label>
         <label class="filter-field">
           <span>Namespace</span>
@@ -899,7 +895,6 @@ async function renderRuns(app) {
     state.filters.archived = ($("#filter-archived") && $("#filter-archived").value) || "0";
     state.filters.datePreset = ($("#filter-date-preset") && $("#filter-date-preset").value) || "all";
     state.filters.date = ($("#filter-date") && $("#filter-date").value) || "";
-    state.filters.batch_id = ($("#filter-batch") && $("#filter-batch").value.trim()) || "";
     state.filters.namespace = ($("#filter-namespace") && $("#filter-namespace").value) || "";
     state.filters.api_server = ($("#filter-api-server") && $("#filter-api-server").value) || "";
   };
@@ -1612,7 +1607,6 @@ function clearFilters() {
     archived: "0",
     datePreset: "all",
     date: "",
-    batch_id: "",
     namespace: "",
     api_server: "",
   };

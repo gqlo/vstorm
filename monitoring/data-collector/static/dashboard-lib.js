@@ -93,6 +93,17 @@
     });
   }
 
+  /** UTC YYYY-MM-DD for `days` days before `now` (default today); for date-range filters. */
+  function utcDateDaysAgo(days, now) {
+    const base =
+      now instanceof Date ? now : now != null ? new Date(now) : new Date();
+    const d = new Date(
+      Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate())
+    );
+    d.setUTCDate(d.getUTCDate() - Number(days || 0));
+    return d.toISOString().slice(0, 10);
+  }
+
   /** Build the NDJSON bulk-export request path for a batch (optionally one VM). */
   function resultsExportPath(batchId, opts) {
     const o = opts || {};
@@ -527,6 +538,7 @@
     cycleLabel,
     summarizeBatchList,
     hasExportableResults,
+    utcDateDaysAgo,
     resultsExportPath,
     resultsExportFilename,
     parseRoute,

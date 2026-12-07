@@ -464,7 +464,7 @@ Primary UX: **see every vstorm run**, skim **how many VMs are doing what**, dril
 
 The home page is a **list of batches created by vstorm** — one row per `batch_id`. Prefer rows that have a host `record_type: "manifest"` payload; if only guest cycles have arrived, still show an inferred batch so nothing is invisible.
 
-**Summary strip** (across the current list): `N batches · M VMs configured`, plus `· K error` when any listed batch has errors (`error_count`, which counts failed result cycles **and** standalone error records such as a guest `setup_error`).
+**Summary strip** (across the current list): `N batches · M VMs created`, plus `· K error` when any listed batch has errors (`error_count`, which counts failed result cycles **and** standalone error records such as a guest `setup_error`).
 
 **Table columns (as implemented):**
 
@@ -477,7 +477,7 @@ The home page is a **list of batches created by vstorm** — one row per `batch_
 | Batch started | vstorm `started_at` |
 | (actions) | **Open** / **Delete** |
 
-**Filters:** date (all / today UTC / specific day), batch id, namespace, API server, text search, active / archived / all. Optional **Auto** refresh (off by default); use **Refresh** for a one-shot update.
+**Filters:** date (**past 7 days — default** / all / today UTC / specific day), namespace, API server, text search (matches batch id / basename / cloud-init / label / API server / namespace), active / archived / all. Optional **Auto** refresh (off by default); use **Refresh** for a one-shot update.
 
 ### 2. Run detail
 
