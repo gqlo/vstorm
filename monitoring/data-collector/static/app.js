@@ -116,7 +116,7 @@ function currentApiBase() {
 
 async function api(path, opts = {}) {
   const method = (opts.method || "GET").toUpperCase();
-  const bypassCache = Boolean(opts.bypassCache || state.bypassCacheOnce);
+  const bypassCache = Boolean(opts.raw || opts.bypassCache || state.bypassCacheOnce);
   if (state.bypassCacheOnce) state.bypassCacheOnce = false;
   const apiBase = currentApiBase();
 
@@ -152,21 +152,23 @@ async function api(path, opts = {}) {
     } catch {
       data = { error: text };
     }
-    return { res, data };
+    return { res, data, text };
   };
 
-  let { res, data } = await doFetch(headers);
+  let { res, data, text } = await doFetch(headers);
   if (res.status === 401) {
     const entered = window.prompt("Collector requires a bearer token. Enter token:");
     if (entered != null && entered.trim()) {
       setStoredToken(entered.trim());
       headers.Authorization = `Bearer ${entered.trim()}`;
-      ({ res, data } = await doFetch(headers));
+      ({ res, data, text } = await doFetch(headers));
     }
   }
   if (!res.ok) {
     throw new Error((data && data.error) || res.statusText || "request failed");
   }
+  // Raw mode returns the unparsed body (e.g. NDJSON export); never cached.
+  if (opts.raw) return text;
   if (method === "GET") {
     apiCache.set(apiBase, method, path, data);
   } else {
@@ -1095,9 +1097,12 @@ async function renderRun(app, batchId) {
     </div>
 
     <div class="panel">
-      <h3 style="margin-top:0">VMs${
-        totalVms ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(totalVms))})</span>` : ""
-      }</h3>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h3 style="margin:0">VMs${
+          totalVms ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(totalVms))})</span>` : ""
+        }</h3>
+        <button type="button" class="btn" id="btn-download-batch-results">Download results (JSON)</button>
+      </div>
       <div class="pager" id="vms-pager-top" hidden></div>
       <div class="table-wrap"><table>
         <thead><tr><th>VM</th><th class="sortable" data-sort="dv_creation_s" title="PVC bound − DV created (seconds). Click to sort."><span class="sort-label">dv_creation_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="vm_provision_s" title="Boot − PVC bound (seconds). Click to sort."><span class="sort-label">vm_provision_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="vm_ready_s" title="Boot − DV created (seconds). Click to sort."><span class="sort-label">vm_ready_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="boot_timestamp" title="UTC when network-online.target is reached (vstorm-boot-timestamp.service). Click to sort."><span class="sort-label">Boot @ net-online</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th>Mode</th><th>data_dv_creation_s</th><th>Workload status</th></tr></thead>
@@ -1150,6 +1155,11 @@ async function renderRun(app, batchId) {
     });
     render();
   };
+
+  const batchDlBtn = $("#btn-download-batch-results");
+  if (batchDlBtn) {
+    batchDlBtn.addEventListener("click", () => downloadResultsNdjson(batchId, null, batchDlBtn));
+  }
 
   await bindServerVmPager(batchId);
 }
@@ -1286,6 +1296,36 @@ function downloadTextFile(filename, text, mime) {
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+/** Download all workload result JSON for a batch (or one VM) as NDJSON. */
+async function downloadResultsNdjson(batchId, vm, btn) {
+  const label = btn && btn.textContent;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Downloading…";
+  }
+  try {
+    const qp = new URLSearchParams({ export: "1", record_type: "result" });
+    if (vm) qp.set("vm", vm);
+    const text = await api(
+      `/v1/batches/${encodeURIComponent(batchId)}/results?${qp.toString()}`,
+      { raw: true }
+    );
+    if (!text || !text.trim()) {
+      alert("No results to download yet.");
+      return;
+    }
+    const name = vm ? `results-${batchId}-${vm}.ndjson` : `results-${batchId}.ndjson`;
+    downloadTextFile(name, text, "application/x-ndjson;charset=utf-8");
+  } catch (err) {
+    alert("Download failed: " + (err && err.message ? err.message : String(err)));
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      if (label) btn.textContent = label;
+    }
+  }
 }
 
 /** Fetch boot-duration samples after the page shell is up (avoids O(n) summary payload). */
@@ -1443,9 +1483,16 @@ async function renderVm(app, batchId, vm) {
       </div>
     </div>
     <div class="panel">
-      <h3 style="margin-top:0">Cycles${
-        cycles.length ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(cycles.length))})</span>` : ""
-      }</h3>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h3 style="margin:0">Cycles${
+          cycles.length ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(cycles.length))})</span>` : ""
+        }</h3>
+        ${
+          cycles.length
+            ? `<button type="button" class="btn" id="btn-download-vm-results">Download results (JSON)</button>`
+            : ""
+        }
+      </div>
       ${
         cycles.length
           ? `<div class="pager" id="cycles-pager-top" hidden></div>
@@ -1484,6 +1531,11 @@ async function renderVm(app, batchId, vm) {
       rowHtmls,
       onRendered: () => bindClickableRows(cyclesTbody),
     });
+  }
+
+  const dlBtn = $("#btn-download-vm-results");
+  if (dlBtn) {
+    dlBtn.addEventListener("click", () => downloadResultsNdjson(batchId, vm, dlBtn));
   }
 }
 

@@ -1725,6 +1725,28 @@ class TestStoreQueries(unittest.TestCase):
         self.assertTrue(self.store.delete_batch("q1"))
         self.assertIsNone(self.store.get_batch("q1"))
 
+    def test_iter_result_payloads_exports_full_payloads(self) -> None:
+        # record_type=result → the two fio results, full stored payloads,
+        # chronological (both reported at the same time → stable by vm here).
+        results = self.store.iter_result_payloads("q1", record_type="result")
+        self.assertEqual(len(results), 2)
+        self.assertEqual({r["vm_name"] for r in results}, {"vm1", "vm2"})
+        # Full payload, not the summary row.
+        self.assertTrue(all("fio_group_reporting" in r for r in results))
+
+        # vm filter narrows to one VM.
+        only_vm1 = self.store.iter_result_payloads("q1", vm="vm1", record_type="result")
+        self.assertEqual(len(only_vm1), 1)
+        self.assertEqual(only_vm1[0]["vm_name"], "vm1")
+
+        # No record_type filter → every stored type (manifest + 2 results + heartbeat).
+        everything = self.store.iter_result_payloads("q1")
+        kinds = sorted(r.get("record_type") for r in everything)
+        self.assertEqual(kinds, ["heartbeat", "manifest", "result", "result"])
+
+        # Unknown batch → empty, no error.
+        self.assertEqual(self.store.iter_result_payloads("nope"), [])
+
 
 class TestHTTPApi(unittest.TestCase):
     def setUp(self) -> None:
@@ -1962,6 +1984,30 @@ class TestHTTPApi(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=5) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
+
+    def test_results_export_ndjson(self) -> None:
+        self._json("POST", "/v1/results", _fio_payload(batch_id="x1", cycle=1))
+        self._json("POST", "/v1/results", _fio_payload(batch_id="x1", cycle=2))
+
+        req = urllib.request.Request(
+            self.base + "/v1/batches/x1/results?export=1&record_type=result",
+            method="GET",
+        )
+        req.add_header("Authorization", "Bearer secret")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(
+                (resp.headers.get("Content-Type") or "").startswith("application/x-ndjson")
+            )
+            body = resp.read().decode("utf-8")
+
+        lines = [ln for ln in body.splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 2)
+        payloads = [json.loads(ln) for ln in lines]
+        self.assertTrue(all(p["record_type"] == "result" for p in payloads))
+        self.assertEqual({p["cycle"] for p in payloads}, {1, 2})
+        # Full payload survives the round-trip.
+        self.assertTrue(all("fio_group_reporting" in p for p in payloads))
 
 
 class TestGenericMetrics(unittest.TestCase):

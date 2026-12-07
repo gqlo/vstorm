@@ -31,6 +31,8 @@ HERE = Path(__file__).resolve().parent
 STATIC_DIR = HERE / "static"
 # Large /vms pages can OOM or reset the collector (empirically stable up to ~500).
 VM_LIST_PAGE_MAX = 500
+# Upper bound on results returned by a single bulk NDJSON export.
+RESULTS_EXPORT_MAX = 50000
 
 
 def _is_manifest(record_type: str) -> bool:
@@ -2800,6 +2802,52 @@ class Store:
             meta = dict(row)
             return {"meta": meta, "payload": payload}
 
+    def iter_result_payloads(
+        self,
+        batch_id: str,
+        *,
+        vm: str | None = None,
+        record_type: str | None = None,
+        limit: int = RESULTS_EXPORT_MAX,
+    ) -> list[dict[str, Any]]:
+        """Stored payloads for a batch in chronological order, for bulk export.
+
+        Filters match list_results (vm, record_type). Returns the full stored
+        JSON of each result (not the indexed summary row).
+        """
+        with self._lock:
+            clauses = ["batch_id = ?"]
+            args: list[Any] = [batch_id]
+            if vm:
+                clauses.append("(vm_name = ? OR hostname = ?)")
+                args.extend([vm, vm])
+            if record_type:
+                rt = _normalize_record_type(str(record_type))
+                aliases = {
+                    "manifest": ("manifest", "batch"),
+                    "result": ("result", "cycle"),
+                    "error": ("error", "event"),
+                    "heartbeat": ("heartbeat", "status"),
+                }.get(rt, (rt,))
+                placeholders = ", ".join("?" for _ in aliases)
+                clauses.append(f"record_type IN ({placeholders})")
+                args.extend(aliases)
+            where = " AND ".join(clauses)
+            rows = self._conn.execute(
+                f"""
+                SELECT result_id FROM results WHERE {where}
+                ORDER BY reported_at ASC, created_at ASC
+                LIMIT ?
+                """,
+                [*args, max(1, int(limit))],
+            ).fetchall()
+            payloads: list[dict[str, Any]] = []
+            for r in rows:
+                p = self._load_result_payload(r["result_id"])
+                if p is not None:
+                    payloads.append(p)
+            return payloads
+
     def _load_result_payload(self, result_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT file_path FROM results WHERE result_id = ?", (result_id,)
@@ -3201,6 +3249,18 @@ def make_handler(app: App):
 
             m = re.fullmatch(r"/v1/batches/([^/]+)/results", path)
             if m:
+                if (qs.get("export") or ["0"])[0] not in ("0", "", "false"):
+                    payloads = app.store.iter_result_payloads(
+                        m.group(1),
+                        vm=(qs.get("vm") or [None])[0],
+                        record_type=(qs.get("record_type") or [None])[0],
+                    )
+                    body = "".join(
+                        json.dumps(p, separators=(",", ":"), sort_keys=True) + "\n"
+                        for p in payloads
+                    ).encode("utf-8")
+                    self._bytes(200, body, "application/x-ndjson; charset=utf-8")
+                    return
                 try:
                     limit = int((qs.get("limit") or ["200"])[0])
                     offset = int((qs.get("offset") or ["0"])[0])
