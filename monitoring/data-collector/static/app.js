@@ -871,22 +871,15 @@ async function renderRuns(app) {
           state.selectedBatches.size ? "" : "disabled"
         }>Delete selected (${escapeHtml(String(state.selectedBatches.size))})</button>
       </div>
-      <div class="table-wrap"><table>
+      <div class="table-wrap"><table class="runs-table">
         <thead>
           <tr>
             <th class="col-check"></th>
             <th>Batch</th>
-            <th>Basename</th>
             <th>API server</th>
             <th>Namespaces</th>
+            <th>VMs</th>
             <th>Started</th>
-            <th>Stopped</th>
-            <th>Workload status</th>
-            <th>Cycles</th>
-            <th>Errors</th>
-            <th>IOPS avg</th>
-            <th>BW avg</th>
-            <th>Workload</th>
             <th></th>
           </tr>
         </thead>
@@ -900,25 +893,14 @@ async function renderRuns(app) {
                 } />
               </td>
               <td class="mono">${escapeHtml(b.batch_id)}${b.archived ? ' <span class="badge archived">archived</span>' : ""}</td>
-              <td>${escapeHtml(b.basename || "—")}</td>
               <td class="mono" title="${escapeHtml(b.api_server || "")}">${escapeHtml(
                 b.api_server
                   ? b.api_server.replace(/^https?:\/\//, "").replace(/:6443$/, "")
                   : "—"
               )}</td>
-              <td class="mono">${escapeHtml((b.namespaces || []).join(", ") || "—")}</td>
+              <td class="mono" title="${escapeHtml((b.namespaces || []).join(", "))}">${escapeHtml((b.namespaces || []).join(", ") || "—")}</td>
+              <td class="mono">${escapeHtml(b.vm_summary && b.vm_summary.configured != null ? String(b.vm_summary.configured) : "—")}</td>
               <td class="mono">${escapeHtml(fmtTs(b.started_at))}</td>
-              <td class="mono">${escapeHtml(fmtTs(b.stopped_at))}</td>
-              <td class="muted">${escapeHtml(fmtWorkloadColumn(b.vm_summary))}</td>
-              <td>${escapeHtml(String(b.cycle_count ?? 0))}</td>
-              <td>${
-                b.error_count
-                  ? `<span class="badge err">${escapeHtml(String(b.error_count))}</span>`
-                  : "0"
-              }</td>
-              <td>${escapeHtml(fmtNum(b.iops_avg, 0))}</td>
-              <td>${escapeHtml(fmtBw(b.bw_avg))}</td>
-              <td class="mono">${escapeHtml(b.fingerprint || b.cloudinit || "—")}</td>
               <td class="row-actions" onclick="event.stopPropagation()">
                 <a class="btn" href="#/runs/${encodeURIComponent(b.batch_id)}">Open</a>
                 <button type="button" class="btn danger btn-delete-batch" data-batch="${escapeHtml(b.batch_id)}">Delete</button>
