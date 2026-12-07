@@ -1126,21 +1126,29 @@ async function renderRun(app, batchId) {
   const actionsToggle = $("#btn-actions-menu");
   const actionsMenu = $("#actions-menu");
   if (actionsToggle && actionsMenu) {
+    // Outside-click listener lives only while the menu is open, so navigating
+    // between batch pages (which re-renders the shell) doesn't leak a document
+    // listener per visit.
+    const onDocClick = (e) => {
+      if (!actionsMenu.contains(e.target) && e.target !== actionsToggle) {
+        closeMenu();
+      }
+    };
     const closeMenu = () => {
       actionsMenu.hidden = true;
       actionsToggle.setAttribute("aria-expanded", "false");
+      document.removeEventListener("click", onDocClick);
     };
     actionsToggle.onclick = (e) => {
       e.stopPropagation();
-      const open = actionsMenu.hidden;
-      actionsMenu.hidden = !open;
-      actionsToggle.setAttribute("aria-expanded", open ? "true" : "false");
-    };
-    document.addEventListener("click", (e) => {
-      if (!actionsMenu.hidden && !actionsMenu.contains(e.target) && e.target !== actionsToggle) {
+      if (actionsMenu.hidden) {
+        actionsMenu.hidden = false;
+        actionsToggle.setAttribute("aria-expanded", "true");
+        document.addEventListener("click", onDocClick);
+      } else {
         closeMenu();
       }
-    });
+    };
   }
 
   $("#btn-archive").onclick = async () => {
