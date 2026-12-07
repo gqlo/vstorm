@@ -323,6 +323,25 @@ _hdb_cleanup() {
     _hdb_cleanup
 }
 
+@test "HDB: a by-id HDB_DATA_DISK matches the canonical findmnt source on reboot" {
+    # Reboot scenario in the recommended setup: HDB_DATA_DISK is a by-id symlink
+    # (what vstorm injects), but findmnt reports the canonical kernel node. The guard
+    # must resolve both and recognize them as the same disk -- not abort. Use a real
+    # symlink so readlink -f actually canonicalizes it.
+    _hdb_prepare
+    printf '' > "$_HDB_WORK/vdb"                       # stand-in canonical device node
+    ln -s "$_HDB_WORK/vdb" "$_HDB_WORK/by-id-vstormdata"
+    export HDB_DATA_DISK="$_HDB_WORK/by-id-vstormdata" # by-id symlink
+    export HDB_MOCK_MOUNTPOINT_EXIT=0                  # already mounted
+    export HDB_MOCK_FINDMNT_SRC="$_HDB_WORK/vdb"       # ...reported as the canonical node
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already mounted from $_HDB_WORK/by-id-vstormdata; leaving it mounted"* ]]
+    [[ "$output" != *"aborting"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
 @test "HDB: an existing mount from a DIFFERENT device aborts before initdb" {
     _hdb_prepare
     export HDB_DATA_DISK=/dev/vdb

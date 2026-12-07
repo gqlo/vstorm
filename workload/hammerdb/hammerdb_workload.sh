@@ -350,11 +350,15 @@ prepare_data_disk() {
 	mkdir -p "$HDB_DATA_MOUNT" || return 1
 	if mountpoint -q "$HDB_DATA_MOUNT"; then
 		# Already mounted (e.g. a reboot): it must be our configured disk, else the
-		# DB would silently run on the wrong volume. Verify the source and never
-		# format in this case.
-		local src
+		# DB would silently run on the wrong volume. Compare *resolved* device nodes:
+		# $dev is typically a by-id symlink (VSTORM_DATA_DISK=/dev/disk/by-id/virtio-*)
+		# while findmnt reports the canonical kernel name (/dev/vdb), so canonicalize
+		# both with readlink -f before comparing. Never format in this case.
+		local src src_real dev_real
 		src=$(findmnt -n -o SOURCE "$HDB_DATA_MOUNT" 2>/dev/null || true)
-		if [[ "$src" == "$dev" ]]; then
+		src_real=$(readlink -f "$src" 2>/dev/null || printf '%s' "$src")
+		dev_real=$(readlink -f "$dev" 2>/dev/null || printf '%s' "$dev")
+		if [[ -n "$src_real" && "$src_real" == "$dev_real" ]]; then
 			echo "$HDB_DATA_MOUNT already mounted from $dev; leaving it mounted"
 		else
 			echo "$HDB_DATA_MOUNT is mounted from '${src:-unknown}', not $dev; aborting" >&2
