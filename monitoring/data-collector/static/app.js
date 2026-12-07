@@ -1101,7 +1101,7 @@ async function renderRun(app, batchId) {
       </div>
       <div class="pager" id="vms-pager-top" hidden></div>
       <div class="table-wrap"><table>
-        <thead><tr><th>VM</th><th class="sortable" data-sort="dv_creation_s" title="PVC bound − DV created (seconds). Click to sort."><span class="sort-label">dv_creation_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="vm_provision_s" title="Boot − PVC bound (seconds). Click to sort."><span class="sort-label">vm_provision_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="vm_ready_s" title="Boot − DV created (seconds). Click to sort."><span class="sort-label">vm_ready_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="boot_timestamp" title="UTC when network-online.target is reached (vstorm-boot-timestamp.service). Click to sort."><span class="sort-label">Boot @ net-online</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th>Mode</th><th>data_dv_creation_s</th><th>Workload status</th></tr></thead>
+        <thead><tr><th>VM</th><th class="sortable" data-sort="dv_creation_s" title="PVC bound − DV created (seconds). Click to sort."><span class="sort-label">dv_creation_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="vm_provision_s" title="Boot − PVC bound (seconds). Click to sort."><span class="sort-label">vm_provision_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="vm_ready_s" title="Boot − DV created (seconds). Click to sort."><span class="sort-label">vm_ready_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="boot_timestamp" title="UTC when network-online.target is reached (vstorm-boot-timestamp.service). Click to sort."><span class="sort-label">Boot @ net-online</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th>data_dv_creation_s</th><th>Workload status</th></tr></thead>
         <tbody id="vms-tbody"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
       </table></div>
       <div class="pager" id="vms-pager-bottom" hidden></div>
@@ -1171,9 +1171,6 @@ function vmRowHtml(batchId, v) {
               <td class="mono">${vmProvision === "" ? "—" : escapeHtml(vmProvision)}</td>
               <td class="mono">${vmReady === "" ? "—" : escapeHtml(vmReady)}</td>
               <td class="mono">${escapeHtml(fmtTs(v.boot_timestamp_unix))}</td>
-              <td class="mono">${escapeHtml(v.policy_mode || "—")}${
-                v.policy_remaining != null ? ` · ${escapeHtml(String(v.policy_remaining))}` : ""
-              }</td>
               <td class="mono">${dataDvCreation === "" ? "—" : escapeHtml(dataDvCreation)}</td>
               <td>${escapeHtml(fmtWorkloadStatus(v.ui_status))}</td>
             </tr>`;
@@ -1453,7 +1450,6 @@ async function renderVm(app, batchId, vm) {
   );
   const id = data.identity || {};
   const cycles = data.cycles || [];
-  const policy = data.policy || {};
 
   app.innerHTML = `
     <div class="panel">
@@ -1469,9 +1465,6 @@ async function renderVm(app, batchId, vm) {
             <dt>First report lag</dt><dd>${escapeHtml(
               id.first_report_lag_s != null ? id.first_report_lag_s + "s" : "—"
             )}</dd>
-            <dt>Mode</dt><dd class="mono">${escapeHtml(policy.mode || "—")} · remaining=${escapeHtml(
-              String(policy.remaining ?? "—")
-            )} · rev=${escapeHtml(String(policy.revision ?? "—"))}</dd>
           </dl>
         </div>
       </div>

@@ -521,7 +521,6 @@ controls on Timestamps tables and the VM Cycles table when there are more than 1
 |--------|---------|
 | VM | Link to VM detail |
 | Workload status | `running` (mid-fio) or `idle` (everything else) |
-| Mode | Policy mode + remaining (read-only; set at boot or via API) |
 | `dv_creation_s` | Root PVC bound − DV created (seconds) |
 | `data_dv_creation_s` | Data PVC bound − data DV created (seconds); blank when no data disk |
 | `vm_ready_s` | Boot − DV created (seconds) |
@@ -541,7 +540,6 @@ derived duration columns.
 ### 3. VM detail
 
 - Identity: hostname, CPU/RAM, boot timestamp when known.
-- **Status strip:** agent state, policy mode/remaining/revision (read-only).
 - **Cycles table:** cycle number, timing, fio_rc, IOPS/BW, status; click → payload view. Error/event records (e.g. a `setup_error`) appear here too but are **not** labelled "cycle N". **Download results (JSON)** saves this VM's result payloads as NDJSON (`GET …/results?export=1&record_type=result&vm=`).
 
 ### 4. Cycle / payload view
