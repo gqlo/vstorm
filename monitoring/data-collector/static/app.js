@@ -1094,10 +1094,6 @@ async function renderRun(app, batchId) {
           <button type="button" class="btn primary" id="btn-save-meta">Save notes/label</button>
         </div>
       </div>
-      <p class="muted" style="margin-top:1rem;margin-bottom:0">
-        FIO knobs are set once at VM create (<span class="mono">vstorm --env FIO_*=…</span>).
-        Each guest runs one fio job and POSTs one result when finished.
-      </p>
     </div>
 
     <div class="panel">
