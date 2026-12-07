@@ -547,6 +547,40 @@ SLOWMOCK
 }
 
 # ---------------------------------------------------------------
+# OPT: --data-disk-size exposes the data disk's stable by-id path as VSTORM_DATA_DISK
+# ---------------------------------------------------------------
+@test "OPT: --data-disk-size injects VSTORM_DATA_DISK by-id path into guest env" {
+  run bash "$VSTORM" -n --batch-id=env05 --datasource=rhel9 --vms=1 --namespaces=1 \
+    --cloudinit=workload/shared/cloudinit-default.yaml --data-disk-size=20G
+  [ "$status" -eq 0 ]
+  # Serial is stamped on the data disk so the by-id path is deterministic.
+  [[ "$output" == *"serial: vstormdata"* ]]
+  userdata_b64=$(echo "$output" | grep "userdata:" | head -1 | sed 's/.*userdata: *//')
+  decoded=$(echo "$userdata_b64" | base64 -d 2>/dev/null)
+  [[ "$decoded" == *"VSTORM_DATA_DISK=/dev/disk/by-id/virtio-vstormdata"* ]]
+}
+
+@test "OPT: no --data-disk-size means no VSTORM_DATA_DISK in guest env" {
+  run bash "$VSTORM" -n --batch-id=env05b --datasource=rhel9 --vms=1 --namespaces=1 \
+    --cloudinit=workload/shared/cloudinit-default.yaml
+  [ "$status" -eq 0 ]
+  userdata_b64=$(echo "$output" | grep "userdata:" | head -1 | sed 's/.*userdata: *//')
+  decoded=$(echo "$userdata_b64" | base64 -d 2>/dev/null)
+  [[ "$decoded" != *"VSTORM_DATA_DISK="* ]]
+}
+
+@test "OPT: explicit --env VSTORM_DATA_DISK is preserved, not overridden" {
+  run bash "$VSTORM" -n --batch-id=env05c --datasource=rhel9 --vms=1 --namespaces=1 \
+    --cloudinit=workload/shared/cloudinit-default.yaml --data-disk-size=20G \
+    --env VSTORM_DATA_DISK=/dev/disk/by-id/virtio-custom
+  [ "$status" -eq 0 ]
+  userdata_b64=$(echo "$output" | grep "userdata:" | head -1 | sed 's/.*userdata: *//')
+  decoded=$(echo "$userdata_b64" | base64 -d 2>/dev/null)
+  [[ "$decoded" == *"VSTORM_DATA_DISK=/dev/disk/by-id/virtio-custom"* ]]
+  [[ "$decoded" != *"VSTORM_DATA_DISK=/dev/disk/by-id/virtio-vstormdata"* ]]
+}
+
+# ---------------------------------------------------------------
 # OPT: default RESULT_SERVER_URL can be overridden or cleared
 # ---------------------------------------------------------------
 @test "OPT: --env RESULT_SERVER_URL overrides default collector URL" {

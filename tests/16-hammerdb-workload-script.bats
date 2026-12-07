@@ -76,7 +76,8 @@ _hdb_prepare() {
     export HDB_RESULTS_DIR="$_HDB_WORK/results"
     export RESULT_TIMESTAMP_FILE="$_HDB_WORK/timestamp.txt"
     export HDB_RAMPUP=0 HDB_DURATION=0 HDB_WAREHOUSES=1 HDB_VU=1
-    unset RESULT_SERVER_URL
+    # Clean slate: a test opts into the data-disk path by exporting these itself.
+    unset RESULT_SERVER_URL HDB_DATA_DISK VSTORM_DATA_DISK
 }
 
 _hdb_cleanup() {
@@ -374,5 +375,31 @@ _hdb_cleanup() {
     [ "$status" -ne 0 ]
     [[ "$output" != *"MOCK postgresql-setup"* ]]
     [[ "$output" != *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: HDB_DATA_DISK defaults to VSTORM_DATA_DISK (vstorm's injected by-id path)" {
+    _hdb_prepare
+    # No explicit HDB_DATA_DISK; vstorm injects VSTORM_DATA_DISK for --data-disk-size.
+    export VSTORM_DATA_DISK=/dev/disk/by-id/virtio-vstormdata
+    export HDB_MOCK_BLKID_EXIT=1   # blank -> format
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Using dedicated DB disk /dev/disk/by-id/virtio-vstormdata"* ]]
+    [[ "$output" == *"MOCK mount /dev/disk/by-id/virtio-vstormdata $_HDB_WORK"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: explicit HDB_DATA_DISK overrides VSTORM_DATA_DISK" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/vdb
+    export VSTORM_DATA_DISK=/dev/disk/by-id/virtio-vstormdata
+    export HDB_MOCK_BLKID_EXIT=0   # pre-formatted
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Using dedicated DB disk /dev/vdb"* ]]
+    [[ "$output" != *"virtio-vstormdata"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
     _hdb_cleanup
 }

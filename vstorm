@@ -24,6 +24,11 @@ DATASOURCE_NS="openshift-virtualization-os-images"
 DV_URL="http://storage.scalelab.redhat.com/lee/vm-images/rhel9-cloud-init.qcow"
 STORAGE_SIZE="32Gi"
 DATA_DISK_SIZE=""
+# Stable serial stamped on the blank data disk. A virtio disk with a serial appears
+# in the guest at /dev/disk/by-id/virtio-<serial>, independent of vda/vdb kernel
+# naming -- so the guest can target the data disk deterministically (see the
+# VSTORM_DATA_DISK auto-inject below). Keep <=20 chars, alphanumeric.
+DATA_DISK_SERIAL="vstormdata"
 STORAGE_CLASS="ocs-storagecluster-ceph-rbd-virtualization"
 ACCESS_MODE="ReadWriteMany"
 VOLUME_MODE="Block"
@@ -346,7 +351,8 @@ Usage: $0 [options] [number_of_vms (default $NUM_VMS) [number_of_namespaces (def
         --datasource=NAME       Clone from OCP DataSource (overrides default URL)
         --dv-url=URL            Import disk from URL (default: $DV_URL)
         --storage-size=N        Root / OS disk size ($STORAGE_SIZE)
-        --data-disk-size=N      Blank data disk as vdb (opt-in; e.g. 20G; 0=none)
+        --data-disk-size=N      Blank data disk as vdb (opt-in; e.g. 20G; 0=none);
+                                guest env VSTORM_DATA_DISK gets its stable by-id path
         --storage-class=class   Storage class ($STORAGE_CLASS)
                                 | | | (auto-disables snapshots unless
                                 | | | --snapshot-class is also provided)
@@ -2053,6 +2059,20 @@ firmware:
 	    if ((_has_vstorm_batch == 0)); then
 		GUEST_ENV_ARR+=("VSTORM_BATCH_ID=${BATCH_ID}")
 	    fi
+	    # With a blank data disk, expose its stable by-id path so a workload can run
+	    # on it without hardcoding a kernel device name (no-op if the user set it).
+	    if [[ -n "$DATA_DISK_SIZE" ]]; then
+		local -i _has_data_disk=0
+		for _ge in "${GUEST_ENV_ARR[@]+"${GUEST_ENV_ARR[@]}"}"; do
+		    if [[ "$_ge" == VSTORM_DATA_DISK=* ]]; then
+			_has_data_disk=1
+			break
+		    fi
+		done
+		if ((_has_data_disk == 0)); then
+		    GUEST_ENV_ARR+=("VSTORM_DATA_DISK=/dev/disk/by-id/virtio-${DATA_DISK_SERIAL}")
+		fi
+	    fi
 	    # Lab collector URL unless user set/cleared RESULT_SERVER_URL via --env.
 	    ensure_default_result_server_url
 	    # Replace entire line containing placeholder so indentation is uniform (6 spaces per line).
@@ -2127,9 +2147,11 @@ firmware:
     fi
 
     if [[ -n "$DATA_DISK_SIZE" ]] ; then
-	# Blank data disk (vdb). Name is filled per-VM in the create loop.
+	# Blank data disk (vdb). Name is filled per-VM in the create loop. The serial
+	# gives the guest a stable /dev/disk/by-id/virtio-${DATA_DISK_SERIAL} path.
 	data_disk="- disk:
     bus: virtio
+    serial: ${DATA_DISK_SERIAL}
   name: vdb"
 	data_volume="- dataVolume:
     name: __DATA_DV_NAME__

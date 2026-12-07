@@ -8,13 +8,15 @@
 # Paths (defaults target a RHEL guest; tests override them): HDB_HOME, PGDATA,
 #   HDB_BUILD_TCL, HDB_RUN_TCL, HDB_BUILD_MARKER, HDB_BUILD_LOG, HDB_RESULT_TXT,
 #   HDB_RESULTS_DIR.
-# Dedicated DB disk (optional): HDB_DATA_DISK (e.g. /dev/vdb from --data-disk-size)
-#   runs the database on its own block volume, so DB I/O is isolated from the root
-#   disk for storage benchmarking. The disk is mounted at HDB_DATA_MOUNT (default:
+# Dedicated DB disk (optional): HDB_DATA_DISK runs the database on its own block
+#   volume, so DB I/O is isolated from the root disk for storage benchmarking. It
+#   defaults to VSTORM_DATA_DISK, which vstorm auto-injects as the data disk's stable
+#   /dev/disk/by-id/virtio-<serial> path when --data-disk-size is set -- so you don't
+#   hardcode a kernel device name. The disk is mounted at HDB_DATA_MOUNT (default:
 #   PGDATA's parent) and PGDATA stays a subdirectory of it -- so a filesystem that
 #   creates lost+found at its root (ext4) doesn't make the data dir non-empty for
-#   initdb. HDB_DATA_FSTYPE sets the filesystem (default xfs). Unset HDB_DATA_DISK
-#   keeps PGDATA on the root disk.
+#   initdb. HDB_DATA_FSTYPE sets the filesystem (default xfs). Both unset keeps PGDATA
+#   on the root disk.
 
 set -euo pipefail
 
@@ -35,12 +37,13 @@ HDB_BUILD_LOG="${HDB_BUILD_LOG:-/root/hammerdb-build.log}"
 HDB_RESULT_TXT="${HDB_RESULT_TXT:-/root/hammerdb-result.txt}"
 HDB_RESULTS_DIR="${HDB_RESULTS_DIR:-/root/hammerdb-results}"
 
-# Optional dedicated DB disk. Empty (default) leaves PGDATA on the root filesystem.
+# Optional dedicated DB disk. Defaults to VSTORM_DATA_DISK (the by-id path vstorm
+# injects for --data-disk-size); both empty leaves PGDATA on the root filesystem.
 # The disk is mounted at HDB_DATA_MOUNT and PGDATA is a subdirectory of it (never the
 # filesystem root, so ext4's lost+found cannot block initdb). Default mount is
 # PGDATA's parent, which keeps PGDATA at the RHEL default (postgresql.service needs
 # no unit override).
-HDB_DATA_DISK="${HDB_DATA_DISK:-}"
+HDB_DATA_DISK="${HDB_DATA_DISK:-${VSTORM_DATA_DISK:-}}"
 HDB_DATA_FSTYPE="${HDB_DATA_FSTYPE:-xfs}"
 HDB_DATA_MOUNT="${HDB_DATA_MOUNT:-$(dirname "$PGDATA")}"
 

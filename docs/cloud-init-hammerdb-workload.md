@@ -73,13 +73,16 @@ at it:
 ```bash
 vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
   --data-disk-size=50Gi --storage-class=<class-under-test> \
-  --env HDB_DATA_DISK=/dev/vdb \
   --cores=8 --memory=16Gi --vms=5
 ```
 
-`--data-disk-size` attaches a blank **block** volume as `/dev/vdb`;
-`--env HDB_DATA_DISK=/dev/vdb` tells the workload to run `PGDATA` on it. At boot the
-workload script:
+`--data-disk-size` attaches a blank **block** volume and stamps it with a stable
+serial, so it appears in the guest at a deterministic
+`/dev/disk/by-id/virtio-vstormdata` path (independent of `vda`/`vdb` kernel naming).
+vstorm auto-injects that path as the guest env var `VSTORM_DATA_DISK`, and the
+workload defaults `HDB_DATA_DISK` to it — so **you don't hardcode a device name**.
+(Set `--env HDB_DATA_DISK=…` or `--env VSTORM_DATA_DISK=…` only to override.) At boot
+the workload script:
 
 - formats the disk (`HDB_DATA_FSTYPE`, default `xfs`) **only when it has no
   filesystem** — a reboot re-mounts the existing database instead of wiping it;
@@ -95,8 +98,8 @@ workload script:
 needs no unit override. With a data disk, PostgreSQL is **started by the workload
 after the mount** and is *not* enabled to auto-start, so a reboot always mounts the
 disk before the database comes up. Size the data disk for the schema
-(`HDB_WAREHOUSES` × ~100 MB). Omit `HDB_DATA_DISK` to keep the database on the root
-disk (default, PostgreSQL enabled as usual).
+(`HDB_WAREHOUSES` × ~100 MB). Omit `--data-disk-size` to keep the database on the
+root disk (default, PostgreSQL enabled as usual).
 
 ## Run at boot
 
@@ -130,7 +133,7 @@ Override with `--env KEY=VAL` (repeat as needed):
 | `HDB_VU` | Virtual users (benchmark clients; default `4`) |
 | `HDB_RAMPUP` | Ramp-up minutes before measurement (default `2`) |
 | `HDB_DURATION` | Measured run minutes (default `5`) |
-| `HDB_DATA_DISK` | Block device to run `PGDATA` on (e.g. `/dev/vdb`); unset = root disk |
+| `HDB_DATA_DISK` | Block device to run `PGDATA` on; defaults to `VSTORM_DATA_DISK` (auto-injected for `--data-disk-size`); both unset = root disk |
 | `HDB_DATA_FSTYPE` | Filesystem for the data disk (default `xfs`) |
 | `HDB_DATA_MOUNT` | Mount point for the data disk (default: `PGDATA`'s parent); `PGDATA` is a subdirectory of it |
 | `RESULT_SERVER_URL` | Collector results URL for the post-run JSON POST |
