@@ -1141,11 +1141,13 @@ class Store:
                 error_count = (
                     SELECT COUNT(*) FROM results r
                     WHERE r.batch_id = batches.batch_id
-                      AND r.record_type IN ('result', 'cycle')
                       AND (
-                        (r.status IS NOT NULL AND r.status != 'ok')
-                        OR (COALESCE(r.rc, r.fio_rc) IS NOT NULL
-                            AND COALESCE(r.rc, r.fio_rc) != 0)
+                        (r.record_type IN ('result', 'cycle') AND (
+                            (r.status IS NOT NULL AND r.status != 'ok')
+                            OR (COALESCE(r.rc, r.fio_rc) IS NOT NULL
+                                AND COALESCE(r.rc, r.fio_rc) != 0)
+                        ))
+                        OR r.record_type IN ('error', 'event')
                       )
                 ),
                 vms_reporting = (
@@ -1711,7 +1713,9 @@ class Store:
         return {
             "cycle_count": len(cycles),
             "event_count": events,
-            "error_count": error_count,
+            # Count failed result cycles plus standalone error records (e.g. a
+            # guest-side setup_error) so the runs list flags the batch.
+            "error_count": error_count + events,
             "vms_reporting": len(vms),
             "iops_avg": statistics.mean(iops_vals) if iops_vals else None,
             "iops_p50": percentile(iops_vals, 50),

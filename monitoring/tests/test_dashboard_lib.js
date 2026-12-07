@@ -48,6 +48,23 @@ describe("fmtWorkloadStatus / fmtWorkloadColumn", () => {
   });
 });
 
+describe("cycleLabel", () => {
+  it("shows the cycle number for result records", () => {
+    assert.equal(lib.cycleLabel({ record_type: "result", cycle: 3 }), "3");
+    assert.equal(lib.cycleLabel({ record_type: "cycle", cycle: 1 }), "1");
+  });
+
+  it("blanks the label for error/event records", () => {
+    assert.equal(lib.cycleLabel({ record_type: "error", cycle: 1 }), "—");
+    assert.equal(lib.cycleLabel({ record_type: "event", cycle: 2 }), "—");
+  });
+
+  it("blanks the label when cycle is missing", () => {
+    assert.equal(lib.cycleLabel({ record_type: "result" }), "—");
+    assert.equal(lib.cycleLabel(null), "—");
+  });
+});
+
 describe("parseRoute", () => {
   it("defaults to runs list", () => {
     assert.deepEqual(lib.parseRoute("#/runs"), { name: "runs" });

@@ -60,6 +60,14 @@
     return uiStatus === "running" ? "running" : "idle";
   }
 
+  /** Cycle-column label: blank for error/event records (not workload cycles). */
+  function cycleLabel(record) {
+    const rt = record && record.record_type;
+    if (rt === "error" || rt === "event") return "—";
+    const c = record && record.cycle;
+    return c == null ? "—" : String(c);
+  }
+
   /** Batches-list Workload status column: running / idle only. */
   function fmtWorkloadColumn(s) {
     if (!s) return "—";
@@ -485,6 +493,7 @@
     fmtBw,
     fmtWorkloadStatus,
     fmtWorkloadColumn,
+    cycleLabel,
     parseRoute,
     statusBadge,
     createAnchorUnix,

@@ -30,6 +30,7 @@ const {
   fmtNum,
   fmtBw,
   fmtWorkloadStatus,
+  cycleLabel,
   parseRoute,
   statusBadge,
   bootDurationsSeconds,
@@ -1512,7 +1513,7 @@ async function renderVm(app, batchId, vm) {
         (c.status && c.status !== "ok") ||
         (c.fio_rc != null && Number(c.fio_rc) !== 0);
       return `<tr class="clickable${bad ? " row-error" : ""}" data-href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(c.result_id)}">
-              <td>${escapeHtml(String(c.cycle ?? "—"))}</td>
+              <td>${escapeHtml(cycleLabel(c))}</td>
               <td class="mono">${escapeHtml(c.record_type || "result")}</td>
               <td>${statusBadge(c.status, c.fio_rc)}</td>
               <td class="mono">${escapeHtml(fmtTs(c.started_at))}</td>

@@ -2122,6 +2122,30 @@ class TestGenericMetrics(unittest.TestCase):
         ).fetchone()
         self.assertEqual(row["error_count"], 1)
 
+    def test_error_count_includes_error_records(self) -> None:
+        # A standalone error record (e.g. a guest-side setup_error with no
+        # result) must count toward error_count so the runs list flags it.
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "error",
+                "source": "guest",
+                "workload_kind": "fio",
+                "batch_id": "er1",
+                "vm_name": "vm1",
+                "status": "setup_error",
+                "error_message": "no data disk",
+                "reported_at": "2026-07-22T05:55:00Z",
+            }
+        )
+        row = self.store._conn.execute(
+            "SELECT error_count, event_count, cycle_count"
+            " FROM batches WHERE batch_id = 'er1'"
+        ).fetchone()
+        self.assertEqual(row["error_count"], 1)
+        self.assertEqual(row["event_count"], 1)
+        self.assertEqual(row["cycle_count"], 0)
+
     def test_status_fallback_from_rc(self) -> None:
         # No status/agent_state: fall back to the generic rc, not fio_rc.
         base = {
