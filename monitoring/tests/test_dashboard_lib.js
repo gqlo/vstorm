@@ -89,6 +89,30 @@ describe("summarizeBatchList", () => {
   });
 });
 
+describe("hasExportableResults", () => {
+  it("is true when a result or cycle record is present", () => {
+    assert.equal(lib.hasExportableResults([{ record_type: "result" }]), true);
+    assert.equal(lib.hasExportableResults([{ record_type: "cycle" }]), true);
+    // Missing record_type is treated as an exportable (legacy) result.
+    assert.equal(lib.hasExportableResults([{ cycle: 1 }]), true);
+  });
+
+  it("is false when only error/event records are present", () => {
+    assert.equal(
+      lib.hasExportableResults([
+        { record_type: "error" },
+        { record_type: "event" },
+      ]),
+      false
+    );
+  });
+
+  it("is false for empty or missing input", () => {
+    assert.equal(lib.hasExportableResults([]), false);
+    assert.equal(lib.hasExportableResults(null), false);
+  });
+});
+
 describe("resultsExportPath", () => {
   it("builds a batch-scoped export path", () => {
     assert.equal(

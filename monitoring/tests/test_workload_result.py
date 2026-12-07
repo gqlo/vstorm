@@ -1725,38 +1725,44 @@ class TestStoreQueries(unittest.TestCase):
         self.assertTrue(self.store.delete_batch("q1"))
         self.assertIsNone(self.store.get_batch("q1"))
 
-    def test_iter_result_payloads_exports_full_payloads(self) -> None:
+    def test_export_result_payloads_exports_full_payloads(self) -> None:
         # record_type=result → the two fio results, full stored payloads,
         # chronological (both reported at the same time → stable by vm here).
-        results = self.store.iter_result_payloads("q1", record_type="result")
+        results = self.store.export_result_payloads("q1", record_type="result")
         self.assertEqual(len(results), 2)
         self.assertEqual({r["vm_name"] for r in results}, {"vm1", "vm2"})
         # Full payload, not the summary row.
         self.assertTrue(all("fio_group_reporting" in r for r in results))
 
         # vm filter narrows to one VM.
-        only_vm1 = self.store.iter_result_payloads("q1", vm="vm1", record_type="result")
+        only_vm1 = self.store.export_result_payloads("q1", vm="vm1", record_type="result")
         self.assertEqual(len(only_vm1), 1)
         self.assertEqual(only_vm1[0]["vm_name"], "vm1")
 
         # No record_type filter → every stored type (manifest + 2 results + heartbeat).
-        everything = self.store.iter_result_payloads("q1")
+        everything = self.store.export_result_payloads("q1")
         kinds = sorted(r.get("record_type") for r in everything)
         self.assertEqual(kinds, ["heartbeat", "manifest", "result", "result"])
 
         # Unknown batch → empty, no error.
-        self.assertEqual(self.store.iter_result_payloads("nope"), [])
+        self.assertEqual(self.store.export_result_payloads("nope"), [])
 
-    def test_count_result_payloads_filters_and_caps(self) -> None:
-        self.assertEqual(self.store.count_result_payloads("q1", record_type="result"), 2)
-        self.assertEqual(
-            self.store.count_result_payloads("q1", vm="vm1", record_type="result"), 1
-        )
-        # cap bounds the returned count for a cheap over-cap check.
-        self.assertEqual(
-            self.store.count_result_payloads("q1", record_type="result", cap=1), 1
-        )
-        self.assertEqual(self.store.count_result_payloads("nope"), 0)
+    def test_export_result_payloads_rejects_over_cap(self) -> None:
+        # cap+1 rows match → ExportTooLarge (reject, don't truncate); at cap is fine.
+        with self.assertRaises(wr.ExportTooLarge):
+            self.store.export_result_payloads("q1", record_type="result", cap=1)
+        at_cap = self.store.export_result_payloads("q1", record_type="result", cap=2)
+        self.assertEqual(len(at_cap), 2)
+
+    def test_export_result_payloads_missing_file_raises(self) -> None:
+        # A matching row whose payload file is gone must fail, not silently drop.
+        row = self.store._conn.execute(
+            "SELECT file_path FROM results WHERE batch_id = 'q1' "
+            "AND record_type IN ('result', 'cycle') LIMIT 1"
+        ).fetchone()
+        (self.store.data_dir / row["file_path"]).unlink()
+        with self.assertRaises(wr.ExportPayloadMissing):
+            self.store.export_result_payloads("q1", record_type="result")
 
 
 class TestHTTPApi(unittest.TestCase):
@@ -2191,6 +2197,40 @@ class TestGenericMetrics(unittest.TestCase):
         self.assertEqual(row["error_count"], 1)
         self.assertEqual(row["event_count"], 1)
         self.assertEqual(row["cycle_count"], 0)
+
+    def test_backfill_counts_standalone_error_records(self) -> None:
+        # Backfill path (cold-start on upgrade) must include standalone error/event
+        # records in error_count, not just failed result cycles. Guards the SQL
+        # predicate `OR record_type IN ('error','event')` in the backfill UPDATE.
+        self.store.ingest(_fio_payload(batch_id="bf1", vm="vm1", cycle=1))
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "error",
+                "source": "guest",
+                "workload_kind": "fio",
+                "batch_id": "bf1",
+                "vm_name": "vm2",
+                "status": "setup_error",
+                "error_message": "no data disk",
+                "reported_at": "2026-07-22T05:55:00Z",
+            }
+        )
+        # Simulate an upgrade: clear the denormalized columns so the backfill
+        # recomputes them from scratch.
+        self.store._conn.execute(
+            "UPDATE batches SET error_count = 0, event_count = 0, cycle_count = 0,"
+            " list_sort_at = NULL WHERE batch_id = 'bf1'"
+        )
+        self.store._conn.commit()
+        self.store._backfill_batch_list_stats_columns()
+        row = self.store._conn.execute(
+            "SELECT error_count, event_count, cycle_count"
+            " FROM batches WHERE batch_id = 'bf1'"
+        ).fetchone()
+        self.assertEqual(row["error_count"], 1)
+        self.assertEqual(row["event_count"], 1)
+        self.assertEqual(row["cycle_count"], 1)
 
     def test_status_fallback_from_rc(self) -> None:
         # No status/agent_state: fall back to the generic rc, not fio_rc.

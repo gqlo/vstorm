@@ -32,6 +32,7 @@ const {
   fmtWorkloadStatus,
   cycleLabel,
   summarizeBatchList,
+  hasExportableResults,
   resultsExportPath,
   resultsExportFilename,
   parseRoute,
@@ -1481,7 +1482,7 @@ async function renderVm(app, batchId, vm) {
           cycles.length ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(cycles.length))})</span>` : ""
         }</h3>
         ${
-          cycles.length
+          hasExportableResults(cycles)
             ? `<button type="button" class="btn" id="btn-download-vm-results">Download results (JSON)</button>`
             : ""
         }

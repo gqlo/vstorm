@@ -35,6 +35,14 @@ VM_LIST_PAGE_MAX = 500
 RESULTS_EXPORT_MAX = 50000
 
 
+class ExportTooLarge(Exception):
+    """A bulk export would exceed RESULTS_EXPORT_MAX matching records."""
+
+
+class ExportPayloadMissing(Exception):
+    """A matching result's stored payload file could not be loaded."""
+
+
 def _is_manifest(record_type: str) -> bool:
     """Host run inventory (manifest) or legacy record_type=batch."""
     return record_type in ("manifest", "batch")
@@ -2806,38 +2814,6 @@ class Store:
             meta = dict(row)
             return {"meta": meta, "payload": payload}
 
-    def iter_result_payloads(
-        self,
-        batch_id: str,
-        *,
-        vm: str | None = None,
-        record_type: str | None = None,
-        limit: int = RESULTS_EXPORT_MAX,
-    ) -> list[dict[str, Any]]:
-        """Stored payloads for a batch in chronological order, for bulk export.
-
-        Filters match list_results (vm, record_type). Returns the full stored
-        JSON of each result (not the indexed summary row).
-        """
-        with self._lock:
-            where, args = self._result_filter_clauses(
-                batch_id, vm=vm, record_type=record_type
-            )
-            rows = self._conn.execute(
-                f"""
-                SELECT result_id FROM results WHERE {where}
-                ORDER BY reported_at ASC, created_at ASC
-                LIMIT ?
-                """,
-                [*args, max(1, int(limit))],
-            ).fetchall()
-            payloads: list[dict[str, Any]] = []
-            for r in rows:
-                p = self._load_result_payload(r["result_id"])
-                if p is not None:
-                    payloads.append(p)
-            return payloads
-
     def _result_filter_clauses(
         self,
         batch_id: str,
@@ -2864,30 +2840,44 @@ class Store:
             args.extend(aliases)
         return " AND ".join(clauses), args
 
-    def count_result_payloads(
+    def export_result_payloads(
         self,
         batch_id: str,
         *,
         vm: str | None = None,
         record_type: str | None = None,
-        cap: int | None = None,
-    ) -> int:
-        """Count matching result rows; `cap` bounds the scan for a cheap over-cap check."""
+        cap: int = RESULTS_EXPORT_MAX,
+    ) -> list[dict[str, Any]]:
+        """Stored payloads for a bulk export, selected and loaded under one lock.
+
+        Selecting and loading atomically (vs a separate count + fetch) prevents a
+        concurrent ingest from slipping the result set past `cap` between the two
+        steps. Selects at most `cap + 1` rows: raises ExportTooLarge if more than
+        `cap` match (reject rather than silently truncate), and ExportPayloadMissing
+        if a matching row's payload file is gone (never drop a record from a
+        "successful" export). Returns full stored JSON in chronological order.
+        """
         with self._lock:
             where, args = self._result_filter_clauses(
                 batch_id, vm=vm, record_type=record_type
             )
-            if cap is not None:
-                row = self._conn.execute(
-                    f"SELECT COUNT(*) AS n FROM "
-                    f"(SELECT 1 FROM results WHERE {where} LIMIT ?)",
-                    [*args, max(0, int(cap))],
-                ).fetchone()
-            else:
-                row = self._conn.execute(
-                    f"SELECT COUNT(*) AS n FROM results WHERE {where}", args
-                ).fetchone()
-            return int(row["n"]) if row else 0
+            rows = self._conn.execute(
+                f"""
+                SELECT result_id FROM results WHERE {where}
+                ORDER BY reported_at ASC, created_at ASC
+                LIMIT ?
+                """,
+                [*args, max(0, int(cap)) + 1],
+            ).fetchall()
+            if len(rows) > cap:
+                raise ExportTooLarge(len(rows))
+            payloads: list[dict[str, Any]] = []
+            for r in rows:
+                p = self._load_result_payload(r["result_id"])
+                if p is None:
+                    raise ExportPayloadMissing(r["result_id"])
+                payloads.append(p)
+            return payloads
 
     def _load_result_payload(self, result_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
@@ -3302,18 +3292,18 @@ def make_handler(app: App):
                 if (qs.get("export") or ["0"])[0] not in ("0", "", "false"):
                     export_vm = (qs.get("vm") or [None])[0]
                     export_rt = (qs.get("record_type") or [None])[0]
-                    # Count first (cheap, capped) so an over-cap export is
-                    # rejected rather than silently truncated, without reading
-                    # tens of thousands of payload files off disk to find out.
-                    if (
-                        app.store.count_result_payloads(
+                    # Cap check and fetch run under one lock (see
+                    # export_result_payloads): an over-cap export is rejected
+                    # rather than silently truncated, and a missing payload
+                    # fails the export rather than dropping a record.
+                    try:
+                        payloads = app.store.export_result_payloads(
                             m.group(1),
                             vm=export_vm,
                             record_type=export_rt,
-                            cap=RESULTS_EXPORT_MAX + 1,
+                            cap=RESULTS_EXPORT_MAX,
                         )
-                        > RESULTS_EXPORT_MAX
-                    ):
+                    except ExportTooLarge:
                         self._json(
                             413,
                             {
@@ -3324,12 +3314,12 @@ def make_handler(app: App):
                             },
                         )
                         return
-                    payloads = app.store.iter_result_payloads(
-                        m.group(1),
-                        vm=export_vm,
-                        record_type=export_rt,
-                        limit=RESULTS_EXPORT_MAX,
-                    )
+                    except ExportPayloadMissing:
+                        self._json(
+                            500,
+                            {"error": "export failed: a stored result payload is missing"},
+                        )
+                        return
                     body = "".join(
                         json.dumps(p, separators=(",", ":"), sort_keys=True) + "\n"
                         for p in payloads

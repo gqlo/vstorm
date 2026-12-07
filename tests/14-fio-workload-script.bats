@@ -562,6 +562,41 @@ CURL
     rm -rf "$dir"
 }
 
+@test "FIO: setup-error report retries are bounded and exhaustion is logged" {
+    local script_path dir mockbin countfile
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    unset FIO_ALLOW_ROOT_DISK                 # refuse path → report_fatal
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_DIRECTORY="$dir"
+    export FIO_DATA_DEVICE="/nonexistent/datadisk"
+    export RESULT_SERVER_URL="http://collector.example/v1/results"
+    export VSTORM_BATCH_ID="fioretry" VSTORM_VM_NAME="vmr"
+    export RESULT_RETRY=2 RESULT_TIMEOUT=1
+    _fio_args_reset
+    mockbin=$(mktemp -d)
+    countfile="$dir/curl-calls"
+    : > "$countfile"
+    # Collector always rejects (HTTP 500), so report_fatal exhausts its retries.
+    cat > "$mockbin/curl" <<CURL
+#!/bin/bash
+echo x >> "$countfile"
+printf '500'
+exit 0
+CURL
+    chmod +x "$mockbin/curl"
+    PATH="$mockbin:$PATH" run bash "$script_path"
+    rm -f "$script_path"
+    rm -rf "$mockbin"
+    # Refused (die_setup exits non-zero) and the failed report is logged.
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"no data disk"* ]]
+    [[ "$output" == *"failed to report setup error"* ]]
+    # curl was attempted exactly RESULT_RETRY times, no more.
+    [[ "$(wc -l < "$countfile")" -eq 2 ]]
+    rm -rf "$dir"
+}
+
 @test "FIO: unreachable RESULT_SERVER_URL does not prevent local fio success" {
     local script_path
     script_path=$(_extract_fio_script)

@@ -85,6 +85,14 @@
     return { batches, configured, error };
   }
 
+  /** True when any record is an exportable result/cycle — what the NDJSON export returns. */
+  function hasExportableResults(records) {
+    return (records || []).some((r) => {
+      const rt = r && r.record_type;
+      return rt == null || rt === "result" || rt === "cycle";
+    });
+  }
+
   /** Build the NDJSON bulk-export request path for a batch (optionally one VM). */
   function resultsExportPath(batchId, opts) {
     const o = opts || {};
@@ -518,6 +526,7 @@
     fmtWorkloadStatus,
     cycleLabel,
     summarizeBatchList,
+    hasExportableResults,
     resultsExportPath,
     resultsExportFilename,
     parseRoute,

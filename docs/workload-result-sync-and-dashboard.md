@@ -464,7 +464,7 @@ Primary UX: **see every vstorm run**, skim **how many VMs are doing what**, dril
 
 The home page is a **list of batches created by vstorm** — one row per `batch_id`. Prefer rows that have a host `record_type: "manifest"` payload; if only guest cycles have arrived, still show an inferred batch so nothing is invisible.
 
-**Summary strip** (across the current list): `N batches · M VMs created`, plus `· K error` when any listed batch has errors (`error_count`, which counts failed result cycles **and** standalone error records such as a guest `setup_error`).
+**Summary strip** (across the current list): `N batches · M VMs configured`, plus `· K error` when any listed batch has errors (`error_count`, which counts failed result cycles **and** standalone error records such as a guest `setup_error`).
 
 **Table columns (as implemented):**
 
@@ -515,7 +515,7 @@ Example: `10 created · 8 contacted · 8 VMI running · 2 workload running · 4 
 
 **VMs table:** paginated at **100 rows / page** (First / Prev / Next / Last). Same
 controls on Timestamps tables and the VM Cycles table when there are more than 100 rows.
-**Download results (JSON)** on this page saves every VM's result payloads in the batch as NDJSON (`GET …/results?export=1`).
+**Download results (JSON)** on this page saves every VM's result payloads in the batch as NDJSON (`GET …/results?export=1&record_type=result`).
 
 | Column | Meaning |
 |--------|---------|
@@ -542,7 +542,7 @@ derived duration columns.
 
 - Identity: hostname, CPU/RAM, boot timestamp when known.
 - **Status strip:** agent state, policy mode/remaining/revision (read-only).
-- **Cycles table:** cycle number, timing, fio_rc, IOPS/BW, status; click → payload view. Error/event records (e.g. a `setup_error`) appear here too but are **not** labelled "cycle N". **Download results (JSON)** saves this VM's result payloads as NDJSON (`GET …/results?export=1&vm=`).
+- **Cycles table:** cycle number, timing, fio_rc, IOPS/BW, status; click → payload view. Error/event records (e.g. a `setup_error`) appear here too but are **not** labelled "cycle N". **Download results (JSON)** saves this VM's result payloads as NDJSON (`GET …/results?export=1&record_type=result&vm=`).
 
 ### 4. Cycle / payload view
 
