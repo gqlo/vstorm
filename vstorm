@@ -1403,7 +1403,7 @@ PY
 	if ((progress_enabled)) && ((pending_n != last_progress_pending)) \
 	    && ((SECONDS - last_progress_post >= progress_interval)); then
 	    local dv_created_json
-	    dv_created_json=$(collect_batch_dv_created_json)
+	    dv_created_json=$(collect_batch_timestamps_json)
 	    BATCH_DV_CREATED_JSON="$dv_created_json"
 	    post_batch_result_metadata progress
 	    last_progress_post=$SECONDS
@@ -1512,7 +1512,7 @@ create_volumesnapshots() {
 # Best-effort: DataVolume + PVC creationTimestamps (and DV Ready/completed) for this batch.
 # Never fails the create path. DV/PVC lists are scoped to batch namespaces (not label-only),
 # because per-VM snapshot clone DVs and CDI PVCs often lack batch-id labels.
-collect_batch_dv_created_json() {
+collect_batch_timestamps_json() {
     if [[ -z "$(type -t oc)" ]] || [[ -z "$(type -t python3)" ]]; then
 	echo '{}'
 	return 0
@@ -1554,7 +1554,7 @@ collect_batch_dv_created_json() {
 	printf '%s\n' '{}' > "$vs_file"
     fi
     local collector
-    collector="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/monitoring/data-collector/collect_batch_dv_created.py"
+    collector="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/workload-hub/utils/collect_batch_timestamps.py"
     out_json=$(
 	BASENAME="$VM_BASENAME" BATCH_ID="$BATCH_ID" \
 	VM_JSON_FILE="$vm_file" NS_JSON_FILE="$ns_file" \
@@ -1600,7 +1600,7 @@ post_batch_result_metadata() {
     local ns_json vm_json guest_env_json cmdline_json log_text=""
     local dv_created_json="${BATCH_DV_CREATED_JSON:-}"
     if [[ -z "$dv_created_json" ]]; then
-	dv_created_json=$(collect_batch_dv_created_json)
+	dv_created_json=$(collect_batch_timestamps_json)
     fi
     # Env must prefix python3 inside $(); bash does not pass VAR=val into ns_json=$(...).
     ns_json=$(BID="$BATCH_ID" NNS="$NUM_NAMESPACES" python3 - <<'PY'
@@ -2367,7 +2367,7 @@ verify_ssh_port() {
     fi
 
     if [[ -z "$(type -t virtctl)" ]]; then
-	fatal "Error: --wait-ssh requires virtctl (see helpers/install-virtctl)"
+	fatal "Error: --wait-ssh requires virtctl (see cluster-tools/vm/install-virtctl)"
     fi
     if [[ -z "$(type -t nc)" ]]; then
 	fatal "Error: --wait-ssh requires nc (nmap-ncat / netcat)"
@@ -3360,14 +3360,14 @@ write_batch_manifest() {
 	# progress updates as DVs become Ready/Bound; the final POST below
 	# always has the complete picture regardless.
 	if _result_server_url_configured; then
-	    dv_created_json=$(collect_batch_dv_created_json)
+	    dv_created_json=$(collect_batch_timestamps_json)
 	    BATCH_DV_CREATED_JSON="$dv_created_json"
 	    post_batch_result_metadata progress
 	fi
 	# Per-VM / blank data DVs are created with the VMs; wait for Succeeded
 	# so ready/bound timestamps are present even without --wait.
 	wait_for_batch_datavolumes_for_timestamps
-	dv_created_json=$(collect_batch_dv_created_json)
+	dv_created_json=$(collect_batch_timestamps_json)
 	BATCH_DV_CREATED_JSON="$dv_created_json"
 	local dv_summary_file
 	dv_summary_file=$(mktemp)
@@ -3515,7 +3515,7 @@ run_creation_flow() {
 	    # progress namespace-by-namespace instead of only once after the
 	    # whole --ns-sequential-creation loop finishes.
 	    if ((wet_run)) && _result_server_url_configured; then
-		BATCH_DV_CREATED_JSON=$(collect_batch_dv_created_json)
+		BATCH_DV_CREATED_JSON=$(collect_batch_timestamps_json)
 		post_batch_result_metadata progress
 	    fi
 	done

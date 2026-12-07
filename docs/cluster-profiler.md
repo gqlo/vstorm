@@ -230,13 +230,6 @@ With `-n --profile`, vstorm prints the profiling steps without executing them:
 - Profiling captures KubeVirt control-plane components only, not guest VM internals
 - The `ClusterProfiler` feature gate is left enabled after profiling completes; remove it manually if desired
 
-## Files
-
-| File | Description |
-|---|---|
-| [`helpers/profiler/Containerfile`](../helpers/profiler/Containerfile) | Multi-stage container build used by maintainers to produce the release binary |
-| [`helpers/profiler/cluster-profiler.go`](../helpers/profiler/cluster-profiler.go) | Vendored copy of the upstream cluster-profiler source (Apache 2.0, for reference) |
-
 ## Label selectors
 
 When using `--profile=COMPONENT`, vstorm passes a label selector to the dump command to limit results to that component's pods. The available selectors are:

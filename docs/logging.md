@@ -53,7 +53,7 @@ Log messages are written to both the terminal (stdout) and the log file simultan
 2026-02-11T14:30:05Z Snapshot mode: enabled (class: ocs-storagecluster-rbdplugin-snapclass)
 2026-02-11T14:30:05Z VM CPU cores:  4
 2026-02-11T14:30:05Z VM memory:     8Gi
-2026-02-11T14:30:05Z Cloud-init:    helpers/cloudinit-default.yaml
+2026-02-11T14:30:05Z Cloud-init:    workload/shared/cloudinit-default.yaml
 2026-02-11T14:30:05Z Run strategy:  Always
 2026-02-11T14:30:05Z Creating namespaces...
 2026-02-11T14:30:06Z Creating namespace: a3f7b2-ns-1
@@ -94,7 +94,7 @@ namespaces: a3f7b2-ns-1, a3f7b2-ns-2
 vms: a3f7b2-ns-1/rhel9-a3f7b2-1, a3f7b2-ns-1/rhel9-a3f7b2-2, ...
 ```
 
-When `RESULT_SERVER_URL` is supplied via vstorm `--env RESULT_SERVER_URL=...` (not merely a shell-exported variable), vstorm also POSTs the same kind of inventory to the data-collector as JSON (`record_type: "manifest"`) and **keeps** that body at `logs/batch-{id}.manifest.json` (pretty-printed) for inspection. See [workload result sync and dashboard](workload-result-sync-and-dashboard.md).
+When `RESULT_SERVER_URL` is supplied via vstorm `--env RESULT_SERVER_URL=...` (not merely a shell-exported variable), vstorm also POSTs the same kind of inventory to the workload-hub collector as JSON (`record_type: "manifest"`) and **keeps** that body at `logs/batch-{id}.manifest.json` (pretty-printed) for inspection. See [workload result sync and dashboard](workload-result-sync-and-dashboard.md).
 
 ### Progress manifests (large-scale DataVolume waits)
 

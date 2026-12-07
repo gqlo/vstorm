@@ -94,13 +94,13 @@ vstorm --cloudinit=workload/stress-ng/cloudinit-stress-ng-workload.yaml \
 
 ## Monitoring
 
-From the host, use **helpers/log-vm** (uses `virtctl ssh`; set `STRESS_WORKLOAD_PASSWORD` to the VM root password from your cloud-init). It shows both cloud-init and the workload unit journal in one run:
+From the host, use **cluster-tools/vm/log-vm** (uses `virtctl ssh`; set `STRESS_WORKLOAD_PASSWORD` to the VM root password from your cloud-init). It shows both cloud-init and the workload unit journal in one run:
 
 ```bash
-helpers/log-vm <vm-name> <namespace> [lines]
-helpers/log-vm -u <unit> <vm-name> <namespace> [lines]
-# Example: helpers/log-vm rhel9-abc123-1 abc123-ns-1 30
-# Set password: STRESS_WORKLOAD_PASSWORD=<your-vm-root-password> helpers/log-vm <vm> <ns>
+cluster-tools/vm/log-vm <vm-name> <namespace> [lines]
+cluster-tools/vm/log-vm -u <unit> <vm-name> <namespace> [lines]
+# Example: cluster-tools/vm/log-vm rhel9-abc123-1 abc123-ns-1 30
+# Set password: STRESS_WORKLOAD_PASSWORD=<your-vm-root-password> cluster-tools/vm/log-vm <vm> <ns>
 ```
 
 Inside a VM (e.g. via `virtctl console` or SSH):

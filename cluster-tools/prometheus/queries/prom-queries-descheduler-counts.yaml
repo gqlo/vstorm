@@ -1,0 +1,48 @@
+# prom-queries-descheduler-counts.yaml - Count of nodes per step where metric >= threshold
+# yamllint disable rule:line-length
+#
+# All queries use descheduler recording rules (requires descheduler PrometheusRule in cluster).
+# Cross-reference: cluster-tools/prometheus/queries/desched-rules.yaml
+#
+# Usage:
+#   cluster-tools/prometheus/prom-query cluster-tools/prometheus/queries/prom-queries-descheduler-counts.yaml -l
+#   cluster-tools/prometheus/prom-query cluster-tools/prometheus/queries/prom-queries-descheduler-counts.yaml count-cpu-util-pd
+
+# Set threshold once here (same scale as desched metrics; 0.1 = 10%).
+defaults:
+  start: "2026-05-27 15:22:34"
+  end: "2026-05-29 15:22:03"
+  step: 1m
+  threshold: 0.1
+
+cpu-util:
+  description: "Count of nodes with CPU util positive deviation >= ${threshold}"
+  query: count(descheduler:nodeutilization:cpu:avg1m:positivedeviation >= ${threshold})
+
+cpu-pressure:
+  description: "Count of nodes with CPU pressure positive deviation >= ${threshold}"
+  query: count(descheduler:nodepressure:cpu:avg1m:positivedeviation >= ${threshold})
+
+memory-util:
+  description: "Count of nodes with memory util positive deviation >= ${threshold}"
+  query: count(descheduler:nodeutilization:memory:avg1m:positivedeviation >= ${threshold})
+
+memory-pressure:
+  description: "Count of nodes with memory pressure positive deviation >= ${threshold}"
+  query: count(descheduler:nodepressure:memory:avg1m:positivedeviation >= ${threshold})
+
+ideal-point-dt:
+  description: "Count of nodes with ideal-point distance >= ${threshold}"
+  query: count(descheduler:node:ideal_point_positive_distance:avg1m >= ${threshold})
+
+amplified-dt:
+  description: "Count of nodes with linear amplified (k3) distance >= ${threshold}"
+  query: count(descheduler:node:linear_amplified_ideal_point_positive_distance:k3:avg1m >= ${threshold})
+
+overutilized-nodes-classified:
+  description: "Count of classified overutilized nodes"
+  query: |
+    count(
+      descheduler:node:linear_amplified_ideal_point_positive_distance:k3:avg1m
+      > on() group_left() avg(descheduler:node:linear_amplified_ideal_point_positive_distance:k3:avg1m) + ${threshold}
+    )

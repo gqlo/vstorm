@@ -270,11 +270,11 @@ inspectable cluster objects in their own right.
 
 ## Monitoring
 
-From the host, use **helpers/log-vm** (uses `virtctl ssh`; set
+From the host, use **cluster-tools/vm/log-vm** (uses `virtctl ssh`; set
 `STRESS_WORKLOAD_PASSWORD` to the VM root password from your cloud-init):
 
 ```bash
-helpers/log-vm -u hammerdb-workload.service <vm-name> <namespace> [lines]
+cluster-tools/vm/log-vm -u hammerdb-workload.service <vm-name> <namespace> [lines]
 ```
 
 Inside a VM (via `virtctl console` or SSH):

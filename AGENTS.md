@@ -19,13 +19,22 @@ distributed as a single self-contained file.
   defines every function without parsing argv or touching a cluster.
 - `templates/` — YAML templates with `{PLACEHOLDER}` syntax, processed by `sed`
   in `process_template()`.
-- `helpers/` — utility scripts and cloud-init YAML configs.
 - `workload/` — in-guest workload scripts and cloud-init configs, one folder per
   workload (`fio/`, `stress-ng/`, `dirty-mem/`, `hammerdb/`); `shared/` holds the
   baseline every VM gets (`cloudinit-default.yaml`, `vstorm-boot-timestamp.{sh,service}`).
 - `tests/*.bats` — Bats tests (numbered files, dry-run and mock-based) plus
   `tests/90-unit-pure-functions.bats` (fast unit tests that source `vstorm`).
-- `monitoring/` — result collector / dashboard (Python + JS) with its own tests.
+- `workload-hub/` — workload result collector + browser dashboard server
+  (`server.py` + `webui/`), with `utils/` (helpers, launch scripts, systemd unit),
+  `docs/`, and its own `tests/` (Python + JS).
+- `cluster-tools/` — cluster observability / perf-analysis / ops scripts, grouped
+  by domain: `prometheus/` (`prom-query` + `prom_query_yaml.py` + `queries/` +
+  `tests/`), `live-migration/` (migration + dirty-rate scripts + `tests/`),
+  `descheduler/`, `odf/`, `grafana/`, `node/`, `cluster-config/`,
+  `vm/` (`virtctl`/`oc` VM-access wrappers: `vm-ssh`, `log-vm`, `vm-export`,
+  `install-virtctl`), and the self-contained `node-drain-reboot/`. Python tests
+  co-locate per domain under `<domain>/tests/`.
+- `run-all-tests.sh` — repo-root runner for the full local suite (mirrors CI).
 - `docs/` — project documentation (Markdown).
 - `logs/` — created at runtime for batch manifests and run logs.
 
@@ -41,14 +50,15 @@ All resources are tagged with a 6-character hex **batch ID** and carry
 ### Dependencies
 
 - **Runtime**: `bash`, `oc` (OpenShift CLI), `xxd`, `sed`.
-- **Testing**: `bats`; `python3` (`unittest`) and `node --test` for `monitoring/`.
+- **Testing**: `bats`; `python3` (`unittest`) and `node --test` for `workload-hub/`
+  and `cluster-tools/`.
 - **CI**: GitHub Actions running `bats`, `yamllint`, `markdownlint-cli2`.
 
 ---
 
 ## Bash coding standards
 
-Applies to `vstorm` and `helpers/*`.
+Applies to `vstorm` and `cluster-tools/vm/*`.
 
 - **Header**: every script starts with `#!/bin/bash` and `set -eu`.
 - **Errors**: use `fatal()` for error exits — never bare `echo` + `exit 1`.
@@ -140,9 +150,10 @@ functions untested, and do not defer tests to a follow-up.
 
 | Code | Tests | Run |
 |---|---|---|
-| `vstorm`, `helpers/`, `workload/`, `hooks/`, `tests/helpers.bash` | `tests/*.bats` | `bats tests/` |
-| `monitoring/data-collector/**/*.py`, `monitoring/scripts/*.py` | `monitoring/tests/test_*.py` | `python3 -m unittest discover -s monitoring/tests -v` |
-| `monitoring/data-collector/static/dashboard-lib.js` | `monitoring/tests/test_dashboard_lib.js` | `node --test monitoring/tests/test_dashboard_lib.js` |
+| `vstorm`, `cluster-tools/vm/`, `workload/`, `hooks/`, `tests/helpers.bash` | `tests/*.bats` | `bats tests/` |
+| `workload-hub/**/*.py` (server + `utils/`) | `workload-hub/tests/test_*.py` | `python3 -m unittest discover -s workload-hub/tests -v` |
+| `cluster-tools/<domain>/*.py` | `cluster-tools/<domain>/tests/test_*.py` | `python3 -m unittest discover -s cluster-tools/prometheus/tests -v` (and `-s cluster-tools/live-migration/tests`) |
+| `workload-hub/webui/dashboard-lib.js` | `workload-hub/tests/test_dashboard_lib.js` | `node --test workload-hub/tests/test_dashboard_lib.js` |
 | Pure logic currently in `app.js` | extract into `dashboard-lib.js`, then test there | same as above |
 
 Rules:
@@ -184,16 +195,18 @@ Run the check(s) matching what changed:
 # Bats — when vstorm / templates / helpers / workload / bats tests change
 bats tests/
 
-# Python — when monitoring/data-collector, monitoring/tests, or monitoring/scripts change
-python3 -m unittest discover -s monitoring/tests -v
+# Python — when workload-hub or cluster-tools change
+python3 -m unittest discover -s workload-hub/tests -v
+python3 -m unittest discover -s cluster-tools/prometheus/tests -v
+python3 -m unittest discover -s cluster-tools/live-migration/tests -v
 
-# Dashboard JS — when monitoring/data-collector/static or its test changes
-node --test monitoring/tests/test_dashboard_lib.js
+# Dashboard JS — when workload-hub/webui or its test changes
+node --test workload-hub/tests/test_dashboard_lib.js
 
-# YAML lint — changed plain YAML (helpers/, workload/, monitoring/yaml/,
-# monitoring/tests/fixtures/, .github/workflows/; NOT templates/)
-yamllint helpers/*.yaml workload/*/*.yaml monitoring/yaml/*.yaml \
-  monitoring/tests/fixtures/*.yaml .github/workflows/*.yaml
+# YAML lint — changed plain YAML (workload/, cluster-tools/prometheus/queries/,
+# cluster-tools/prometheus/tests/fixtures/, .github/workflows/; NOT templates/)
+yamllint workload/*/*.yaml cluster-tools/prometheus/queries/*.yaml \
+  cluster-tools/prometheus/tests/fixtures/*.yaml .github/workflows/*.yaml
 
 # Markdown lint — changed .md files
 markdownlint-cli2 "**/*.md"
@@ -209,9 +222,9 @@ Independent, parallel jobs in `.github/workflows/test.yaml` (all on
 | Job | Tool | Checks |
 |---|---|---|
 | `test` | `bats` | `bats tests/` |
-| `test-python` | `unittest` | `monitoring/tests/` (after `pip install -r monitoring/tests/requirements.txt`) |
-| `test-js` | `node --test` | `monitoring/tests/test_dashboard_lib.js` |
-| `lint-yaml` | `yamllint` | plain YAML under `helpers/`, `workload/`, `monitoring/yaml/`, `monitoring/tests/fixtures/`, `.github/workflows/` |
+| `test-python` | `unittest` | `cluster-tools/prometheus/tests/` + `cluster-tools/live-migration/tests/` + `workload-hub/tests/` (after `pip install -r cluster-tools/prometheus/tests/requirements.txt`) |
+| `test-js` | `node --test` | `workload-hub/tests/test_dashboard_lib.js` |
+| `lint-yaml` | `yamllint` | plain YAML under `workload/`, `cluster-tools/prometheus/queries/`, `cluster-tools/prometheus/tests/fixtures/`, `.github/workflows/` |
 | `lint-markdown` | `markdownlint-cli2` | `**/*.md` |
 
 Conventions:
@@ -220,10 +233,10 @@ Conventions:
   never add dependencies between lint jobs.
 - Add a new linter (e.g. shellcheck) as a **new job**, not inline in an existing one.
 - Adding YAML outside the lint-yaml globs → update yamllint in
-  `.github/workflows/test.yaml`, `hooks/pre-commit`, and `helpers/run-all-tests.sh`.
-- Adding Python test deps → `monitoring/tests/requirements.txt`.
-- Adding dashboard JS helpers → `monitoring/data-collector/static/dashboard-lib.js`,
-  covered by `monitoring/tests/test_dashboard_lib.js`.
+  `.github/workflows/test.yaml`, `hooks/pre-commit`, and `run-all-tests.sh`.
+- Adding Python test deps → `cluster-tools/prometheus/tests/requirements.txt`.
+- Adding dashboard JS helpers → `workload-hub/webui/dashboard-lib.js`,
+  covered by `workload-hub/tests/test_dashboard_lib.js`.
 
 ---
 
