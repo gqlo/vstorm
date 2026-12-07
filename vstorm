@@ -2151,7 +2151,7 @@ firmware:
 	# gives the guest a stable /dev/disk/by-id/virtio-${DATA_DISK_SERIAL} path.
 	data_disk="- disk:
     bus: virtio
-    serial: ${DATA_DISK_SERIAL}
+  serial: ${DATA_DISK_SERIAL}
   name: vdb"
 	data_volume="- dataVolume:
     name: __DATA_DV_NAME__

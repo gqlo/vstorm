@@ -531,6 +531,15 @@ setup_file() {
   [[ "$output" == *"-data"* ]]
   # Stable serial so the guest can target the disk by /dev/disk/by-id/virtio-<serial>.
   [[ "$output" == *"serial: vstormdata"* ]]
+  # Regression: serial is a Disk-level field (sibling of name), NOT nested under
+  # disk:. A misplaced serial is silently pruned by the API server, so the guest
+  # never gets /dev/disk/by-id/virtio-vstormdata and fio/hammerdb can't find the
+  # data disk. Assert serial shares indentation with the disk's name: vdb.
+  serial_line=$(printf '%s\n' "$output" | grep -m1 'serial: vstormdata')
+  name_line=$(printf '%s\n' "$output" | grep -m1 'name: vdb')
+  serial_indent=${serial_line%%[![:space:]]*}
+  name_indent=${name_line%%[![:space:]]*}
+  [[ "${#serial_indent}" -eq "${#name_indent}" ]]
   # Blank data DV carries batch-id (quoted) so collector can list it with other DVs.
   [[ "$output" == *"batch-id: \"cmb026b\""* ]] || [[ "$output" == *"batch-id: cmb026b"* ]]
 }
