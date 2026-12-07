@@ -418,6 +418,47 @@ CURL
     [[ "$output" == *"One-shot workload finished"* ]]
 }
 
+@test "FIO: defaults the data device to VSTORM_DATA_DISK (stable by-id path)" {
+    # When vstorm injects VSTORM_DATA_DISK and the user sets no FIO_DATA_DEVICE,
+    # the script must resolve to that stable by-id symlink, not /dev/vdb.
+    local script_path dir
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW FIO_DATA_DEVICE
+    unset FIO_ALLOW_ROOT_DISK                 # no opt-in: must refuse
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_DIRECTORY="$dir"
+    # Absent path (host has no such disk) -> script refuses and echoes the device
+    # it resolved, proving it picked VSTORM_DATA_DISK over the /dev/vdb fallback.
+    export VSTORM_DATA_DISK="/dev/disk/by-id/virtio-vstormdata"
+    _fio_prepare
+    run bash "$script_path" 2>/dev/null
+    rm -f "$script_path"
+    rm -rf "$dir"
+    unset VSTORM_DATA_DISK
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"no data disk at /dev/disk/by-id/virtio-vstormdata"* ]]
+}
+
+@test "FIO: explicit FIO_DATA_DEVICE overrides VSTORM_DATA_DISK" {
+    # An explicit FIO_DATA_DEVICE must win over the injected by-id default.
+    local script_path dir
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    unset FIO_ALLOW_ROOT_DISK
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_DIRECTORY="$dir"
+    export VSTORM_DATA_DISK="/dev/disk/by-id/virtio-vstormdata"
+    export FIO_DATA_DEVICE="/nonexistent/explicit-device"
+    _fio_prepare
+    run bash "$script_path" 2>/dev/null
+    rm -f "$script_path"
+    rm -rf "$dir"
+    unset VSTORM_DATA_DISK FIO_DATA_DEVICE
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"no data disk at /nonexistent/explicit-device"* ]]
+    [[ "$output" != *"virtio-vstormdata"* ]]
+}
+
 @test "FIO: treats the cloud-init config drive (iso9660/cidata) as no data disk" {
     local script_path dev mockbin
     # Need a real block device so `[[ -b ]]` is true. We never read/write it:

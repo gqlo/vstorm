@@ -2232,6 +2232,48 @@ class TestGenericMetrics(unittest.TestCase):
         self.assertEqual(row["event_count"], 1)
         self.assertEqual(row["cycle_count"], 1)
 
+    def test_migration_recounts_stale_error_count(self) -> None:
+        # A DB whose list columns were populated before standalone error/event
+        # records counted keeps a stale error_count: the list-stats backfill only
+        # touches rows with list_sort_at IS NULL. The one-time user_version
+        # migration must refresh error_count even when list_sort_at is set.
+        self.store.ingest(_fio_payload(batch_id="mig1", vm="vm1", cycle=1))
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "error",
+                "source": "guest",
+                "workload_kind": "fio",
+                "batch_id": "mig1",
+                "vm_name": "vm2",
+                "status": "setup_error",
+                "error_message": "no data disk",
+                "reported_at": "2026-07-22T05:55:00Z",
+            }
+        )
+        # Simulate a pre-migration DB: stale error_count, list_sort_at already
+        # populated (so the backfill skips it), version gate not yet advanced.
+        self.store._conn.execute(
+            "UPDATE batches SET error_count = 0, list_sort_at = 123"
+            " WHERE batch_id = 'mig1'"
+        )
+        self.store._conn.execute("PRAGMA user_version = 0")
+        self.store._conn.commit()
+        self.store.close()
+        # Reopen: _ensure_columns runs the one-time migration.
+        store2 = wr.Store(Path(self._td.name))
+        try:
+            row = store2._conn.execute(
+                "SELECT error_count FROM batches WHERE batch_id = 'mig1'"
+            ).fetchone()
+            self.assertEqual(row["error_count"], 1)
+            # Gate advanced so the recount does not run again.
+            self.assertEqual(
+                int(store2._conn.execute("PRAGMA user_version").fetchone()[0]), 1
+            )
+        finally:
+            store2.close()
+
     def test_status_fallback_from_rc(self) -> None:
         # No status/agent_state: fall back to the generic rc, not fio_rc.
         base = {

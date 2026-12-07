@@ -143,7 +143,13 @@ fi
 # Format once, mount, and add /etc/fstab so the mount survives reboot.
 # NOTE: do not use bare `findmnt --target $dir` to decide whether to mount —
 # that succeeds for paths on `/` even when vdb is not mounted there.
-FIO_DATA_DEVICE="${FIO_DATA_DEVICE:-/dev/vdb}"
+# Prefer the stable by-id path vstorm exposes as VSTORM_DATA_DISK
+# (/dev/disk/by-id/virtio-<serial>, a symlink that always points at the data
+# disk regardless of how the kernel orders vda/vdb). Fall back to /dev/vdb for
+# manual runs with no VSTORM_DATA_DISK. An explicit FIO_DATA_DEVICE wins over
+# both. -b/blkid/mount/readlink all follow the symlink, so the rest of the
+# block works unchanged.
+FIO_DATA_DEVICE="${FIO_DATA_DEVICE:-${VSTORM_DATA_DISK:-/dev/vdb}}"
 
 # Distinguish a real data disk from the cloud-init config drive, which also
 # shows up as an extra block device (TYPE=iso9660 / LABEL=cidata) and is

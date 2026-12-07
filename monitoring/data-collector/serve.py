@@ -546,6 +546,16 @@ class Store:
         if "vmi_phase" not in pol_cols:
             self._conn.execute("ALTER TABLE vm_policies ADD COLUMN vmi_phase TEXT")
         self._conn.commit()
+        # One-time (user_version 0 -> 1): recompute error_count for every batch
+        # under the current predicate. The list-stats backfill above only touches
+        # rows with list_sort_at IS NULL, so batches whose columns were populated
+        # before standalone error/event records counted toward error_count keep a
+        # stale (under-counted) value. Refresh them once; the version gate then
+        # skips this on every later startup.
+        if int(self._conn.execute("PRAGMA user_version").fetchone()[0]) < 1:
+            self._recount_all_error_counts()
+            self._conn.execute("PRAGMA user_version = 1")
+            self._conn.commit()
 
     def _backfill_results_metrics_json(self) -> None:
         """Populate metrics_json for pre-existing rows from the legacy fio columns.
@@ -1238,6 +1248,32 @@ class Store:
                     "UPDATE batches SET batch_metrics_json = ? WHERE batch_id = ?",
                     (json.dumps(agg, sort_keys=True), bid),
                 )
+        self._conn.commit()
+
+    def _recount_all_error_counts(self) -> None:
+        """Recompute error_count for every batch under the current predicate.
+
+        Counts failed result cycles plus standalone error/event records, matching
+        the error_count SQL in _backfill_batch_list_stats_columns. Run once on
+        upgrade so batches populated before standalone error/event records counted
+        stop under-reporting their error_count.
+        """
+        self._conn.execute(
+            """
+            UPDATE batches SET error_count = (
+                SELECT COUNT(*) FROM results r
+                WHERE r.batch_id = batches.batch_id
+                  AND (
+                    (r.record_type IN ('result', 'cycle') AND (
+                        (r.status IS NOT NULL AND r.status != 'ok')
+                        OR (COALESCE(r.rc, r.fio_rc) IS NOT NULL
+                            AND COALESCE(r.rc, r.fio_rc) != 0)
+                    ))
+                    OR r.record_type IN ('error', 'event')
+                  )
+            )
+            """
+        )
         self._conn.commit()
 
     def _refresh_batch_vm_summary(self, batch_id: str) -> None:

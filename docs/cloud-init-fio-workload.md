@@ -64,7 +64,7 @@ Override with `--env KEY=VAL` (repeat as needed):
 | Parameter | Description |
 |-----------|-------------|
 | `FIO_DIRECTORY` | Job file directory (default `/root/data`). With `--data-disk-size=N` (opt-in blank `vdb`), mounts `/dev/vdb` here (by mount **source**) and records UUID in `/etc/fstab`. Boot time comes from shared `vstorm-boot-timestamp.service` (`/root/timestamp.txt`); fio reads it for result payloads. |
-| `FIO_DATA_DEVICE` | Block device for optional data disk (default `/dev/vdb`); formatted + mounted onto `FIO_DIRECTORY` when present. A cloud-init config drive (`iso9660`/`cidata`) at this path is ignored, not used as a data disk |
+| `FIO_DATA_DEVICE` | Block device for the optional data disk; defaults to `VSTORM_DATA_DISK` (the stable `/dev/disk/by-id/virtio-vstormdata` path vstorm auto-injects for `--data-disk-size`), falling back to `/dev/vdb` for manual runs. Formatted + mounted onto `FIO_DIRECTORY` when present. A cloud-init config drive (`iso9660`/`cidata`) at this path is ignored, not used as a data disk |
 | `FIO_ALLOW_ROOT_DISK` | `1` = allow running on the root filesystem when there is no dedicated data disk; default refuses (and POSTs a `setup_error`). Prefer `--data-disk-size` for real benchmarks |
 | `FIO_SIZE` | File size per job (default `1G`) |
 | `FIO_BS` | Block size (overrides preset default) |
