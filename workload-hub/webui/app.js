@@ -31,6 +31,7 @@ const {
   fmtWorkloadStatus,
   cycleLabel,
   summarizeBatchList,
+  summarizeWorkload,
   hasExportableResults,
   fmtRelativeTime,
   utcDateDaysAgo,
@@ -1031,68 +1032,73 @@ async function renderRun(app, batchId) {
   const bp = b.batch_payload || {};
   const batchResultId = b.batch_result_id;
   const vs = b.vm_summary || {};
-  const bootStats = b.boot_stats || {};
-  const bootSummary =
-    bootStats.count > 0
-      ? `${bootStats.label || "Boot time"} avg ${Math.round(bootStats.avg_s)}s · min ${Math.round(
-          bootStats.min_s
-        )}s · max ${Math.round(bootStats.max_s)}s`
-      : "Boot time …";
   const guestEnvLines = formatGuestEnv(bp.guest_env);
   const totalVms = Number(b.total_vms != null ? b.total_vms : vs.configured) || 0;
+  const wl = summarizeWorkload(b);
 
   app.innerHTML = `
     <div class="panel">
       <div class="row" style="justify-content:space-between">
         <div>
           <h2 style="margin:0">${escapeHtml(summaryTitle)} ${b.archived ? '<span class="badge archived">archived</span>' : ""}</h2>
-          <div class="muted">${escapeHtml(b.basename || "")} · ${escapeHtml(b.fingerprint || b.cloudinit || "")}</div>
-          <div class="muted mono" style="margin-top:0.35rem">
-            <span id="boot-summary">${escapeHtml(bootSummary)}</span>
-            · <a href="#/runs/${encodeURIComponent(batchId)}/timestamps">View object creation timestamps</a>
-          </div>
+          <div class="muted">${escapeHtml(b.basename || "")}</div>
         </div>
         <div class="actions">
           ${batchResultId ? `<a class="btn" href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(batchResultId)}">View manifest</a>` : ""}
-          <button type="button" class="btn" id="btn-archive">${b.archived ? "Unarchive" : "Archive"}</button>
-          <button type="button" class="btn danger" id="btn-delete">Delete</button>
+          <div class="menu">
+            <button type="button" class="btn menu-toggle" id="btn-actions-menu" aria-haspopup="true" aria-expanded="false" title="More actions">⋯</button>
+            <div class="menu-list" id="actions-menu" hidden>
+              <button type="button" class="menu-item" id="btn-archive">${b.archived ? "Unarchive" : "Archive"}</button>
+              <button type="button" class="menu-item danger" id="btn-delete">Delete</button>
+            </div>
+          </div>
         </div>
       </div>
-      <div class="grid-2" style="margin-top:1rem">
+      <div class="stats" style="margin-top:1rem">
+        <div class="stat"><span class="stat-label">Batch started</span><span class="stat-value mono">${escapeHtml(fmtTs(b.started_at))}</span></div>
+        <div class="stat"><span class="stat-label">VMs</span><span class="stat-value">${escapeHtml(String(b.total_vms ?? "—"))}</span></div>
+        <div class="stat"><span class="stat-label">Namespaces</span><span class="stat-value">${escapeHtml(String(b.total_namespaces ?? "—"))}</span></div>
+        <div class="stat"><span class="stat-label">DVs</span><span class="stat-value">${escapeHtml(String(b.dv_count ?? "—"))}</span></div>
+        <div class="stat"><span class="stat-label">PVCs</span><span class="stat-value">${escapeHtml(String(b.pvc_count ?? "—"))}</span></div>
+      </div>
+      <div style="margin-top:1rem">
+        <h3 style="margin-top:0">vstorm metadata</h3>
         <dl class="kv">
-          <dt>Batch started</dt><dd class="mono">${escapeHtml(fmtTs(b.started_at))}</dd>
-          <dt>VMs</dt><dd>${escapeHtml(String(b.total_vms ?? "—"))}</dd>
-          <dt>Namespaces</dt><dd>${escapeHtml(String(b.total_namespaces ?? "—"))}</dd>
-          <dt>DVs</dt><dd>${escapeHtml(String(b.dv_count ?? "—"))}</dd>
-          <dt>PVCs</dt><dd>${escapeHtml(String(b.pvc_count ?? "—"))}</dd>
+          <dt>API server</dt><dd class="mono">${escapeHtml((bp.cluster && bp.cluster.api_server) || "—")}</dd>
+          <dt>Nodes</dt><dd>${escapeHtml(
+            bp.cluster && (bp.cluster.worker_nodes != null || bp.cluster.master_nodes != null)
+              ? `${bp.cluster.worker_nodes ?? "—"} worker / ${bp.cluster.master_nodes ?? "—"} master`
+              : "—"
+          )}</dd>
+          <dt>oc version</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml((bp.cluster && bp.cluster.oc_version) || "—")}</dd>
+          <dt>Namespaces</dt><dd class="mono">${escapeHtml((bp.namespaces || []).join(", ") || "—")}</dd>
+          <dt>Storage</dt><dd>${escapeHtml(bp.storage_class || "—")} / ${escapeHtml(bp.volume_mode || "—")}</dd>
+          <dt>Cmdline</dt><dd class="mono">${escapeHtml((bp.cmdline || []).join(" ") || "—")}</dd>
+          <dt>guest env</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml(guestEnvLines)}</dd>
         </dl>
-        <div>
-          <h3 style="margin-top:0">vstorm metadata</h3>
-          <dl class="kv">
-            <dt>API server</dt><dd class="mono">${escapeHtml((bp.cluster && bp.cluster.api_server) || "—")}</dd>
-            <dt>Nodes</dt><dd>${escapeHtml(
-              bp.cluster && (bp.cluster.worker_nodes != null || bp.cluster.master_nodes != null)
-                ? `${bp.cluster.worker_nodes ?? "—"} worker / ${bp.cluster.master_nodes ?? "—"} master`
-                : "—"
-            )}</dd>
-            <dt>oc version</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml((bp.cluster && bp.cluster.oc_version) || "—")}</dd>
-            <dt>Namespaces</dt><dd class="mono">${escapeHtml((bp.namespaces || []).join(", ") || "—")}</dd>
-            <dt>Storage</dt><dd>${escapeHtml(bp.storage_class || "—")} / ${escapeHtml(bp.volume_mode || "—")}</dd>
-            <dt>Cmdline</dt><dd class="mono">${escapeHtml((bp.cmdline || []).join(" ") || "—")}</dd>
-            <dt>guest env</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml(guestEnvLines)}</dd>
-            <dt>Notes</dt><dd><input type="text" id="notes" style="width:100%" value="${escapeHtml(b.notes || "")}" placeholder="Notes…" /></dd>
-            <dt>Label</dt><dd><input type="text" id="label" style="width:100%" value="${escapeHtml(b.label || "")}" placeholder="Label…" /></dd>
-          </dl>
-          <button type="button" class="btn primary" id="btn-save-meta">Save notes/label</button>
-        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-top:0">Workload</h3>
+      <div class="stats">
+        <div class="stat"><span class="stat-label">Type</span><span class="stat-value">${escapeHtml(wl.kind || "—")}</span></div>
+        <div class="stat"><span class="stat-label">Running</span><span class="stat-value">${escapeHtml(String(wl.running))}</span></div>
+        <div class="stat"><span class="stat-label">Succeeded</span><span class="stat-value ${wl.succeeded ? "good" : ""}">${escapeHtml(String(wl.succeeded))}</span></div>
+        <div class="stat"><span class="stat-label">Failed</span><span class="stat-value ${wl.failed ? "bad" : ""}">${escapeHtml(String(wl.failed))}</span></div>
+        ${wl.queued ? `<div class="stat"><span class="stat-label">Queued</span><span class="stat-value">${escapeHtml(String(wl.queued))}</span></div>` : ""}
+        ${wl.waiting ? `<div class="stat"><span class="stat-label">Waiting</span><span class="stat-value">${escapeHtml(String(wl.waiting))}</span></div>` : ""}
       </div>
     </div>
 
     <div class="panel">
       <div class="row" style="justify-content:space-between;align-items:center">
-        <h3 style="margin:0">VMs${
-          totalVms ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(totalVms))})</span>` : ""
-        }</h3>
+        <div class="row" style="gap:0.75rem;margin:0;align-items:baseline">
+          <h3 style="margin:0">VMs${
+            totalVms ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(totalVms))})</span>` : ""
+          }</h3>
+          <a class="mono" style="font-size:0.85rem" href="#/runs/${encodeURIComponent(batchId)}/timestamps">View object creation timestamps</a>
+        </div>
         <button type="button" class="btn" id="btn-download-batch-results">Download results (JSON)</button>
       </div>
       <div class="pager" id="vms-pager-top" hidden></div>
@@ -1109,13 +1115,33 @@ async function renderRun(app, batchId) {
       <p class="muted" style="margin-top:0">
         Seconds from DataVolume <span class="mono">creationTimestamp</span> (per-VM when known, else earliest in batch; falls back to vstorm start) to the guest boot timestamp (UTC).
       </p>
+      <div id="boot-chart-stats" class="muted mono" style="margin-bottom:0.5rem;text-align:center"></div>
       <div class="chart-wrap"><canvas id="boot-chart"></canvas></div>
       <div id="boot-chart-empty" class="empty" style="display:none">No boot timestamps yet.</div>
-      <div id="boot-chart-stats" class="muted mono" style="margin-top:0.5rem"></div>
     </div>`;
 
   drawBootHistogram([]); // placeholder until async chart loads
   loadBootChart(batchId);
+
+  const actionsToggle = $("#btn-actions-menu");
+  const actionsMenu = $("#actions-menu");
+  if (actionsToggle && actionsMenu) {
+    const closeMenu = () => {
+      actionsMenu.hidden = true;
+      actionsToggle.setAttribute("aria-expanded", "false");
+    };
+    actionsToggle.onclick = (e) => {
+      e.stopPropagation();
+      const open = actionsMenu.hidden;
+      actionsMenu.hidden = !open;
+      actionsToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    };
+    document.addEventListener("click", (e) => {
+      if (!actionsMenu.hidden && !actionsMenu.contains(e.target) && e.target !== actionsToggle) {
+        closeMenu();
+      }
+    });
+  }
 
   $("#btn-archive").onclick = async () => {
     try {
@@ -1137,17 +1163,6 @@ async function renderRun(app, batchId) {
       alert("Delete failed: " + (err && err.message ? err.message : err));
     }
   };
-  $("#btn-save-meta").onclick = async () => {
-    await api("/v1/batches/" + encodeURIComponent(batchId), {
-      method: "PATCH",
-      body: JSON.stringify({
-        notes: $("#notes").value,
-        label: $("#label").value,
-      }),
-    });
-    render();
-  };
-
   const batchDlBtn = $("#btn-download-batch-results");
   if (batchDlBtn) {
     batchDlBtn.addEventListener("click", () => downloadResultsNdjson(batchId, null, batchDlBtn));

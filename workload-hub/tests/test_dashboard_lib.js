@@ -88,6 +88,51 @@ describe("summarizeBatchList", () => {
   });
 });
 
+describe("summarizeWorkload", () => {
+  it("derives running/succeeded/failed from vm_summary states", () => {
+    // checked_in = idle + running + queued + error + stale = 2+3+1+1+1 = 8
+    const w = lib.summarizeWorkload({
+      workload_kind: "fio",
+      vm_summary: {
+        configured: 10,
+        checked_in: 8,
+        idle: 2,
+        running: 3,
+        queued: 1,
+        error: 1,
+        stale: 1,
+        waiting: 2,
+      },
+    });
+    assert.equal(w.kind, "fio");
+    assert.equal(w.running, 3);
+    assert.equal(w.failed, 1);
+    assert.equal(w.queued, 1);
+    assert.equal(w.waiting, 2);
+    // succeeded = checked_in - running - queued - error = 8 - 3 - 1 - 1 = 3 (idle+stale)
+    assert.equal(w.succeeded, 3);
+  });
+
+  it("joins multiple kinds and never returns a negative succeeded", () => {
+    const w = lib.summarizeWorkload({
+      workload_kind: "fio/stress-ng",
+      vm_summary: { configured: 4, checked_in: 1, running: 3, error: 0 },
+    });
+    assert.equal(w.kind, "fio/stress-ng");
+    assert.equal(w.succeeded, 0);
+  });
+
+  it("handles missing workload_kind and vm_summary", () => {
+    const w = lib.summarizeWorkload({ total_vms: 5 });
+    assert.equal(w.kind, null);
+    assert.equal(w.configured, 5);
+    assert.deepEqual(
+      [w.running, w.succeeded, w.failed, w.queued, w.waiting, w.checkedIn],
+      [0, 0, 0, 0, 0, 0]
+    );
+  });
+});
+
 describe("hasExportableResults", () => {
   it("is true when a result or cycle record is present", () => {
     assert.equal(lib.hasExportableResults([{ record_type: "result" }]), true);
