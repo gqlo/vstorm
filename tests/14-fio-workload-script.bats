@@ -44,6 +44,10 @@ MOCKEOF
     _WL_FIO_DIR=$(mktemp -d)
     export FIO_DIRECTORY="$_WL_FIO_DIR"
     export RESULT_TIMESTAMP_FILE="$_WL_FIO_DIR/timestamp.txt"
+    # These tests deliberately run fio in a temp dir on the host (no data disk),
+    # so opt into the root-filesystem path. Tests that exercise the refuse path
+    # unset this explicitly.
+    export FIO_ALLOW_ROOT_DISK=1
 }
 
 teardown_file() {
@@ -349,23 +353,88 @@ _fio_prepare() {
         [[ -f "$FIO_DIRECTORY/results/pending/job1-post-error.json" ]]
 }
 
-@test "FIO: skips cloud-init config drive (iso9660/cidata) and runs on root fs" {
-    local script_path dev mockbin args
+@test "FIO: refuses to run without a data disk and reports setup_error" {
+    local script_path dir mockbin capture args
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    unset FIO_ALLOW_ROOT_DISK                 # no opt-in: must refuse
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_DIRECTORY="$dir"
+    export FIO_DATA_DEVICE="/nonexistent/datadisk"   # absent -> no data disk
+    export RESULT_SERVER_URL="http://collector.example/v1/results"
+    export VSTORM_BATCH_ID="fionodisk" VSTORM_VM_NAME="vmnd"
+    export RESULT_RETRY=1 RESULT_TIMEOUT=1
+    _fio_args_reset
+    mockbin=$(mktemp -d)
+    capture="$dir/captured.json"
+    cat > "$mockbin/curl" <<CURL
+#!/bin/bash
+f=""
+args=("\$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+    case "\${args[i]}" in
+        --data-binary) f="\${args[i+1]#@}" ;;
+        --data-binary=*) f="\${args[i]#--data-binary=}"; f="\${f#@}" ;;
+    esac
+done
+[[ -n "\$f" && -f "\$f" ]] && cat "\$f" > "$capture"
+printf '200'
+exit 0
+CURL
+    chmod +x "$mockbin/curl"
+    PATH="$mockbin:$PATH" run bash "$script_path"
+    rm -f "$script_path"
+    rm -rf "$mockbin"
+    # Refused: non-zero exit, clear guidance, and NO fio run.
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"no data disk"* ]]
+    [[ "$output" == *"--data-disk-size"* ]]
+    [[ "$output" == *"FIO_ALLOW_ROOT_DISK=1"* ]]
+    args=$(_fio_args)
+    [[ "$args" != *"--rw="* ]]
+    # Error reported to the collector.
+    [[ -f "$capture" ]]
+    grep -q '"record_type": "error"' "$capture"
+    grep -q '"status": "setup_error"' "$capture"
+    grep -q '"batch_id": "fionodisk"' "$capture"
+    rm -rf "$dir"
+}
+
+@test "FIO: FIO_ALLOW_ROOT_DISK=1 runs fio on the root filesystem" {
+    local script_path args
+    script_path=$(_extract_fio_script)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_ALLOW_ROOT_DISK=1
+    export FIO_DATA_DEVICE="/nonexistent/datadisk"
+    _fio_prepare
+    run bash "$script_path" 2>/dev/null
+    rm -f "$script_path"
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *"no data disk"* ]]
+    [[ "$output" == *"root filesystem"* ]]
+    args=$(_fio_args)
+    [[ "$args" == *"--rw=randrw"* ]]
+    [[ "$args" == *"--size=8M"* ]]
+    [[ "$output" == *"One-shot workload finished"* ]]
+}
+
+@test "FIO: treats the cloud-init config drive (iso9660/cidata) as no data disk" {
+    local script_path dev mockbin
     # Need a real block device so `[[ -b ]]` is true. We never read/write it:
-    # the mocked blkid makes the script classify it as the config drive and skip.
+    # the mocked blkid makes the script classify it as the config drive.
     dev=""
     for d in /dev/loop0 /dev/loop1 /dev/loop2 /dev/ram0 /dev/sr0 /dev/zram0; do
         [[ -b "$d" ]] && { dev="$d"; break; }
     done
     [[ -n "$dev" ]] || skip "no block device available to simulate a config drive"
     script_path=$(_extract_fio_script)
-    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW FIO_ALLOW_ROOT_DISK
+    unset RESULT_SERVER_URL
     export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_DATA_DEVICE="$dev"
-    _fio_prepare
+    _fio_args_reset
     mockbin=$(mktemp -d)
     cat > "$mockbin/blkid" <<'BLKID'
 #!/bin/bash
-# Report the device as the cloud-init config drive.
 case "$*" in
     *"-s TYPE"*)  echo "iso9660" ;;
     *"-s LABEL"*) echo "cidata" ;;
@@ -377,14 +446,10 @@ BLKID
     PATH="$mockbin:$PATH" run bash "$script_path"
     rm -f "$script_path"
     rm -rf "$mockbin"
-    [[ "$status" -eq 0 ]]
+    # Classified as the config drive and refused (no opt-in); fio did not run.
+    [[ "$status" -ne 0 ]]
     [[ "$output" == *"cloud-init config drive"* ]]
-    [[ "$output" == *"root filesystem"* ]]
-    # fio still ran against FIO_DIRECTORY.
-    args=$(_fio_args)
-    [[ "$args" == *"--rw=randrw"* ]]
-    [[ "$args" == *"--size=8M"* ]]
-    [[ "$output" == *"One-shot workload finished"* ]]
+    [[ "$(_fio_args)" != *"--rw="* ]]
 }
 
 @test "FIO: setup failure reports a setup_error record to the collector" {
@@ -423,7 +488,7 @@ CURL
     # Setup failed, so the script exits non-zero (the service fails), but it
     # reported the error to the collector first.
     [[ "$status" -ne 0 ]]
-    [[ "$output" == *"failed during setup"* ]]
+    [[ "$output" == *"setup failed"* ]]
     [[ "$output" == *"Setup error reported to collector"* ]]
     [[ -f "$capture" ]]
     grep -q '"record_type": "error"' "$capture"

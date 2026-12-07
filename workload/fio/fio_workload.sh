@@ -57,7 +57,7 @@ RESULT_TIMEOUT="${RESULT_TIMEOUT:-30}"
 # it is visible in the dashboard instead of only in the guest journal.
 # Best-effort: a no-op when no collector URL is set or python3/curl are missing.
 report_fatal() {
-    local code="$1" failed_cmd="$2"
+    local message="$1"
     [[ -n "${RESULT_SERVER_URL:-}" ]] || return 0
     command -v python3 &>/dev/null || return 0
     command -v curl &>/dev/null || return 0
@@ -65,21 +65,20 @@ report_fatal() {
     vm_name="${VSTORM_VM_NAME:-$(hostname -s 2>/dev/null || hostname || echo unknown)}"
     hostname_s=$(hostname -s 2>/dev/null || hostname || echo unknown)
     err_file=$(mktemp)
-    ERR_CODE="$code" ERR_CMD="$failed_cmd" python3 - "$err_file" \
+    ERR_MESSAGE="$message" python3 - "$err_file" \
         "$hostname_s" "${VSTORM_BATCH_ID:-}" "$vm_name" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
 out, hostname, batch_id, vm_name = sys.argv[1:5]
 now = datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-code = os.environ.get("ERR_CODE") or "1"
-cmd = os.environ.get("ERR_CMD") or ""
+message = os.environ.get("ERR_MESSAGE") or "fio workload setup failed"
 payload = {
     "schema_version": 1,
     "record_type": "error",
     "source": "guest",
     "workload_kind": "fio",
     "status": "setup_error",
-    "error_message": (f"fio workload setup failed (exit {code}): {cmd}").strip(),
+    "error_message": message,
     "reported_at": now,
     "hostname": hostname,
     "batch_id": batch_id,
@@ -113,14 +112,24 @@ PY
     return 0
 }
 
+# Intentional, fatal setup refusal: report it to the collector and exit.
+die_setup() {
+    local message="$1"
+    trap - ERR
+    echo "ERROR: ${message}" >&2
+    report_fatal "$message" || true
+    exit 1
+}
+
 # set -e is active during setup; catch any failing setup command, report it to
 # the collector, then exit. fio itself runs under `set +e` (see below), so this
 # trap never fires for a normal fio failure — those go through report_result.
 _fio_on_err() {
     local code="$1" cmd="$2"
     trap - ERR
-    echo "ERROR: fio workload failed during setup (exit ${code}): ${cmd}" >&2
-    report_fatal "$code" "$cmd" || true
+    local msg="fio workload setup failed (exit ${code}): ${cmd}"
+    echo "ERROR: ${msg}" >&2
+    report_fatal "$msg" || true
     exit "$code"
 }
 trap '_fio_on_err "$?" "$BASH_COMMAND"' ERR
@@ -204,10 +213,21 @@ if [[ -b "$FIO_DATA_DEVICE" && "$_fio_dev_type" != "iso9660" && "$_fio_dev_label
         echo "ERROR: $FIO_DIRECTORY is not on $FIO_DATA_DEVICE (SOURCE=${_fio_src:-none}); refusing to fill the root disk" >&2
         exit 1
     fi
-elif [[ -b "$FIO_DATA_DEVICE" ]]; then
-    echo "Skipping $FIO_DATA_DEVICE (type='${_fio_dev_type:-none}' label='${_fio_dev_label:-none}'): looks like the cloud-init config drive, not a data disk; using $FIO_DIRECTORY on the root filesystem"
 else
-    echo "No data disk at $FIO_DATA_DEVICE; using $FIO_DIRECTORY on the root filesystem"
+    # No dedicated data disk: either FIO_DATA_DEVICE is absent, or it is the
+    # cloud-init config drive (iso9660/cidata). Running a storage benchmark on
+    # the root/OS disk is almost never intended and can fill it, so refuse by
+    # default. Opt in with FIO_ALLOW_ROOT_DISK=1 to benchmark the root fs.
+    if [[ -b "$FIO_DATA_DEVICE" ]]; then
+        _fio_no_disk="$FIO_DATA_DEVICE is the cloud-init config drive (type='${_fio_dev_type:-none}' label='${_fio_dev_label:-none}'), not a data disk"
+    else
+        _fio_no_disk="no data disk at $FIO_DATA_DEVICE"
+    fi
+    if [[ "${FIO_ALLOW_ROOT_DISK:-0}" == "1" ]]; then
+        echo "WARNING: ${_fio_no_disk}; FIO_ALLOW_ROOT_DISK=1 set, running fio in $FIO_DIRECTORY on the root filesystem"
+    else
+        die_setup "${_fio_no_disk}; re-run vstorm with --data-disk-size, or set FIO_ALLOW_ROOT_DISK=1 to benchmark the root filesystem"
+    fi
 fi
 
 mkdir -p "$FIO_DIRECTORY/results"
