@@ -898,7 +898,9 @@ async function renderRuns(app) {
                   ? b.api_server.replace(/^https?:\/\//, "").replace(/:6443$/, "")
                   : "—"
               )}</td>
-              <td class="mono" title="${escapeHtml((b.namespaces || []).join(", "))}">${escapeHtml((b.namespaces || []).join(", ") || "—")}</td>
+              <td class="mono" title="${escapeHtml((b.namespaces || []).join(", "))}">${escapeHtml(
+                b.total_namespaces != null ? String(b.total_namespaces) : String((b.namespaces || []).length)
+              )}</td>
               <td class="mono">${escapeHtml(b.vm_summary && b.vm_summary.configured != null ? String(b.vm_summary.configured) : "—")}</td>
               <td class="mono">${escapeHtml(fmtTs(b.started_at))}</td>
               <td class="row-actions" onclick="event.stopPropagation()">

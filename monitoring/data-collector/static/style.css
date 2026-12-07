@@ -265,13 +265,13 @@ input[type="search"] {
   overflow-x: auto;
 }
 
-/* Batches table: fixed layout at full container width. Pin only the
-   naturally-narrow columns; the text-heavy columns (API server, Namespaces)
-   absorb the remaining width with ellipsis, so the total never exceeds the
-   viewport and the actions/Delete column is never pushed off-screen. */
+/* Batches table: fixed layout sized to its content (width:auto) so columns
+   pack together on the left with tight spacing instead of stretching across
+   the page. The pinned widths sum to ~55.5rem, which fits a normal window;
+   .table-wrap scrolls horizontally as a safety net on very narrow screens. */
 .runs-table {
   table-layout: fixed;
-  width: 100%;
+  width: auto;
 }
 
 .runs-table th,
@@ -279,16 +279,16 @@ input[type="search"] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding-right: 0.9rem;
+  padding-right: 0.5rem;
 }
 
 .runs-table th.col-check,
 .runs-table td.col-check { width: 2.5rem; }
 .runs-table th:nth-child(2) { width: 8rem; }   /* Batch */
-/* API server (3) and Namespaces (4) are left unsized: they share the leftover
-   width so the table fills the container without overflowing. */
+.runs-table th:nth-child(3) { width: 13rem; }  /* API server */
+.runs-table th:nth-child(4) { width: 7rem; }   /* Namespaces (count) */
 .runs-table th:nth-child(5) { width: 4rem; }   /* VMs */
-.runs-table th:nth-child(6) { width: 11rem; }  /* Started */
+.runs-table th:nth-child(6) { width: 10rem; }  /* Started */
 .runs-table th:nth-child(7) { width: 11rem; }  /* Actions */
 .runs-table td.row-actions { overflow: visible; }
 
