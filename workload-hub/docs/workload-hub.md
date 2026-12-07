@@ -10,7 +10,9 @@ the browser dashboard. Design notes:
 | [`run-dashboard.sh`](../utils/run-dashboard.sh) | Serve **UI only** (point API at local or remote collector) |
 | [`run-server.sh`](../utils/run-server.sh) | Wrapper: env → `server.py` (used by systemd) |
 | [`restart-service.sh`](../utils/restart-service.sh) | After `git pull`: sync unit if needed, `daemon-reload`, restart, healthz |
+| [`auto-update.sh`](../utils/auto-update.sh) | Fetch `main`; if HEAD moved, ff-only pull + `restart-service.sh` |
 | [`workload-hub.service`](../utils/workload-hub.service) | systemd unit |
+| [`workload-hub-auto-update.service`](../utils/workload-hub-auto-update.service) / [`.timer`](../utils/workload-hub-auto-update.timer) | Optional: run `auto-update.sh` every 5 minutes |
 | [`workload-hub.env.example`](../utils/workload-hub.env.example) | Env file template |
 | [`webui/`](../webui/) | Dashboard assets (`index.html`, `app.js`, `dashboard-lib.js`, `style.css`) |
 | [`post_sample_data.py`](../utils/post_sample_data.py) | Optional dummy data for UI demos |
@@ -351,11 +353,44 @@ Manual equivalent:
 sudo systemctl restart workload-hub.service
 ```
 
+### 5b. Auto-update from `main` (optional)
+
+On a deploy host that should stay on `origin/main`, poll every 5 minutes and
+restart only when the checkout actually moves:
+
+```bash
+# One-shot check (no restart if already up to date):
+./workload-hub/utils/auto-update.sh
+./workload-hub/utils/auto-update.sh --dry-run   # fetch + compare only
+```
+
+`auto-update.sh` refuses to run if the working tree is dirty or HEAD is not on
+`main` (override with `BRANCH=` / `REMOTE=`). It uses `VSTORM_HOME` when set,
+otherwise the repo root derived from the script path.
+
+Enable the timer (reuses `/etc/vstorm/workload-hub.env` for `VSTORM_HOME`):
+
+```bash
+sudo cp workload-hub/utils/workload-hub-auto-update.service \
+        workload-hub/utils/workload-hub-auto-update.timer \
+        /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now workload-hub-auto-update.timer
+systemctl list-timers workload-hub-auto-update.timer
+```
+
+Any new commit on `main` that lands in this repo will bounce `workload-hub`
+(not only workload-hub-path changes). Prefer a clean deploy checkout owned by
+the same user the oneshot runs as (the unit defaults to root).
+
 ### 6. Stop / disable
 
 ```bash
 sudo systemctl stop workload-hub.service
 sudo systemctl disable workload-hub.service
+
+# If auto-update was enabled:
+sudo systemctl disable --now workload-hub-auto-update.timer
 ```
 
 ## Wire vstorm to this collector

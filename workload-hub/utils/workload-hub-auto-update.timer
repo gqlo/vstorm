@@ -1,0 +1,13 @@
+[Unit]
+Description=Check workload-hub checkout for main updates every 5 minutes
+Documentation=https://github.com/gqlo/vstorm
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=1min
+Persistent=true
+Unit=workload-hub-auto-update.service
+
+[Install]
+WantedBy=timers.target

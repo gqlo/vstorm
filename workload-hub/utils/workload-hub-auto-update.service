@@ -1,0 +1,16 @@
+[Unit]
+Description=Pull main and restart workload-hub if the checkout changed
+Documentation=https://github.com/gqlo/vstorm
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/vstorm/workload-hub.env
+# VSTORM_HOME comes from the EnvironmentFile. Same path pattern as
+# workload-hub.service — systemd will not expand env in ExecStart= paths.
+ExecStart=/bin/bash -c 'exec /bin/bash "$VSTORM_HOME/workload-hub/utils/auto-update.sh"'
+# restart-service.sh uses sudo systemctl; running as root avoids needing
+# passwordless sudo. Override with systemctl edit if the checkout is owned
+# by a non-root user that can pull and sudo.
+TimeoutStartSec=120
