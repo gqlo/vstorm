@@ -207,6 +207,43 @@ export LISTEN=0.0.0.0:8080
 ./workload-hub/utils/run-server.sh
 ```
 
+## Migrating from the old `data-collector` layout
+
+Earlier releases lived under `monitoring/data-collector/` with different service,
+env, and data-dir names. If you ran the collector before this rename, do a
+one-time migration **after pulling** — otherwise the dashboard comes up against an
+empty store.
+
+**Data directory.** `git pull` moves tracked files but leaves the gitignored data
+behind, so your SQLite index + JSON payloads stay at the old path. Move them to
+the new location before the first restart (or point `DATA_DIR` / `--data-dir` at
+the old path):
+
+```bash
+# systemd / run-server.sh default (was monitoring/data-collector/workload-result-data)
+mv monitoring/data-collector/workload-result-data \
+   workload-hub/workload-result-data
+
+# repo-root foreground default (python3 workload-hub/server.py with no --data-dir)
+mv ./data-collector-data ./workload-hub-data
+```
+
+**systemd unit + env file.** The unit was renamed
+`vstorm-data-collector.service` → `workload-hub.service` and the env file
+`/etc/vstorm/data-collector.env` → `/etc/vstorm/workload-hub.env`
+(`restart-service.sh` now expects the new names):
+
+```bash
+sudo systemctl disable --now vstorm-data-collector.service
+sudo rm -f /etc/systemd/system/vstorm-data-collector.service
+sudo mv /etc/vstorm/data-collector.env /etc/vstorm/workload-hub.env
+# Update DATA_DIR inside it if it referenced monitoring/data-collector/…
+sudo cp workload-hub/utils/workload-hub.service \
+   /etc/systemd/system/workload-hub.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now workload-hub.service
+```
+
 ## Install as a systemd service
 
 Commands below assume you are in the **vstorm repo root** on the host that will
