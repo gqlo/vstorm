@@ -78,6 +78,10 @@ _hdb_prepare() {
     export HDB_RAMPUP=0 HDB_DURATION=0 HDB_WAREHOUSES=1 HDB_VU=1
     # Clean slate: a test opts into the data-disk path by exporting these itself.
     unset RESULT_SERVER_URL HDB_DATA_DISK VSTORM_DATA_DISK
+    # These flow tests exercise the benchmark on the root disk; opt in explicitly
+    # since the script now refuses the root disk by default. A test covering the
+    # refusal unsets this itself.
+    export HDB_ALLOW_ROOT_DISK=1
 }
 
 _hdb_cleanup() {
@@ -266,14 +270,27 @@ _hdb_cleanup() {
 # Dedicated DB disk: HDB_DATA_DISK runs PGDATA on its own block volume
 # ===================================================================
 
-@test "HDB: no data disk by default -- PGDATA stays on the root filesystem" {
-    _hdb_prepare
+@test "HDB: no data disk with HDB_ALLOW_ROOT_DISK=1 -- PGDATA stays on the root filesystem" {
+    _hdb_prepare                       # opts into the root disk (sets HDB_ALLOW_ROOT_DISK=1)
     run bash "$SCRIPT"
     [ "$status" -eq 0 ]
-    # Without HDB_DATA_DISK the disk-prep path is skipped entirely.
+    # Opt-in warning, and the disk-prep path is skipped entirely.
+    [[ "$output" == *"running PostgreSQL"* && "$output" == *"root filesystem"* ]]
     [[ "$output" != *"dedicated DB disk"* ]]
     [[ "$output" != *"MOCK mkfs"* ]]
     [[ "$output" != *"MOCK mount"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: refuses to run on the root disk without opt-in (mirrors fio)" {
+    _hdb_prepare
+    unset HDB_ALLOW_ROOT_DISK          # no data disk and no opt-in: must refuse
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no data disk for PostgreSQL"* ]]
+    [[ "$output" == *"HDB_ALLOW_ROOT_DISK=1"* ]]
+    # Refuses BEFORE initializing the database.
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
     _hdb_cleanup
 }
 

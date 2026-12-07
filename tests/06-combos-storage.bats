@@ -605,3 +605,69 @@ setup_file() {
   [[ "$output" == *"blank: {}"* ]]
 }
 
+# ---------------------------------------------------------------
+# COMBO-27: data-disk guard for storage workloads (fio / hammerdb)
+# fio and hammerdb need a dedicated data disk for clean benchmark data, so
+# vstorm refuses them without --data-disk-size unless the allow-root marker is set.
+# ---------------------------------------------------------------
+
+@test "combo: fio workload without --data-disk-size is refused" {
+  run bash "$VSTORM" -n --batch-id=cmb050 --datasource=rhel9 \
+    --cloudinit=workload/fio/cloudinit-fio-workload.yaml --vms=1 --namespaces=1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"fio workload needs a dedicated data disk"* ]]
+  [[ "$output" == *"FIO_ALLOW_ROOT_DISK=1"* ]]
+}
+
+@test "combo: fio workload with --data-disk-size is allowed" {
+  run bash "$VSTORM" -n --batch-id=cmb051 --datasource=rhel9 \
+    --cloudinit=workload/fio/cloudinit-fio-workload.yaml --data-disk-size=20G \
+    --vms=1 --namespaces=1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Data disk:     20G (blank vdb)"* ]]
+}
+
+@test "combo: fio workload with FIO_ALLOW_ROOT_DISK=1 is allowed without a data disk" {
+  run bash "$VSTORM" -n --batch-id=cmb052 --datasource=rhel9 \
+    --cloudinit=workload/fio/cloudinit-fio-workload.yaml \
+    --env FIO_ALLOW_ROOT_DISK=1 --vms=1 --namespaces=1
+  [ "$status" -eq 0 ]
+}
+
+@test "combo: hammerdb workload without --data-disk-size is refused" {
+  run bash "$VSTORM" -n --batch-id=cmb053 --datasource=rhel9 \
+    --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml --vms=1 --namespaces=1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"hammerdb workload needs a dedicated data disk"* ]]
+  [[ "$output" == *"HDB_ALLOW_ROOT_DISK=1"* ]]
+}
+
+@test "combo: hammerdb workload with --data-disk-size is allowed" {
+  run bash "$VSTORM" -n --batch-id=cmb054 --datasource=rhel9 \
+    --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml --data-disk-size=20G \
+    --vms=1 --namespaces=1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Data disk:     20G (blank vdb)"* ]]
+}
+
+@test "combo: hammerdb workload with HDB_ALLOW_ROOT_DISK=1 is allowed without a data disk" {
+  run bash "$VSTORM" -n --batch-id=cmb055 --datasource=rhel9 \
+    --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+    --env HDB_ALLOW_ROOT_DISK=1 --vms=1 --namespaces=1
+  [ "$status" -eq 0 ]
+}
+
+@test "combo: non-workload cloud-init without --data-disk-size is unaffected by the guard" {
+  run bash "$VSTORM" -n --batch-id=cmb056 --datasource=rhel9 \
+    --cloudinit=workload/stress-ng/cloudinit-stress-ng-workload.yaml --vms=1 --namespaces=1
+  [ "$status" -eq 0 ]
+}
+
+@test "combo: FIO_ALLOW_ROOT_DISK=0 does not bypass the guard" {
+  run bash "$VSTORM" -n --batch-id=cmb057 --datasource=rhel9 \
+    --cloudinit=workload/fio/cloudinit-fio-workload.yaml \
+    --env FIO_ALLOW_ROOT_DISK=0 --vms=1 --namespaces=1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"fio workload needs a dedicated data disk"* ]]
+}
+
