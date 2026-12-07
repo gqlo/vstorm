@@ -38,17 +38,21 @@ case "$script" in
 esac
 exit 0
 MOCKEOF
-    for _b in postgresql-setup systemctl sudo psql; do
+    for _b in systemctl sudo psql; do
         printf '#!/bin/bash\nexit 0\n' > "$_HDB_MOCK_BIN/$_b"
     done
+    # postgresql-setup echoes a marker so a test can assert that DB init did (or did
+    # NOT) run -- e.g. a failed disk prep must abort before initdb.
+    printf '#!/bin/bash\necho "MOCK postgresql-setup $*"\nexit 0\n' > "$_HDB_MOCK_BIN/postgresql-setup"
     # Data-disk mocks (only exercised when HDB_DATA_DISK is set). Each honours an
-    # env knob so a test can simulate a bad device, a pre-formatted disk, or an
-    # already-mounted PGDATA without needing a real block device or root.
+    # env knob so a test can simulate a bad device, a pre-formatted or already-mounted
+    # disk, or a format/mount failure without needing a real block device or root.
     printf '#!/bin/bash\nexit "${HDB_MOCK_LSBLK_EXIT:-0}"\n' > "$_HDB_MOCK_BIN/lsblk"
     printf '#!/bin/bash\nexit "${HDB_MOCK_BLKID_EXIT:-1}"\n' > "$_HDB_MOCK_BIN/blkid"
-    printf '#!/bin/bash\necho "MOCK mkfs.xfs $*"\nexit 0\n' > "$_HDB_MOCK_BIN/mkfs.xfs"
-    printf '#!/bin/bash\necho "MOCK mount $*"\nexit 0\n' > "$_HDB_MOCK_BIN/mount"
+    printf '#!/bin/bash\necho "MOCK mkfs.xfs $*"\nexit "${HDB_MOCK_MKFS_EXIT:-0}"\n' > "$_HDB_MOCK_BIN/mkfs.xfs"
+    printf '#!/bin/bash\necho "MOCK mount $*"\nexit "${HDB_MOCK_MOUNT_EXIT:-0}"\n' > "$_HDB_MOCK_BIN/mount"
     printf '#!/bin/bash\nexit "${HDB_MOCK_MOUNTPOINT_EXIT:-1}"\n' > "$_HDB_MOCK_BIN/mountpoint"
+    printf '#!/bin/bash\nprintf "%%s\\n" "${HDB_MOCK_FINDMNT_SRC:-}"\nexit 0\n' > "$_HDB_MOCK_BIN/findmnt"
     chmod +x "$_HDB_MOCK_BIN"/*
     export PATH="$_HDB_MOCK_BIN:$PATH"
 }
@@ -272,7 +276,7 @@ _hdb_cleanup() {
     _hdb_cleanup
 }
 
-@test "HDB: blank data disk is formatted and mounted at PGDATA then the run proceeds" {
+@test "HDB: blank data disk is formatted, mounted at PGDATA's parent, then the run proceeds" {
     _hdb_prepare
     export HDB_DATA_DISK=/dev/vdb
     export HDB_MOCK_BLKID_EXIT=1   # no existing filesystem -> format
@@ -281,7 +285,11 @@ _hdb_cleanup() {
     [[ "$output" == *"Using dedicated DB disk /dev/vdb for PGDATA"* ]]
     [[ "$output" == *"Formatting data disk /dev/vdb as xfs"* ]]
     [[ "$output" == *"MOCK mkfs.xfs /dev/vdb"* ]]
-    [[ "$output" == *"MOCK mount /dev/vdb $PGDATA"* ]]
+    # Mounted at PGDATA's PARENT (not PGDATA itself): PGDATA is a subdirectory, so an
+    # ext4 lost+found at the fs root can't make the data dir non-empty for initdb.
+    [[ "$output" == *"MOCK mount /dev/vdb $_HDB_WORK"* ]]
+    [[ "$output" != *"MOCK mount /dev/vdb $PGDATA"* ]]
+    [[ -d "$PGDATA" ]]
     # The benchmark still runs end-to-end after the disk is prepared.
     [[ "$output" == *"HammerDB run finished"* ]]
     _hdb_cleanup
@@ -295,21 +303,37 @@ _hdb_cleanup() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"already has a filesystem; mounting without reformat"* ]]
     [[ "$output" != *"MOCK mkfs"* ]]
-    [[ "$output" == *"MOCK mount /dev/vdb $PGDATA"* ]]
+    [[ "$output" == *"MOCK mount /dev/vdb $_HDB_WORK"* ]]
     [[ "$output" == *"HammerDB run finished"* ]]
     _hdb_cleanup
 }
 
-@test "HDB: an already-mounted PGDATA is not remounted" {
+@test "HDB: an already-mounted disk from the configured device is not remounted" {
     _hdb_prepare
     export HDB_DATA_DISK=/dev/vdb
-    export HDB_MOCK_BLKID_EXIT=0       # has a filesystem
-    export HDB_MOCK_MOUNTPOINT_EXIT=0  # PGDATA is already the mount point
+    export HDB_MOCK_MOUNTPOINT_EXIT=0    # mount point is already mounted
+    export HDB_MOCK_FINDMNT_SRC=/dev/vdb # ...from the configured device
     run bash "$SCRIPT"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"already a mount point; leaving it mounted"* ]]
+    [[ "$output" == *"already mounted from /dev/vdb; leaving it mounted"* ]]
     [[ "$output" != *"MOCK mount"* ]]
+    [[ "$output" != *"MOCK mkfs"* ]]
     [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: an existing mount from a DIFFERENT device aborts before initdb" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/vdb
+    export HDB_MOCK_MOUNTPOINT_EXIT=0    # mount point is already mounted
+    export HDB_MOCK_FINDMNT_SRC=/dev/vdc # ...but from the WRONG device
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"mounted from '/dev/vdc', not /dev/vdb; aborting"* ]]
+    # Must not format the configured disk or reach DB init when the mount is wrong.
+    [[ "$output" != *"MOCK mkfs"* ]]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
+    [[ "$output" != *"HammerDB run finished"* ]]
     _hdb_cleanup
 }
 
@@ -322,6 +346,33 @@ _hdb_cleanup() {
     [[ "$output" == *"is not a usable block device"* ]]
     # Never proceeds to format or run.
     [[ "$output" != *"MOCK mkfs"* ]]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
+    [[ "$output" != *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: a mkfs failure aborts before initdb (errexit is off inside the function)" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/vdb
+    export HDB_MOCK_BLKID_EXIT=1   # blank -> will format
+    export HDB_MOCK_MKFS_EXIT=1    # ...and the format fails
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    # Prep failure is propagated: error heartbeat fired, DB init never ran.
+    [[ "$output" != *"MOCK mount"* ]]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
+    [[ "$output" != *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: a mount failure aborts before initdb" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/vdb
+    export HDB_MOCK_BLKID_EXIT=0   # pre-formatted -> skip mkfs, go straight to mount
+    export HDB_MOCK_MOUNT_EXIT=1   # ...and the mount fails
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
     [[ "$output" != *"HammerDB run finished"* ]]
     _hdb_cleanup
 }

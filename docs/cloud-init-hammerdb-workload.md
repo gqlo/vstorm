@@ -79,14 +79,24 @@ vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
 
 `--data-disk-size` attaches a blank **block** volume as `/dev/vdb`;
 `--env HDB_DATA_DISK=/dev/vdb` tells the workload to run `PGDATA` on it. At boot the
-workload script formats the disk (`HDB_DATA_FSTYPE`, default `xfs`) **only when it
-has no filesystem** — a reboot re-mounts the existing database instead of wiping it —
-mounts it at `PGDATA`, and fixes ownership/SELinux context before `initdb`.
+workload script:
 
-Keep `PGDATA` at its RHEL default (`/var/lib/pgsql/data`) so `postgresql.service`
-needs no unit override; the disk is mounted there. Size the data disk for the schema
+- formats the disk (`HDB_DATA_FSTYPE`, default `xfs`) **only when it has no
+  filesystem** — a reboot re-mounts the existing database instead of wiping it;
+- mounts it at `HDB_DATA_MOUNT` (default: `PGDATA`'s parent, `/var/lib/pgsql`) and
+  keeps `PGDATA` a **subdirectory** of that mount. Mounting the parent (not `PGDATA`
+  itself) means a filesystem that seeds `lost+found` at its root (`ext4`) can't make
+  the data directory non-empty and break `initdb`;
+- if the mount point is already mounted, verifies it is backed by `HDB_DATA_DISK`
+  (and aborts on a different device) rather than silently running on the wrong volume;
+- fixes ownership/SELinux context before `initdb`.
+
+`PGDATA` stays at its RHEL default (`/var/lib/pgsql/data`), so `postgresql.service`
+needs no unit override. With a data disk, PostgreSQL is **started by the workload
+after the mount** and is *not* enabled to auto-start, so a reboot always mounts the
+disk before the database comes up. Size the data disk for the schema
 (`HDB_WAREHOUSES` × ~100 MB). Omit `HDB_DATA_DISK` to keep the database on the root
-disk (default).
+disk (default, PostgreSQL enabled as usual).
 
 ## Run at boot
 
@@ -122,6 +132,7 @@ Override with `--env KEY=VAL` (repeat as needed):
 | `HDB_DURATION` | Measured run minutes (default `5`) |
 | `HDB_DATA_DISK` | Block device to run `PGDATA` on (e.g. `/dev/vdb`); unset = root disk |
 | `HDB_DATA_FSTYPE` | Filesystem for the data disk (default `xfs`) |
+| `HDB_DATA_MOUNT` | Mount point for the data disk (default: `PGDATA`'s parent); `PGDATA` is a subdirectory of it |
 | `RESULT_SERVER_URL` | Collector results URL for the post-run JSON POST |
 | `VSTORM_BATCH_ID` / `VSTORM_VM_NAME` | Auto-injected by vstorm for result join |
 
