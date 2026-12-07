@@ -3,10 +3,13 @@ tmp/
 rh-internal-doc/
 # Cursor/app debug logs (e.g. debug-b8567b.log); project logs go in logs/
 .cursor/debug*.log
-monitoring/csv-data/
-# Default data-dir when serve.py is started from the repo root
-data-collector-data/
-monitoring/scripts/node-drain-reboot/mcp-reboot-watch.kubeconfig
+# prom-query writes CSVs to a csv-data/ next to the query file
+csv-data/
+# workload-hub runtime data (SQLite index + result JSON payloads)
+workload-hub/workload-result-data/
+# Default data-dir when server.py is started from the repo root
+workload-hub-data/
+cluster-tools/node-drain-reboot/mcp-reboot-watch.kubeconfig
 # Python
 __pycache__/
 *.pyc

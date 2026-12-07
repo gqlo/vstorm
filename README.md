@@ -188,7 +188,7 @@ By default vstorm injects:
 
 `RESULT_SERVER_URL=http://n42-h01-b02-mx750c.rdu3.labs.perfscale.redhat.com:8080/v1/results`
 
-so host manifests and guest boot/result POSTs go to that data-collector. Override with `--env RESULT_SERVER_URL=http://other:8080/v1/results`, or disable with `--env RESULT_SERVER_URL=`.
+so host manifests and guest boot/result POSTs go to that collector. Override with `--env RESULT_SERVER_URL=http://other:8080/v1/results`, or disable with `--env RESULT_SERVER_URL=`.
 
 ```bash
 # Any mode: default profile (SSH + boot timestamp only)
@@ -324,11 +324,11 @@ GitHub Actions runs four independent jobs on every push and pull request to `mai
 | Job | Tool | What it checks |
 |---|---|---|
 | `test` | `bats` | Runs all unit tests (`bats tests/`) |
-| `test-python` | `unittest` | Monitoring / data-collector Python tests (`monitoring/tests/`; needs `pip install -r monitoring/tests/requirements.txt`) |
-| `lint-yaml` | `yamllint` | Lints plain YAML (`helpers/`, `workload/`, `monitoring/yaml/`, `monitoring/tests/fixtures/`, `.github/workflows/`) |
+| `test-python` | `unittest` | Python tests in `cluster-tools/*/tests/` + `workload-hub/tests/` (needs `pip install -r cluster-tools/prometheus/tests/requirements.txt`) |
+| `lint-yaml` | `yamllint` | Lints plain YAML (`workload/`, `cluster-tools/prometheus/queries/`, `cluster-tools/prometheus/tests/fixtures/`, `.github/workflows/`) |
 | `lint-markdown` | `markdownlint-cli2` | Lints all Markdown files (`**/*.md`) |
 
-All four jobs run in parallel on `ubuntu-latest`. The same checks are also enforced locally by the pre-commit hook (Python tests when monitoring paths are staged).
+All four jobs run in parallel on `ubuntu-latest`. The same checks are also enforced locally by the pre-commit hook (Python tests when `cluster-tools/` or `workload-hub/` paths are staged).
 
 ### Pre-commit hook
 
@@ -342,10 +342,10 @@ The hook runs only the checks relevant to the files you are committing:
 
 | Staged files | Check |
 |---|---|
-| `vstorm`, `templates/*`, `helpers/*`, `workload/*`, `tests/*.bats` | `bats tests/` |
-| `monitoring/data-collector/*`, `monitoring/tests/*`, `monitoring/scripts/*` | `python3 -m unittest discover -s monitoring/tests -v` |
-| `helpers/*.yaml`, `workload/*/*.yaml`, `monitoring/yaml/*.yaml`, `monitoring/tests/fixtures/*.yaml`, `.github/workflows/*.yaml` | `yamllint` on changed files |
-| any staged `*.md` / `*.MD` (e.g. `docs/...`, `monitoring/...`) | `markdownlint-cli2` on changed files |
+| `vstorm`, `templates/*`, `cluster-tools/vm/*`, `workload/*`, `tests/*.bats` | `bats tests/` |
+| `workload-hub/*`, `cluster-tools/*` | `python3 -m unittest discover -s workload-hub/tests -v` + `-s cluster-tools/prometheus/tests -v` + `-s cluster-tools/live-migration/tests -v` |
+| `workload/*/*.yaml`, `cluster-tools/prometheus/queries/*.yaml`, `cluster-tools/prometheus/tests/fixtures/*.yaml`, `.github/workflows/*.yaml` | `yamllint` on changed files |
+| any staged `*.md` / `*.MD` (e.g. `docs/...`, `cluster-tools/...`) | `markdownlint-cli2` on changed files |
 
 If any check fails, the commit is aborted. Fix the issues and commit again. In emergencies, use `git commit --no-verify` to skip the hook.
 
@@ -395,22 +395,24 @@ docs/
   cloud-init-fio-workload.md       # cloud-init and fio storage I/O workload
   cloud-init-hammerdb-workload.md  # cloud-init and HammerDB workload (design plan)
   testing.md         # how tests work, categories, and CI pipeline
-helpers/
-  install-virtctl    # download and install virtctl from the cluster
-  vm-ssh             # quick virtctl SSH wrapper
-  vm-export          # export a VM disk as a qcow2 image
-  cloudinit-default.yaml            # default cloud-init (root password SSH)
-workload/
-  cloudinit-stress-ng-workload.yaml  # unified stress-ng workload (WORKLOAD_TYPE, env overrides)
-  cloudinit-fio-workload.yaml        # fio storage I/O workload (WORKLOAD_TYPE, env overrides)
-  cloudinit-dirty-mem-pages.yaml     # compile to dirty-mem-pages; --env DIRTY_RATE_FRACTION=0.1-0.9 | bytes | size (e.g. 2G)
-  # Standalone payloads/units (source of truth) spliced into the profiles at
-  # runtime via {PLACEHOLDER}s (see vstorm cloud-init handling):
-  stress_ng_random_vm.sh             # stress-ng workload script
-  fio_workload.sh                    # fio workload script
-  dirty-mem-pages.c                  # source for dirty-mem workload
-  vstorm-boot-timestamp.sh           # shared boot-timestamp agent
-  *.service                          # systemd units for the above
+cluster-tools/        # cluster observability / perf-analysis / ops (see cluster-tools/cluster-tools.md)
+  prometheus/         # prom-query + prom_query_yaml.py + queries/ + tests/
+  live-migration/     # migration stats + dirty-rate scripts + tests/
+  descheduler/        # compute_euclidean_distance.py
+  odf/                # ODF/Ceph PDB + memory watches
+  grafana/            # provision-grafana-dashboards.sh
+  node/               # node diagnostics (check-ocp-node-nic.sh)
+  cluster-config/     # ocp-patch.sh (HCO live-migration + descheduler config)
+  vm/                 # virtctl/oc VM-access wrappers (vm-ssh, log-vm, vm-export, install-virtctl)
+  node-drain-reboot/  # self-contained node drain/reboot watcher (+ its own tests)
+workload-hub/         # workload result collector + dashboard server (see workload-hub/docs/workload-hub.md)
+  server.py           # HTTP ingest API + dashboard + per-VM policy control
+  webui/              # browser dashboard assets (index.html, app.js, dashboard-lib.js, style.css)
+  utils/              # launch scripts, systemd unit, env example, collect/seed helpers
+  docs/ tests/        # component doc + Python/JS tests
+workload/             # one folder per workload (scripts + cloud-init)
+  fio/ stress-ng/ dirty-mem/ hammerdb/
+  shared/             # baseline every VM gets (cloudinit-default.yaml, boot-timestamp agent)
 hooks/
   pre-commit         # git pre-commit hook (runs tests and linters)
   pre-push           # git pre-push hook (blocks pushes to main + on important review findings)

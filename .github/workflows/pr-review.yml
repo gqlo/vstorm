@@ -343,9 +343,9 @@ jobs:
             - CLI flag / env parsing and defaults; dry-run (-n/-q) vs live apply paths
             - YAML template placeholders in templates/ and sed substitution in vstorm
             - OpenShift / KubeVirt semantics (DV, VolumeSnapshot, VM, DataSource, WFFC, storage)
-            - helpers/, workload/, tab-completion, and monitoring/ (Python + dashboard JS) changes
+            - workload/, tab-completion, cluster-tools/ and workload-hub/ (Python + dashboard JS) changes
             - Test coverage (mandatory): 100% of new/changed functions must have corresponding
-              tests — bats in tests/, monitoring/tests (unittest / node --test). Flag any
+              tests — bats in tests/, cluster-tools/*/tests and workload-hub/tests (unittest / node --test). Flag any
               untested new/changed function as a real bug. See the "Testing" section of
               AGENTS.md (corresponding tests required).
             - Docs/README updates when flags or user-facing behavior change
@@ -363,7 +363,7 @@ jobs:
             - run linters or static analysers (yamllint, markdownlint-cli2,
               shellcheck);
             - install packages or tools (apt/apt-get/sudo, npm/npx, pip, etc.);
-            - execute vstorm, helpers/, workload/, or any code from the checkout.
+            - execute vstorm, cluster-tools/, workload/, or any code from the checkout.
             Assess test coverage and correctness by READING the diff and the
             relevant files (use git diff / grep / the Read tool) — not by executing
             anything. CI results are authoritative for pass/fail.

@@ -2,7 +2,7 @@
 
 Design for capturing guest workload results (initially fio), syncing host-side vstorm **manifests** (run inventory), and browsing collected data in a simple web dashboard.
 
-Related: [cloud-init and fio workload](cloud-init-fio-workload.md), [logging and batch manifests](logging.md). Collector: [`monitoring/data-collector/`](../monitoring/data-collector/). First guest integration: [`workload/fio/cloudinit-fio-workload.yaml`](../workload/fio/cloudinit-fio-workload.yaml).
+Related: [cloud-init and fio workload](cloud-init-fio-workload.md), [logging and batch manifests](logging.md). Collector: [`workload-hub/`](../workload-hub/). First guest integration: [`workload/fio/cloudinit-fio-workload.yaml`](../workload/fio/cloudinit-fio-workload.yaml).
 
 ## Simple path (recommended)
 
@@ -13,7 +13,7 @@ Related: [cloud-init and fio workload](cloud-init-fio-workload.md), [logging and
 
 ```bash
 # Terminal A — collector
-python3 monitoring/data-collector/serve.py --listen 0.0.0.0:8080 --data-dir ./data-collector-data
+python3 workload-hub/server.py --listen 0.0.0.0:8080 --data-dir ./workload-hub-data
 # Open http://<host>:8080/
 
 # Terminal B — fio params at create; one job per VM; POST once
@@ -40,8 +40,8 @@ Dashboard is browse-first (batches → VMs → results → payload). No run-once
 - Pushing commands **into** the guest (no inbound HTTP/SSH/`virtctl` required)
 - Time-based fio as the only job definition (`FIO_TIME_BASED=1` remains supported as job length)
 - Embedding raw vstorm stdout into every guest result payload
-- Grafana / Prometheus wiring for guest workload JSON (CNV/descheduler dashboards: [`ocp-lab/templates/dashboard/json/`](../../ocp-lab/templates/dashboard/json/); provision via [`monitoring/scripts/provision-grafana-dashboards.sh`](../monitoring/scripts/provision-grafana-dashboards.sh))
-- Host-side harvest of guest journals via `virtctl` / `helpers/log-vm`
+- Grafana / Prometheus wiring for guest workload JSON (CNV/descheduler dashboards: [`ocp-lab/templates/dashboard/json/`](../../ocp-lab/templates/dashboard/json/); provision via [`cluster-tools/grafana/provision-grafana-dashboards.sh`](../cluster-tools/grafana/provision-grafana-dashboards.sh))
+- Host-side harvest of guest journals via `virtctl` / `cluster-tools/vm/log-vm`
 - Multi-user RBAC or multi-tenant isolation
 - TLS / HTTPS for the collector (v1 is plain **HTTP** on a trusted/lab network)
 - Live rewriting of fio tunables from the dashboard (set `FIO_*` at create via `--env`)
@@ -54,7 +54,7 @@ Dashboard is browse-first (batches → VMs → results → payload). No run-once
 | Transport | **HTTP** JSON over a reachable lab network: guests POST results; vstorm POSTs manifests. Example: `http://<host>:8080/v1/results`. TLS out of scope for v1; optional bearer token still allowed. |
 | Record types | `manifest` (host inventory) \| `result` (finished workload job) \| `error` (incident); join on `batch_id` |
 | Server role | One process: ingest + query + dashboard |
-| Collector | Python (`monitoring/data-collector/serve.py`), stdlib preferred |
+| Collector | Python (`workload-hub/server.py`), stdlib preferred |
 
 ## Current gap
 
@@ -582,10 +582,10 @@ See **[Simple path (recommended)](#simple-path-recommended)** above. Cap jobs wi
 | [`workload/fio/cloudinit-fio-workload.yaml`](../workload/fio/cloudinit-fio-workload.yaml) | Fio one-shot; result POST; reads shared boot timestamp |
 | [`workload/shared/vstorm-boot-timestamp.sh`](../workload/shared/vstorm-boot-timestamp.sh) | Shared boot file + optional boot heartbeat POST (spliced into all cloud-inits at runtime via `{VSTORM_BOOT_SCRIPT}`) |
 | [`workload/shared/vstorm-boot-timestamp.service`](../workload/shared/vstorm-boot-timestamp.service) | systemd unit that runs the boot agent (spliced into all cloud-inits at runtime via `{VSTORM_BOOT_SERVICE}`) |
-| `monitoring/data-collector/serve.py` | Ingest; policy GET/PUT/fan-out; remaining consume on cycle ingest; VM status rollups; ISO filenames |
-| [`monitoring/data-collector/static/`](../monitoring/data-collector/static/) | Browse batches / VMs / payloads; helpers in `dashboard-lib.js` |
+| `workload-hub/server.py` | Ingest; policy GET/PUT/fan-out; remaining consume on cycle ingest; VM status rollups; ISO filenames |
+| [`workload-hub/webui/`](../workload-hub/webui/) | Browse batches / VMs / payloads; helpers in `dashboard-lib.js` |
 | [`docs/cloud-init-fio-workload.md`](cloud-init-fio-workload.md) | Env table includes `RESULT_SERVER_*` / `WORKLOAD_RUN_*` |
-| `tests/` | `monitoring/tests/test_workload_result.py` — helpers, ingest/record types, policy, queries, HTTP API |
+| `tests/` | `workload-hub/tests/test_workload_result.py` — helpers, ingest/record types, policy, queries, HTTP API |
 
 ## References
 
@@ -593,4 +593,4 @@ See **[Simple path (recommended)](#simple-path-recommended)** above. Cap jobs wi
 - [logging and batch manifests](logging.md)
 - [workload/fio/cloudinit-fio-workload.yaml](../workload/fio/cloudinit-fio-workload.yaml)
 - [README.md](../README.md) — Cloud-init and `--env`
-- [monitoring/](../monitoring/README.md) — cluster Prom/Grafana; guest collector under `monitoring/data-collector/`
+- [cluster-tools/](../cluster-tools/cluster-tools.md) — cluster Prom/Grafana + ops scripts; guest collector under `workload-hub/`

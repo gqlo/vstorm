@@ -113,11 +113,11 @@ vstorm --cloudinit=workload/fio/cloudinit-fio-workload.yaml \
 
 ## Monitoring
 
-From the host, use **helpers/log-vm** (uses `virtctl ssh`; set `STRESS_WORKLOAD_PASSWORD` to the VM root password from your cloud-init):
+From the host, use **cluster-tools/vm/log-vm** (uses `virtctl ssh`; set `STRESS_WORKLOAD_PASSWORD` to the VM root password from your cloud-init):
 
 ```bash
-helpers/log-vm -u fio-workload.service <vm-name> <namespace> [lines]
-# Example: helpers/log-vm -u fio-workload.service rhel9-abc123-1 abc123-ns-1 30
+cluster-tools/vm/log-vm -u fio-workload.service <vm-name> <namespace> [lines]
+# Example: cluster-tools/vm/log-vm -u fio-workload.service rhel9-abc123-1 abc123-ns-1 30
 ```
 
 Inside a VM (e.g. via `virtctl console` or SSH):

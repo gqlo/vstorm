@@ -1,0 +1,2 @@
+# Dependencies for cluster-tools/prometheus/tests (unittest discover).
+PyYAML>=6.0

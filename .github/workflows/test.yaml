@@ -46,10 +46,15 @@ jobs:
           python-version: "3.12"
 
       - name: Install test dependencies
-        run: pip install -r monitoring/tests/requirements.txt
+        run: pip install -r cluster-tools/prometheus/tests/requirements.txt
 
-      - name: Run monitoring unit tests
-        run: python3 -m unittest discover -s monitoring/tests -v
+      - name: Run cluster-tools unit tests
+        run: |
+          python3 -m unittest discover -s cluster-tools/prometheus/tests -v
+          python3 -m unittest discover -s cluster-tools/live-migration/tests -v
+
+      - name: Run workload-hub unit tests
+        run: python3 -m unittest discover -s workload-hub/tests -v
 
   test-js:
     runs-on: ubuntu-latest
@@ -63,7 +68,7 @@ jobs:
           node-version: "20"
 
       - name: Run dashboard lib unit tests
-        run: node --test monitoring/tests/test_dashboard_lib.js
+        run: node --test workload-hub/tests/test_dashboard_lib.js
 
   lint-yaml:
     runs-on: ubuntu-latest
@@ -78,8 +83,8 @@ jobs:
         run: |
           set -e
           shopt -s nullglob
-          _yaml=(helpers/*.yaml workload/*/*.yaml monitoring/yaml/*.yaml \
-            monitoring/tests/fixtures/*.yaml .github/workflows/*.yaml)
+          _yaml=(workload/*/*.yaml cluster-tools/prometheus/queries/*.yaml \
+            cluster-tools/prometheus/tests/fixtures/*.yaml .github/workflows/*.yaml)
           if ((${#_yaml[@]} == 0)); then
             echo "no YAML files matched" >&2
             exit 1
