@@ -1087,7 +1087,7 @@ async function renderRun(app, batchId) {
             <dt>Namespaces</dt><dd class="mono">${escapeHtml((bp.namespaces || []).join(", ") || "—")}</dd>
             <dt>Storage</dt><dd>${escapeHtml(bp.storage_class || "—")} / ${escapeHtml(bp.volume_mode || "—")}</dd>
             <dt>Cmdline</dt><dd class="mono">${escapeHtml((bp.cmdline || []).join(" ") || "—")}</dd>
-            <dt>FIO / guest env</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml(guestEnvLines)}</dd>
+            <dt>guest env</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml(guestEnvLines)}</dd>
             <dt>Notes</dt><dd><input type="text" id="notes" style="width:100%" value="${escapeHtml(b.notes || "")}" placeholder="Notes…" /></dd>
             <dt>Label</dt><dd><input type="text" id="label" style="width:100%" value="${escapeHtml(b.label || "")}" placeholder="Label…" /></dd>
           </dl>
