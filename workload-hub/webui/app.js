@@ -1341,25 +1341,14 @@ async function downloadResultsNdjson(batchId, vm, btn) {
 /** Fetch boot-duration samples after the page shell is up (avoids O(n) summary payload). */
 async function loadBootChart(batchId) {
   const statsEl = $("#boot-chart-stats");
-  const summaryEl = $("#boot-summary");
   try {
     const data = await api(
       `/v1/batches/${encodeURIComponent(batchId)}/boot-chart`
     );
-    if (summaryEl) {
-      if (data.count > 0) {
-        const label = data.label || "Boot time";
-        summaryEl.textContent =
-          `${label} avg ${Math.round(data.avg_s)}s · min ${Math.round(data.min_s)}s · max ${Math.round(
-            data.max_s
-          )}s · n=${data.count}`;
-      } else {
-        summaryEl.textContent = "Boot time —";
-      }
-    }
+    // drawBootHistogramFromSamples writes the "N VMs · min · avg · max" line
+    // into #boot-chart-stats above the chart on success.
     drawBootHistogramFromSamples(data.samples || [], data);
   } catch (err) {
-    if (summaryEl) summaryEl.textContent = "Boot time —";
     if (statsEl) {
       statsEl.textContent =
         "Boot chart unavailable: " + (err && err.message ? err.message : err);
