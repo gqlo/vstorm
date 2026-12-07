@@ -259,6 +259,38 @@ input[type="search"] {
 }
 .row-actions .btn { font-size: 0.85rem; padding: 0.25rem 0.55rem; }
 
+/* Scroll horizontally if a table is wider than its container, so no column
+   (e.g. the actions/Delete column) gets pushed off-screen. */
+.table-wrap {
+  overflow-x: auto;
+}
+
+/* Batches table: fixed layout at full page width with proportional (percentage)
+   column widths that sum to 100%, so the slack spreads evenly across every
+   column instead of one column absorbing it all. */
+.runs-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.runs-table th,
+.runs-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 0.5rem;
+}
+
+.runs-table th.col-check,
+.runs-table td.col-check { width: 4%; }
+.runs-table th:nth-child(2) { width: 14%; }  /* Batch */
+.runs-table th:nth-child(3) { width: 26%; }  /* API server */
+.runs-table th:nth-child(4) { width: 12%; }  /* Namespaces (count) */
+.runs-table th:nth-child(5) { width: 10%; }  /* VMs */
+.runs-table th:nth-child(6) { width: 20%; }  /* Batch started */
+.runs-table th:nth-child(7) { width: 14%; }  /* Actions */
+.runs-table td.row-actions { overflow: visible; }
+
 table {
   width: 100%;
   border-collapse: collapse;

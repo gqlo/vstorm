@@ -31,6 +31,16 @@ HERE = Path(__file__).resolve().parent
 STATIC_DIR = HERE / "static"
 # Large /vms pages can OOM or reset the collector (empirically stable up to ~500).
 VM_LIST_PAGE_MAX = 500
+# Upper bound on results returned by a single bulk NDJSON export.
+RESULTS_EXPORT_MAX = 50000
+
+
+class ExportTooLarge(Exception):
+    """A bulk export would exceed RESULTS_EXPORT_MAX matching records."""
+
+
+class ExportPayloadMissing(Exception):
+    """A matching result's stored payload file could not be loaded."""
 
 
 def _is_manifest(record_type: str) -> bool:
@@ -536,6 +546,16 @@ class Store:
         if "vmi_phase" not in pol_cols:
             self._conn.execute("ALTER TABLE vm_policies ADD COLUMN vmi_phase TEXT")
         self._conn.commit()
+        # One-time (user_version 0 -> 1): recompute error_count for every batch
+        # under the current predicate. The list-stats backfill above only touches
+        # rows with list_sort_at IS NULL, so batches whose columns were populated
+        # before standalone error/event records counted toward error_count keep a
+        # stale (under-counted) value. Refresh them once; the version gate then
+        # skips this on every later startup.
+        if int(self._conn.execute("PRAGMA user_version").fetchone()[0]) < 1:
+            self._recount_all_error_counts()
+            self._conn.execute("PRAGMA user_version = 1")
+            self._conn.commit()
 
     def _backfill_results_metrics_json(self) -> None:
         """Populate metrics_json for pre-existing rows from the legacy fio columns.
@@ -1139,11 +1159,13 @@ class Store:
                 error_count = (
                     SELECT COUNT(*) FROM results r
                     WHERE r.batch_id = batches.batch_id
-                      AND r.record_type IN ('result', 'cycle')
                       AND (
-                        (r.status IS NOT NULL AND r.status != 'ok')
-                        OR (COALESCE(r.rc, r.fio_rc) IS NOT NULL
-                            AND COALESCE(r.rc, r.fio_rc) != 0)
+                        (r.record_type IN ('result', 'cycle') AND (
+                            (r.status IS NOT NULL AND r.status != 'ok')
+                            OR (COALESCE(r.rc, r.fio_rc) IS NOT NULL
+                                AND COALESCE(r.rc, r.fio_rc) != 0)
+                        ))
+                        OR r.record_type IN ('error', 'event')
                       )
                 ),
                 vms_reporting = (
@@ -1226,6 +1248,32 @@ class Store:
                     "UPDATE batches SET batch_metrics_json = ? WHERE batch_id = ?",
                     (json.dumps(agg, sort_keys=True), bid),
                 )
+        self._conn.commit()
+
+    def _recount_all_error_counts(self) -> None:
+        """Recompute error_count for every batch under the current predicate.
+
+        Counts failed result cycles plus standalone error/event records, matching
+        the error_count SQL in _backfill_batch_list_stats_columns. Run once on
+        upgrade so batches populated before standalone error/event records counted
+        stop under-reporting their error_count.
+        """
+        self._conn.execute(
+            """
+            UPDATE batches SET error_count = (
+                SELECT COUNT(*) FROM results r
+                WHERE r.batch_id = batches.batch_id
+                  AND (
+                    (r.record_type IN ('result', 'cycle') AND (
+                        (r.status IS NOT NULL AND r.status != 'ok')
+                        OR (COALESCE(r.rc, r.fio_rc) IS NOT NULL
+                            AND COALESCE(r.rc, r.fio_rc) != 0)
+                    ))
+                    OR r.record_type IN ('error', 'event')
+                  )
+            )
+            """
+        )
         self._conn.commit()
 
     def _refresh_batch_vm_summary(self, batch_id: str) -> None:
@@ -1709,7 +1757,9 @@ class Store:
         return {
             "cycle_count": len(cycles),
             "event_count": events,
-            "error_count": error_count,
+            # Count failed result cycles plus standalone error records (e.g. a
+            # guest-side setup_error) so the runs list flags the batch.
+            "error_count": error_count + events,
             "vms_reporting": len(vms),
             "iops_avg": statistics.mean(iops_vals) if iops_vals else None,
             "iops_p50": percentile(iops_vals, 50),
@@ -2800,6 +2850,71 @@ class Store:
             meta = dict(row)
             return {"meta": meta, "payload": payload}
 
+    def _result_filter_clauses(
+        self,
+        batch_id: str,
+        *,
+        vm: str | None = None,
+        record_type: str | None = None,
+    ) -> tuple[str, list[Any]]:
+        """Shared WHERE clause + args for result filters (vm, record_type)."""
+        clauses = ["batch_id = ?"]
+        args: list[Any] = [batch_id]
+        if vm:
+            clauses.append("(vm_name = ? OR hostname = ?)")
+            args.extend([vm, vm])
+        if record_type:
+            rt = _normalize_record_type(str(record_type))
+            aliases = {
+                "manifest": ("manifest", "batch"),
+                "result": ("result", "cycle"),
+                "error": ("error", "event"),
+                "heartbeat": ("heartbeat", "status"),
+            }.get(rt, (rt,))
+            placeholders = ", ".join("?" for _ in aliases)
+            clauses.append(f"record_type IN ({placeholders})")
+            args.extend(aliases)
+        return " AND ".join(clauses), args
+
+    def export_result_payloads(
+        self,
+        batch_id: str,
+        *,
+        vm: str | None = None,
+        record_type: str | None = None,
+        cap: int = RESULTS_EXPORT_MAX,
+    ) -> list[dict[str, Any]]:
+        """Stored payloads for a bulk export, selected and loaded under one lock.
+
+        Selecting and loading atomically (vs a separate count + fetch) prevents a
+        concurrent ingest from slipping the result set past `cap` between the two
+        steps. Selects at most `cap + 1` rows: raises ExportTooLarge if more than
+        `cap` match (reject rather than silently truncate), and ExportPayloadMissing
+        if a matching row's payload file is gone (never drop a record from a
+        "successful" export). Returns full stored JSON in chronological order.
+        """
+        with self._lock:
+            where, args = self._result_filter_clauses(
+                batch_id, vm=vm, record_type=record_type
+            )
+            rows = self._conn.execute(
+                f"""
+                SELECT result_id FROM results WHERE {where}
+                ORDER BY reported_at ASC, created_at ASC
+                LIMIT ?
+                """,
+                [*args, max(0, int(cap)) + 1],
+            ).fetchall()
+            if len(rows) > cap:
+                raise ExportTooLarge(len(rows))
+            payloads: list[dict[str, Any]] = []
+            for r in rows:
+                p = self._load_result_payload(r["result_id"])
+                if p is None:
+                    raise ExportPayloadMissing(r["result_id"])
+                payloads.append(p)
+            return payloads
+
     def _load_result_payload(self, result_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT file_path FROM results WHERE result_id = ?", (result_id,)
@@ -2937,10 +3052,19 @@ def make_handler(app: App):
             self.end_headers()
             self.wfile.write(data)
 
-        def _bytes(self, status: int, data: bytes, content_type: str) -> None:
+        def _bytes(
+            self,
+            status: int,
+            data: bytes,
+            content_type: str,
+            *,
+            cache_control: str | None = None,
+        ) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
+            if cache_control:
+                self.send_header("Cache-Control", cache_control)
             self._cors_headers()
             self.end_headers()
             self.wfile.write(data)
@@ -3201,6 +3325,48 @@ def make_handler(app: App):
 
             m = re.fullmatch(r"/v1/batches/([^/]+)/results", path)
             if m:
+                if (qs.get("export") or ["0"])[0] not in ("0", "", "false"):
+                    export_vm = (qs.get("vm") or [None])[0]
+                    export_rt = (qs.get("record_type") or [None])[0]
+                    # Cap check and fetch run under one lock (see
+                    # export_result_payloads): an over-cap export is rejected
+                    # rather than silently truncated, and a missing payload
+                    # fails the export rather than dropping a record.
+                    try:
+                        payloads = app.store.export_result_payloads(
+                            m.group(1),
+                            vm=export_vm,
+                            record_type=export_rt,
+                            cap=RESULTS_EXPORT_MAX,
+                        )
+                    except ExportTooLarge:
+                        self._json(
+                            413,
+                            {
+                                "error": (
+                                    f"export exceeds {RESULTS_EXPORT_MAX} results; "
+                                    "narrow it with vm or record_type"
+                                )
+                            },
+                        )
+                        return
+                    except ExportPayloadMissing:
+                        self._json(
+                            500,
+                            {"error": "export failed: a stored result payload is missing"},
+                        )
+                        return
+                    body = "".join(
+                        json.dumps(p, separators=(",", ":"), sort_keys=True) + "\n"
+                        for p in payloads
+                    ).encode("utf-8")
+                    self._bytes(
+                        200,
+                        body,
+                        "application/x-ndjson; charset=utf-8",
+                        cache_control="no-store",
+                    )
+                    return
                 try:
                     limit = int((qs.get("limit") or ["200"])[0])
                     offset = int((qs.get("offset") or ["0"])[0])

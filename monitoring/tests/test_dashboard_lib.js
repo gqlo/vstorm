@@ -31,20 +31,164 @@ describe("fmtTs", () => {
   });
 });
 
-describe("fmtWorkloadStatus / fmtWorkloadColumn", () => {
+describe("fmtWorkloadStatus", () => {
   it("maps only running to running", () => {
     assert.equal(lib.fmtWorkloadStatus("running"), "running");
     assert.equal(lib.fmtWorkloadStatus("idle"), "idle");
     assert.equal(lib.fmtWorkloadStatus("waiting"), "idle");
     assert.equal(lib.fmtWorkloadStatus("queued"), "idle");
   });
+});
 
-  it("formats running/idle column from summary", () => {
+describe("cycleLabel", () => {
+  it("shows the cycle number for result records", () => {
+    assert.equal(lib.cycleLabel({ record_type: "result", cycle: 3 }), "3");
+    assert.equal(lib.cycleLabel({ record_type: "cycle", cycle: 1 }), "1");
+  });
+
+  it("blanks the label for error/event records", () => {
+    assert.equal(lib.cycleLabel({ record_type: "error", cycle: 1 }), "—");
+    assert.equal(lib.cycleLabel({ record_type: "event", cycle: 2 }), "—");
+  });
+
+  it("blanks the label when cycle is missing", () => {
+    assert.equal(lib.cycleLabel({ record_type: "result" }), "—");
+    assert.equal(lib.cycleLabel(null), "—");
+  });
+});
+
+describe("summarizeBatchList", () => {
+  it("counts batches and configured VMs, and sums error_count", () => {
+    const totals = lib.summarizeBatchList([
+      { error_count: 2, vm_summary: { configured: 5, error: 0 } },
+      { error_count: 0, vm_summary: { configured: 3, error: 1 } },
+      { error_count: 1, total_vms: 4 },
+    ]);
+    assert.deepEqual(totals, { batches: 3, configured: 12, error: 3 });
+  });
+
+  it("flags a batch whose only error is a standalone error record", () => {
+    // vm_summary.error stays 0 for a setup_error record, but error_count is 1.
+    const totals = lib.summarizeBatchList([
+      { error_count: 1, vm_summary: { configured: 1, error: 0 } },
+    ]);
+    assert.equal(totals.error, 1);
+  });
+
+  it("handles missing fields and empty input", () => {
+    assert.deepEqual(lib.summarizeBatchList([]), {
+      batches: 0,
+      configured: 0,
+      error: 0,
+    });
+    assert.deepEqual(lib.summarizeBatchList([{}]), {
+      batches: 1,
+      configured: 0,
+      error: 0,
+    });
+  });
+});
+
+describe("hasExportableResults", () => {
+  it("is true when a result or cycle record is present", () => {
+    assert.equal(lib.hasExportableResults([{ record_type: "result" }]), true);
+    assert.equal(lib.hasExportableResults([{ record_type: "cycle" }]), true);
+    // Missing record_type is treated as an exportable (legacy) result.
+    assert.equal(lib.hasExportableResults([{ cycle: 1 }]), true);
+  });
+
+  it("is false when only error/event records are present", () => {
     assert.equal(
-      lib.fmtWorkloadColumn({ configured: 8, running: 2, idle: 6 }),
-      "2 running · 6 idle"
+      lib.hasExportableResults([
+        { record_type: "error" },
+        { record_type: "event" },
+      ]),
+      false
     );
-    assert.equal(lib.fmtWorkloadColumn(null), "—");
+  });
+
+  it("is false for empty or missing input", () => {
+    assert.equal(lib.hasExportableResults([]), false);
+    assert.equal(lib.hasExportableResults(null), false);
+  });
+});
+
+describe("fmtRelativeTime", () => {
+  const now = 1_000_000; // fixed "now" in unix seconds
+
+  it("buckets recent times into min/hours/days ago", () => {
+    assert.equal(lib.fmtRelativeTime(now - 10, now), "just now");
+    assert.equal(lib.fmtRelativeTime(now - 60, now), "1 min ago");
+    assert.equal(lib.fmtRelativeTime(now - 5 * 60, now), "5 min ago");
+    assert.equal(lib.fmtRelativeTime(now - 60 * 60, now), "1 hour ago");
+    assert.equal(lib.fmtRelativeTime(now - 3 * 3600, now), "3 hours ago");
+    assert.equal(lib.fmtRelativeTime(now - 24 * 3600, now), "1 day ago");
+    assert.equal(lib.fmtRelativeTime(now - 5 * 86400, now), "5 days ago");
+  });
+
+  it("extends to months and years", () => {
+    assert.equal(lib.fmtRelativeTime(now - 30 * 86400, now), "1 month ago");
+    assert.equal(lib.fmtRelativeTime(now - 60 * 86400, now), "2 months ago");
+    assert.equal(lib.fmtRelativeTime(now - 365 * 86400, now), "1 year ago");
+    assert.equal(lib.fmtRelativeTime(now - 2 * 365 * 86400, now), "2 years ago");
+  });
+
+  it("clamps future timestamps and handles null", () => {
+    assert.equal(lib.fmtRelativeTime(now + 500, now), "just now");
+    assert.equal(lib.fmtRelativeTime(null, now), "—");
+  });
+});
+
+describe("utcDateDaysAgo", () => {
+  it("returns the UTC date N days before the given instant", () => {
+    const now = new Date("2026-12-07T03:00:00Z");
+    assert.equal(lib.utcDateDaysAgo(0, now), "2026-12-07");
+    assert.equal(lib.utcDateDaysAgo(6, now), "2026-12-01");
+  });
+
+  it("crosses month boundaries", () => {
+    assert.equal(
+      lib.utcDateDaysAgo(7, new Date("2026-01-03T12:00:00Z")),
+      "2025-12-27"
+    );
+  });
+
+  it("accepts a unix-ms timestamp and defaults days to 0", () => {
+    assert.equal(lib.utcDateDaysAgo(1, Date.UTC(2026, 11, 7)), "2026-12-06");
+    assert.equal(typeof lib.utcDateDaysAgo(undefined, Date.UTC(2026, 11, 7)), "string");
+  });
+});
+
+describe("resultsExportPath", () => {
+  it("builds a batch-scoped export path", () => {
+    assert.equal(
+      lib.resultsExportPath("a1b2c3"),
+      "/v1/batches/a1b2c3/results?export=1&record_type=result"
+    );
+  });
+
+  it("adds the vm filter when given", () => {
+    assert.equal(
+      lib.resultsExportPath("a1b2c3", { vm: "vm-1" }),
+      "/v1/batches/a1b2c3/results?export=1&record_type=result&vm=vm-1"
+    );
+  });
+
+  it("honors a custom record_type and encodes the batch id", () => {
+    assert.equal(
+      lib.resultsExportPath("a b/c", { recordType: "error" }),
+      "/v1/batches/a%20b%2Fc/results?export=1&record_type=error"
+    );
+  });
+});
+
+describe("resultsExportFilename", () => {
+  it("names batch and vm scopes", () => {
+    assert.equal(lib.resultsExportFilename("a1b2c3"), "results-a1b2c3.ndjson");
+    assert.equal(
+      lib.resultsExportFilename("a1b2c3", "vm-1"),
+      "results-a1b2c3-vm-1.ndjson"
+    );
   });
 });
 

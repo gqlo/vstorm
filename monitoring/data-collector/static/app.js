@@ -9,9 +9,8 @@ const state = {
   filters: {
     q: "",
     archived: "0",
-    datePreset: "all", // all | today | day
+    datePreset: "all", // all | week | today | day
     date: "",
-    batch_id: "",
     namespace: "",
     api_server: "",
   },
@@ -30,7 +29,13 @@ const {
   fmtNum,
   fmtBw,
   fmtWorkloadStatus,
-  fmtWorkloadColumn,
+  cycleLabel,
+  summarizeBatchList,
+  hasExportableResults,
+  fmtRelativeTime,
+  utcDateDaysAgo,
+  resultsExportPath,
+  resultsExportFilename,
   parseRoute,
   statusBadge,
   bootDurationsSeconds,
@@ -117,7 +122,7 @@ function currentApiBase() {
 
 async function api(path, opts = {}) {
   const method = (opts.method || "GET").toUpperCase();
-  const bypassCache = Boolean(opts.bypassCache || state.bypassCacheOnce);
+  const bypassCache = Boolean(opts.raw || opts.bypassCache || state.bypassCacheOnce);
   if (state.bypassCacheOnce) state.bypassCacheOnce = false;
   const apiBase = currentApiBase();
 
@@ -148,26 +153,32 @@ async function api(path, opts = {}) {
     }
     const text = await res.text();
     let data = null;
-    try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = { error: text };
+    // Skip JSON.parse for a successful raw body (e.g. a large NDJSON export);
+    // still parse error responses so the error message surfaces.
+    if (!opts.raw || !res.ok) {
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = { error: text };
+      }
     }
-    return { res, data };
+    return { res, data, text };
   };
 
-  let { res, data } = await doFetch(headers);
+  let { res, data, text } = await doFetch(headers);
   if (res.status === 401) {
     const entered = window.prompt("Collector requires a bearer token. Enter token:");
     if (entered != null && entered.trim()) {
       setStoredToken(entered.trim());
       headers.Authorization = `Bearer ${entered.trim()}`;
-      ({ res, data } = await doFetch(headers));
+      ({ res, data, text } = await doFetch(headers));
     }
   }
   if (!res.ok) {
     throw new Error((data && data.error) || res.statusText || "request failed");
   }
+  // Raw mode returns the unparsed body (e.g. NDJSON export); never cached.
+  if (opts.raw) return text;
   if (method === "GET") {
     apiCache.set(apiBase, method, path, data);
   } else {
@@ -262,8 +273,8 @@ function filterQueryParams() {
   if (f.q) params.set("q", f.q);
   if (f.archived !== "all") params.set("archived", f.archived);
   if (f.datePreset === "today") params.set("today", "1");
+  else if (f.datePreset === "week") params.set("date_from", utcDateDaysAgo(6));
   else if (f.datePreset === "day" && f.date) params.set("date", f.date);
-  if (f.batch_id) params.set("batch_id", f.batch_id);
   if (f.namespace) params.set("namespace", f.namespace);
   if (f.api_server) params.set("api_server", f.api_server);
   return params;
@@ -763,34 +774,7 @@ async function renderRuns(app) {
   const items = data.items || [];
   const facets = data.facets || {};
   const f = state.filters;
-  const totals = items.reduce(
-    (acc, b) => {
-      const s = b.vm_summary || {};
-      acc.batches += 1;
-      acc.configured += Number(s.configured || b.total_vms || 0);
-      acc.checked_in += Number(s.checked_in || 0);
-      if (s.vmi_running != null) {
-        acc.vmi_running += Number(s.vmi_running || 0);
-        acc.vmi_known = true;
-      }
-      acc.running += Number(s.running || 0);
-      acc.idle += Number(s.idle || 0);
-      acc.waiting += Number(s.waiting || 0);
-      acc.error += Number(s.error || 0);
-      return acc;
-    },
-    {
-      batches: 0,
-      configured: 0,
-      checked_in: 0,
-      vmi_running: 0,
-      vmi_known: false,
-      running: 0,
-      idle: 0,
-      waiting: 0,
-      error: 0,
-    }
-  );
+  const totals = summarizeBatchList(items);
 
   const opt = (value, label, selected) =>
     `<option value="${escapeHtml(value)}" ${selected ? "selected" : ""}>${escapeHtml(label)}</option>`;
@@ -804,12 +788,7 @@ async function renderRuns(app) {
       <div class="row" style="justify-content:space-between;align-items:center">
         <div class="muted mono">
           ${escapeHtml(String(totals.batches))} batches ·
-          ${escapeHtml(String(totals.configured))} VMs created ·
-          ${escapeHtml(String(totals.checked_in))} contacted collector ·
-          ${escapeHtml(totals.vmi_known ? String(totals.vmi_running) : "—")} VMI running ·
-          ${escapeHtml(String(totals.running))} workload running ·
-          ${escapeHtml(String(totals.idle))} idle ·
-          ${escapeHtml(String(totals.waiting))} not contacted
+          ${escapeHtml(String(totals.configured))} VMs created
           ${totals.error ? ` · ${escapeHtml(String(totals.error))} error` : ""}
         </div>
         <a class="btn" href="#/timestamps">Timestamps</a>
@@ -822,6 +801,7 @@ async function renderRuns(app) {
         <label class="filter-field">
           <span>Date</span>
           <select id="filter-date-preset">
+            ${opt("week", "Past 7 days", f.datePreset === "week")}
             ${opt("all", "All dates", f.datePreset === "all")}
             ${opt("today", "Today (UTC)", f.datePreset === "today")}
             ${opt("day", "Specific day…", f.datePreset === "day")}
@@ -830,11 +810,6 @@ async function renderRuns(app) {
         <label class="filter-field" id="filter-date-wrap" style="${f.datePreset === "day" ? "" : "display:none"}">
           <span>Day (UTC)</span>
           <input type="date" id="filter-date" value="${escapeHtml(f.date)}" />
-        </label>
-        <label class="filter-field">
-          <span>Batch</span>
-          <input type="search" id="filter-batch" list="facet-batches" placeholder="batch id…" value="${escapeHtml(f.batch_id)}" />
-          <datalist id="facet-batches">${(facets.batch_ids || []).map((v) => `<option value="${escapeHtml(v)}">`).join("")}</datalist>
         </label>
         <label class="filter-field">
           <span>Namespace</span>
@@ -871,22 +846,15 @@ async function renderRuns(app) {
           state.selectedBatches.size ? "" : "disabled"
         }>Delete selected (${escapeHtml(String(state.selectedBatches.size))})</button>
       </div>
-      <div class="table-wrap"><table>
+      <div class="table-wrap"><table class="runs-table">
         <thead>
           <tr>
             <th class="col-check"></th>
             <th>Batch</th>
-            <th>Basename</th>
             <th>API server</th>
             <th>Namespaces</th>
-            <th>Started</th>
-            <th>Stopped</th>
-            <th>Workload status</th>
-            <th>Cycles</th>
-            <th>Errors</th>
-            <th>IOPS avg</th>
-            <th>BW avg</th>
-            <th>Workload</th>
+            <th>VMs</th>
+            <th>Batch started</th>
             <th></th>
           </tr>
         </thead>
@@ -899,26 +867,17 @@ async function renderRuns(app) {
                   state.selectedBatches.has(b.batch_id) ? "checked" : ""
                 } />
               </td>
-              <td class="mono">${escapeHtml(b.batch_id)}${b.archived ? ' <span class="badge archived">archived</span>' : ""}</td>
-              <td>${escapeHtml(b.basename || "—")}</td>
+              <td class="mono" title="${escapeHtml(b.batch_id)}">${escapeHtml(b.batch_id)}${b.archived ? ' <span class="badge archived">archived</span>' : ""}</td>
               <td class="mono" title="${escapeHtml(b.api_server || "")}">${escapeHtml(
                 b.api_server
                   ? b.api_server.replace(/^https?:\/\//, "").replace(/:6443$/, "")
                   : "—"
               )}</td>
-              <td class="mono">${escapeHtml((b.namespaces || []).join(", ") || "—")}</td>
-              <td class="mono">${escapeHtml(fmtTs(b.started_at))}</td>
-              <td class="mono">${escapeHtml(fmtTs(b.stopped_at))}</td>
-              <td class="muted">${escapeHtml(fmtWorkloadColumn(b.vm_summary))}</td>
-              <td>${escapeHtml(String(b.cycle_count ?? 0))}</td>
-              <td>${
-                b.error_count
-                  ? `<span class="badge err">${escapeHtml(String(b.error_count))}</span>`
-                  : "0"
-              }</td>
-              <td>${escapeHtml(fmtNum(b.iops_avg, 0))}</td>
-              <td>${escapeHtml(fmtBw(b.bw_avg))}</td>
-              <td class="mono">${escapeHtml(b.fingerprint || b.cloudinit || "—")}</td>
+              <td class="mono" title="${escapeHtml((b.namespaces || []).join(", "))}">${escapeHtml(
+                b.total_namespaces != null ? String(b.total_namespaces) : String((b.namespaces || []).length)
+              )}</td>
+              <td class="mono">${escapeHtml(b.vm_summary && b.vm_summary.configured != null ? String(b.vm_summary.configured) : "—")}</td>
+              <td class="mono" title="${escapeHtml(fmtTs(b.started_at))}">${escapeHtml(fmtRelativeTime(b.started_at))}</td>
               <td class="row-actions" onclick="event.stopPropagation()">
                 <a class="btn" href="#/runs/${encodeURIComponent(b.batch_id)}">Open</a>
                 <button type="button" class="btn danger btn-delete-batch" data-batch="${escapeHtml(b.batch_id)}">Delete</button>
@@ -937,7 +896,6 @@ async function renderRuns(app) {
     state.filters.archived = ($("#filter-archived") && $("#filter-archived").value) || "0";
     state.filters.datePreset = ($("#filter-date-preset") && $("#filter-date-preset").value) || "all";
     state.filters.date = ($("#filter-date") && $("#filter-date").value) || "";
-    state.filters.batch_id = ($("#filter-batch") && $("#filter-batch").value.trim()) || "";
     state.filters.namespace = ($("#filter-namespace") && $("#filter-namespace").value) || "";
     state.filters.api_server = ($("#filter-api-server") && $("#filter-api-server").value) || "";
   };
@@ -1089,7 +1047,6 @@ async function renderRun(app, batchId) {
         <div>
           <h2 style="margin:0">${escapeHtml(summaryTitle)} ${b.archived ? '<span class="badge archived">archived</span>' : ""}</h2>
           <div class="muted">${escapeHtml(b.basename || "")} · ${escapeHtml(b.fingerprint || b.cloudinit || "")}</div>
-          <div class="muted" style="margin-top:0.35rem">${escapeHtml(fmtWorkloadColumn(vs))}</div>
           <div class="muted mono" style="margin-top:0.35rem">
             <span id="boot-summary">${escapeHtml(bootSummary)}</span>
             · <a href="#/runs/${encodeURIComponent(batchId)}/timestamps">View object creation timestamps</a>
@@ -1122,26 +1079,25 @@ async function renderRun(app, batchId) {
             <dt>Namespaces</dt><dd class="mono">${escapeHtml((bp.namespaces || []).join(", ") || "—")}</dd>
             <dt>Storage</dt><dd>${escapeHtml(bp.storage_class || "—")} / ${escapeHtml(bp.volume_mode || "—")}</dd>
             <dt>Cmdline</dt><dd class="mono">${escapeHtml((bp.cmdline || []).join(" ") || "—")}</dd>
-            <dt>FIO / guest env</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml(guestEnvLines)}</dd>
+            <dt>guest env</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml(guestEnvLines)}</dd>
             <dt>Notes</dt><dd><input type="text" id="notes" style="width:100%" value="${escapeHtml(b.notes || "")}" placeholder="Notes…" /></dd>
             <dt>Label</dt><dd><input type="text" id="label" style="width:100%" value="${escapeHtml(b.label || "")}" placeholder="Label…" /></dd>
           </dl>
           <button type="button" class="btn primary" id="btn-save-meta">Save notes/label</button>
         </div>
       </div>
-      <p class="muted" style="margin-top:1rem;margin-bottom:0">
-        FIO knobs are set once at VM create (<span class="mono">vstorm --env FIO_*=…</span>).
-        Each guest runs one fio job and POSTs one result when finished.
-      </p>
     </div>
 
     <div class="panel">
-      <h3 style="margin-top:0">VMs${
-        totalVms ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(totalVms))})</span>` : ""
-      }</h3>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h3 style="margin:0">VMs${
+          totalVms ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(totalVms))})</span>` : ""
+        }</h3>
+        <button type="button" class="btn" id="btn-download-batch-results">Download results (JSON)</button>
+      </div>
       <div class="pager" id="vms-pager-top" hidden></div>
       <div class="table-wrap"><table>
-        <thead><tr><th>VM</th><th class="sortable" data-sort="dv_creation_s" title="PVC bound − DV created (seconds). Click to sort."><span class="sort-label">dv_creation_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="vm_provision_s" title="Boot − PVC bound (seconds). Click to sort."><span class="sort-label">vm_provision_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="vm_ready_s" title="Boot − DV created (seconds). Click to sort."><span class="sort-label">vm_ready_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="boot_timestamp" title="UTC when network-online.target is reached (vstorm-boot-timestamp.service). Click to sort."><span class="sort-label">Boot @ net-online</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th>Mode</th><th>data_dv_creation_s</th><th>Workload status</th></tr></thead>
+        <thead><tr><th>VM</th><th class="sortable" data-sort="dv_creation_s" title="PVC bound − DV created (seconds). Click to sort."><span class="sort-label">dv_creation_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="vm_provision_s" title="Boot − PVC bound (seconds). Click to sort."><span class="sort-label">vm_provision_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="vm_ready_s" title="Boot − DV created (seconds). Click to sort."><span class="sort-label">vm_ready_s</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th class="sortable" data-sort="boot_timestamp" title="UTC when network-online.target is reached (vstorm-boot-timestamp.service). Click to sort."><span class="sort-label">Boot @ net-online</span><span class="sort-indicator" aria-hidden="true">↕</span></th><th>data_dv_creation_s</th><th>Workload status</th></tr></thead>
         <tbody id="vms-tbody"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
       </table></div>
       <div class="pager" id="vms-pager-bottom" hidden></div>
@@ -1192,6 +1148,11 @@ async function renderRun(app, batchId) {
     render();
   };
 
+  const batchDlBtn = $("#btn-download-batch-results");
+  if (batchDlBtn) {
+    batchDlBtn.addEventListener("click", () => downloadResultsNdjson(batchId, null, batchDlBtn));
+  }
+
   await bindServerVmPager(batchId);
 }
 
@@ -1206,9 +1167,6 @@ function vmRowHtml(batchId, v) {
               <td class="mono">${vmProvision === "" ? "—" : escapeHtml(vmProvision)}</td>
               <td class="mono">${vmReady === "" ? "—" : escapeHtml(vmReady)}</td>
               <td class="mono">${escapeHtml(fmtTs(v.boot_timestamp_unix))}</td>
-              <td class="mono">${escapeHtml(v.policy_mode || "—")}${
-                v.policy_remaining != null ? ` · ${escapeHtml(String(v.policy_remaining))}` : ""
-              }</td>
               <td class="mono">${dataDvCreation === "" ? "—" : escapeHtml(dataDvCreation)}</td>
               <td>${escapeHtml(fmtWorkloadStatus(v.ui_status))}</td>
             </tr>`;
@@ -1327,6 +1285,34 @@ function downloadTextFile(filename, text, mime) {
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+/** Download all workload result JSON for a batch (or one VM) as NDJSON. */
+async function downloadResultsNdjson(batchId, vm, btn) {
+  const label = btn && btn.textContent;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Downloading…";
+  }
+  try {
+    const text = await api(resultsExportPath(batchId, { vm }), { raw: true });
+    if (!text || !text.trim()) {
+      alert("No results to download yet.");
+      return;
+    }
+    downloadTextFile(
+      resultsExportFilename(batchId, vm),
+      text,
+      "application/x-ndjson;charset=utf-8"
+    );
+  } catch (err) {
+    alert("Download failed: " + (err && err.message ? err.message : String(err)));
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      if (label) btn.textContent = label;
+    }
+  }
 }
 
 /** Fetch boot-duration samples after the page shell is up (avoids O(n) summary payload). */
@@ -1460,7 +1446,6 @@ async function renderVm(app, batchId, vm) {
   );
   const id = data.identity || {};
   const cycles = data.cycles || [];
-  const policy = data.policy || {};
 
   app.innerHTML = `
     <div class="panel">
@@ -1476,17 +1461,21 @@ async function renderVm(app, batchId, vm) {
             <dt>First report lag</dt><dd>${escapeHtml(
               id.first_report_lag_s != null ? id.first_report_lag_s + "s" : "—"
             )}</dd>
-            <dt>Mode</dt><dd class="mono">${escapeHtml(policy.mode || "—")} · remaining=${escapeHtml(
-              String(policy.remaining ?? "—")
-            )} · rev=${escapeHtml(String(policy.revision ?? "—"))}</dd>
           </dl>
         </div>
       </div>
     </div>
     <div class="panel">
-      <h3 style="margin-top:0">Cycles${
-        cycles.length ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(cycles.length))})</span>` : ""
-      }</h3>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h3 style="margin:0">Cycles${
+          cycles.length ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(cycles.length))})</span>` : ""
+        }</h3>
+        ${
+          hasExportableResults(cycles)
+            ? `<button type="button" class="btn" id="btn-download-vm-results">Download results (JSON)</button>`
+            : ""
+        }
+      </div>
       ${
         cycles.length
           ? `<div class="pager" id="cycles-pager-top" hidden></div>
@@ -1506,7 +1495,7 @@ async function renderVm(app, batchId, vm) {
         (c.status && c.status !== "ok") ||
         (c.fio_rc != null && Number(c.fio_rc) !== 0);
       return `<tr class="clickable${bad ? " row-error" : ""}" data-href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(c.result_id)}">
-              <td>${escapeHtml(String(c.cycle ?? "—"))}</td>
+              <td>${escapeHtml(cycleLabel(c))}</td>
               <td class="mono">${escapeHtml(c.record_type || "result")}</td>
               <td>${statusBadge(c.status, c.fio_rc)}</td>
               <td class="mono">${escapeHtml(fmtTs(c.started_at))}</td>
@@ -1525,6 +1514,11 @@ async function renderVm(app, batchId, vm) {
       rowHtmls,
       onRendered: () => bindClickableRows(cyclesTbody),
     });
+  }
+
+  const dlBtn = $("#btn-download-vm-results");
+  if (dlBtn) {
+    dlBtn.addEventListener("click", () => downloadResultsNdjson(batchId, vm, dlBtn));
   }
 }
 
@@ -1614,7 +1608,6 @@ function clearFilters() {
     archived: "0",
     datePreset: "all",
     date: "",
-    batch_id: "",
     namespace: "",
     api_server: "",
   };

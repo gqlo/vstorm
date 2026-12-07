@@ -9,26 +9,8 @@
 
 set -euo pipefail
 
-# Install fio if not already present
-if ! command -v fio &> /dev/null; then
-    echo "fio not found, installing..."
-    if command -v dnf &> /dev/null; then
-        dnf install -y epel-release 2>/dev/null || true
-        dnf install -y fio
-    elif command -v yum &> /dev/null; then
-        yum install -y epel-release 2>/dev/null || true
-        yum install -y fio
-    elif command -v apt-get &> /dev/null; then
-        apt-get update && apt-get install -y fio
-    else
-        echo "Error: no supported package manager found."
-        exit 1
-    fi
-    if ! command -v fio &> /dev/null; then
-        echo "Error: failed to install fio."
-        exit 1
-    fi
-fi
+# fio is installed after the setup ERR trap is in place (see below), so an
+# install failure is reported to the collector like any other setup failure.
 
 WORKLOAD_TYPE="${WORKLOAD_TYPE:-randrw}"
 case "$WORKLOAD_TYPE" in
@@ -52,13 +34,134 @@ FIO_RW="${FIO_RW:-$_rw}"
 FIO_RWMIXREAD="${FIO_RWMIXREAD:-$_rwmix}"
 RESULT_RETRY="${RESULT_RETRY:-3}"
 RESULT_TIMEOUT="${RESULT_TIMEOUT:-30}"
+
+# Report a fatal setup failure (anything before fio runs) to the collector so
+# it is visible in the dashboard instead of only in the guest journal.
+# Best-effort: a no-op when no collector URL is set or python3/curl are missing.
+report_fatal() {
+    local message="$1"
+    [[ -n "${RESULT_SERVER_URL:-}" ]] || return 0
+    command -v python3 &>/dev/null || return 0
+    command -v curl &>/dev/null || return 0
+    local vm_name hostname_s err_file
+    vm_name="${VSTORM_VM_NAME:-$(hostname -s 2>/dev/null || hostname || echo unknown)}"
+    hostname_s=$(hostname -s 2>/dev/null || hostname || echo unknown)
+    err_file=$(mktemp)
+    ERR_MESSAGE="$message" python3 - "$err_file" \
+        "$hostname_s" "${VSTORM_BATCH_ID:-}" "$vm_name" <<'PY'
+import json, os, sys
+from datetime import datetime, timezone
+out, hostname, batch_id, vm_name = sys.argv[1:5]
+now = datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+message = os.environ.get("ERR_MESSAGE") or "fio workload setup failed"
+payload = {
+    "schema_version": 1,
+    "record_type": "error",
+    "source": "guest",
+    "workload_kind": "fio",
+    "status": "setup_error",
+    "error_message": message,
+    "reported_at": now,
+    "hostname": hostname,
+    "batch_id": batch_id,
+    "vm_name": vm_name,
+    "cycle": 1,
+    "job_name": "job1",
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(payload, f)
+    f.write("\n")
+PY
+    local -a auth_args=()
+    [[ -n "${RESULT_SERVER_TOKEN:-}" ]] && auth_args+=(-H "Authorization: Bearer ${RESULT_SERVER_TOKEN}")
+    local attempt=1 http_code
+    while (( attempt <= RESULT_RETRY )); do
+        http_code=$(curl -sS -X POST -H "Content-Type: application/json" \
+            --data-binary @"$err_file" \
+            --connect-timeout "$RESULT_TIMEOUT" --max-time "$RESULT_TIMEOUT" \
+            "${auth_args[@]}" -o /dev/null -w '%{http_code}' \
+            "$RESULT_SERVER_URL" 2>/dev/null) || true
+        if [[ "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+            echo "Setup error reported to collector"
+            rm -f "$err_file"
+            return 0
+        fi
+        sleep 1
+        ((attempt++)) || true
+    done
+    echo "WARN: failed to report setup error to collector (HTTP ${http_code:-000})" >&2
+    rm -f "$err_file"
+    return 0
+}
+
+# Intentional, fatal setup refusal: report it to the collector and exit.
+die_setup() {
+    local message="$1"
+    trap - ERR
+    echo "ERROR: ${message}" >&2
+    report_fatal "$message" || true
+    exit 1
+}
+
+# set -e is active during setup; catch any failing setup command, report it to
+# the collector, then exit. The ERR trap fires even under `set +e`, so it is
+# explicitly cleared (`trap - ERR`) right before the fio block — otherwise a
+# nonzero fio exit would hit this trap and report setup_error instead of letting
+# report_result post the fio failure.
+_fio_on_err() {
+    local code="$1" cmd="$2"
+    trap - ERR
+    local msg="fio workload setup failed (exit ${code}): ${cmd}"
+    echo "ERROR: ${msg}" >&2
+    report_fatal "$msg" || true
+    exit "$code"
+}
+trap '_fio_on_err "$?" "$BASH_COMMAND"' ERR
+
+# Install fio if not already present. Package-manager failures trip the ERR trap
+# (reported as setup_error); the explicit refusals below use die_setup so they
+# reach the collector too.
+if ! command -v fio &> /dev/null; then
+    echo "fio not found, installing..."
+    if command -v dnf &> /dev/null; then
+        dnf install -y epel-release 2>/dev/null || true
+        dnf install -y fio
+    elif command -v yum &> /dev/null; then
+        yum install -y epel-release 2>/dev/null || true
+        yum install -y fio
+    elif command -v apt-get &> /dev/null; then
+        apt-get update && apt-get install -y fio
+    else
+        die_setup "no supported package manager found to install fio"
+    fi
+    if ! command -v fio &> /dev/null; then
+        die_setup "failed to install fio"
+    fi
+fi
+
 # Optional blank data disk from vstorm --data-disk-size (usually /dev/vdb).
 # Format once, mount, and add /etc/fstab so the mount survives reboot.
 # NOTE: do not use bare `findmnt --target $dir` to decide whether to mount —
 # that succeeds for paths on `/` even when vdb is not mounted there.
-FIO_DATA_DEVICE="${FIO_DATA_DEVICE:-/dev/vdb}"
+# Prefer the stable by-id path vstorm exposes as VSTORM_DATA_DISK
+# (/dev/disk/by-id/virtio-<serial>, a symlink that always points at the data
+# disk regardless of how the kernel orders vda/vdb). Fall back to /dev/vdb for
+# manual runs with no VSTORM_DATA_DISK. An explicit FIO_DATA_DEVICE wins over
+# both. -b/blkid/mount/readlink all follow the symlink, so the rest of the
+# block works unchanged.
+FIO_DATA_DEVICE="${FIO_DATA_DEVICE:-${VSTORM_DATA_DISK:-/dev/vdb}}"
 
+# Distinguish a real data disk from the cloud-init config drive, which also
+# shows up as an extra block device (TYPE=iso9660 / LABEL=cidata) and is
+# read-only. Only treat FIO_DATA_DEVICE as a data disk when it is neither.
+_fio_dev_type=""
+_fio_dev_label=""
 if [[ -b "$FIO_DATA_DEVICE" ]]; then
+    _fio_dev_type=$(blkid -s TYPE -o value "$FIO_DATA_DEVICE" 2>/dev/null || true)
+    _fio_dev_label=$(blkid -s LABEL -o value "$FIO_DATA_DEVICE" 2>/dev/null || true)
+fi
+
+if [[ -b "$FIO_DATA_DEVICE" && "$_fio_dev_type" != "iso9660" && "$_fio_dev_label" != "cidata" ]]; then
     if ! blkid "$FIO_DATA_DEVICE" &>/dev/null; then
         echo "Formatting data disk $FIO_DATA_DEVICE for $FIO_DIRECTORY..."
         if command -v mkfs.xfs &>/dev/null; then
@@ -99,8 +202,7 @@ if [[ -b "$FIO_DATA_DEVICE" ]]; then
         if mount "$FIO_DIRECTORY" 2>/dev/null || mount "$FIO_DATA_DEVICE" "$FIO_DIRECTORY"; then
             echo "Mounted $FIO_DATA_DEVICE on $FIO_DIRECTORY"
         else
-            echo "ERROR: failed to mount $FIO_DATA_DEVICE on $FIO_DIRECTORY" >&2
-            exit 1
+            die_setup "failed to mount $FIO_DATA_DEVICE on $FIO_DIRECTORY"
         fi
     else
         echo "Data disk already mounted: $_fio_src -> $FIO_DIRECTORY"
@@ -118,8 +220,22 @@ if [[ -b "$FIO_DATA_DEVICE" ]]; then
         fi
     fi
     if ((_fio_ok == 0)); then
-        echo "ERROR: $FIO_DIRECTORY is not on $FIO_DATA_DEVICE (SOURCE=${_fio_src:-none}); refusing to fill the root disk" >&2
-        exit 1
+        die_setup "$FIO_DIRECTORY is not on $FIO_DATA_DEVICE (SOURCE=${_fio_src:-none}); refusing to fill the root disk"
+    fi
+else
+    # No dedicated data disk: either FIO_DATA_DEVICE is absent, or it is the
+    # cloud-init config drive (iso9660/cidata). Running a storage benchmark on
+    # the root/OS disk is almost never intended and can fill it, so refuse by
+    # default. Opt in with FIO_ALLOW_ROOT_DISK=1 to benchmark the root fs.
+    if [[ -b "$FIO_DATA_DEVICE" ]]; then
+        _fio_no_disk="$FIO_DATA_DEVICE is the cloud-init config drive (type='${_fio_dev_type:-none}' label='${_fio_dev_label:-none}'), not a data disk"
+    else
+        _fio_no_disk="no data disk at $FIO_DATA_DEVICE"
+    fi
+    if [[ "${FIO_ALLOW_ROOT_DISK:-0}" == "1" ]]; then
+        echo "WARNING: ${_fio_no_disk}; FIO_ALLOW_ROOT_DISK=1 set, running fio in $FIO_DIRECTORY on the root filesystem"
+    else
+        die_setup "${_fio_no_disk}; re-run vstorm with --data-disk-size, or set FIO_ALLOW_ROOT_DISK=1 to benchmark the root filesystem"
     fi
 fi
 
@@ -453,6 +569,9 @@ post_agent_heartbeat running || true
 fio_json="${FIO_DIRECTORY}/results/${JOB_NAME}.json"
 started_at=$(date -u +%s)
 fio_rc=0
+# Clear the setup ERR trap: it fires even under `set +e`, and would otherwise
+# intercept a nonzero fio exit and report setup_error before report_result runs.
+trap - ERR
 set +e
 if [[ -n "${FIO_CUSTOM_OPTS:-}" ]]; then
     if [[ "$FIO_TIME_BASED" == "1" ]]; then

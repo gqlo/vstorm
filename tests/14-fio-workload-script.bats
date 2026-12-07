@@ -44,6 +44,10 @@ MOCKEOF
     _WL_FIO_DIR=$(mktemp -d)
     export FIO_DIRECTORY="$_WL_FIO_DIR"
     export RESULT_TIMESTAMP_FILE="$_WL_FIO_DIR/timestamp.txt"
+    # These tests deliberately run fio in a temp dir on the host (no data disk),
+    # so opt into the root-filesystem path. Tests that exercise the refuse path
+    # unset this explicitly.
+    export FIO_ALLOW_ROOT_DISK=1
 }
 
 teardown_file() {
@@ -347,6 +351,291 @@ _fio_prepare() {
     # post_error notify may also be spooled when the collector stays down
     [[ -f "$FIO_DIRECTORY/results/job1-post-error.json" ]] || \
         [[ -f "$FIO_DIRECTORY/results/pending/job1-post-error.json" ]]
+}
+
+@test "FIO: refuses to run without a data disk and reports setup_error" {
+    local script_path dir mockbin capture args
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    unset FIO_ALLOW_ROOT_DISK                 # no opt-in: must refuse
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_DIRECTORY="$dir"
+    export FIO_DATA_DEVICE="/nonexistent/datadisk"   # absent -> no data disk
+    export RESULT_SERVER_URL="http://collector.example/v1/results"
+    export VSTORM_BATCH_ID="fionodisk" VSTORM_VM_NAME="vmnd"
+    export RESULT_RETRY=1 RESULT_TIMEOUT=1
+    _fio_args_reset
+    mockbin=$(mktemp -d)
+    capture="$dir/captured.json"
+    cat > "$mockbin/curl" <<CURL
+#!/bin/bash
+f=""
+args=("\$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+    case "\${args[i]}" in
+        --data-binary) f="\${args[i+1]#@}" ;;
+        --data-binary=*) f="\${args[i]#--data-binary=}"; f="\${f#@}" ;;
+    esac
+done
+[[ -n "\$f" && -f "\$f" ]] && cat "\$f" > "$capture"
+printf '200'
+exit 0
+CURL
+    chmod +x "$mockbin/curl"
+    PATH="$mockbin:$PATH" run bash "$script_path"
+    rm -f "$script_path"
+    rm -rf "$mockbin"
+    # Refused: non-zero exit, clear guidance, and NO fio run.
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"no data disk"* ]]
+    [[ "$output" == *"--data-disk-size"* ]]
+    [[ "$output" == *"FIO_ALLOW_ROOT_DISK=1"* ]]
+    args=$(_fio_args)
+    [[ "$args" != *"--rw="* ]]
+    # Error reported to the collector.
+    [[ -f "$capture" ]]
+    grep -q '"record_type": "error"' "$capture"
+    grep -q '"status": "setup_error"' "$capture"
+    grep -q '"batch_id": "fionodisk"' "$capture"
+    rm -rf "$dir"
+}
+
+@test "FIO: FIO_ALLOW_ROOT_DISK=1 runs fio on the root filesystem" {
+    local script_path args
+    script_path=$(_extract_fio_script)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_ALLOW_ROOT_DISK=1
+    export FIO_DATA_DEVICE="/nonexistent/datadisk"
+    _fio_prepare
+    run bash "$script_path" 2>/dev/null
+    rm -f "$script_path"
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *"no data disk"* ]]
+    [[ "$output" == *"root filesystem"* ]]
+    args=$(_fio_args)
+    [[ "$args" == *"--rw=randrw"* ]]
+    [[ "$args" == *"--size=8M"* ]]
+    [[ "$output" == *"One-shot workload finished"* ]]
+}
+
+@test "FIO: defaults the data device to VSTORM_DATA_DISK (stable by-id path)" {
+    # When vstorm injects VSTORM_DATA_DISK and the user sets no FIO_DATA_DEVICE,
+    # the script must resolve to that stable by-id symlink, not /dev/vdb.
+    local script_path dir
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW FIO_DATA_DEVICE
+    unset FIO_ALLOW_ROOT_DISK                 # no opt-in: must refuse
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_DIRECTORY="$dir"
+    # Absent path (host has no such disk) -> script refuses and echoes the device
+    # it resolved, proving it picked VSTORM_DATA_DISK over the /dev/vdb fallback.
+    export VSTORM_DATA_DISK="/dev/disk/by-id/virtio-vstormdata"
+    _fio_prepare
+    run bash "$script_path" 2>/dev/null
+    rm -f "$script_path"
+    rm -rf "$dir"
+    unset VSTORM_DATA_DISK
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"no data disk at /dev/disk/by-id/virtio-vstormdata"* ]]
+}
+
+@test "FIO: explicit FIO_DATA_DEVICE overrides VSTORM_DATA_DISK" {
+    # An explicit FIO_DATA_DEVICE must win over the injected by-id default.
+    local script_path dir
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    unset FIO_ALLOW_ROOT_DISK
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_DIRECTORY="$dir"
+    export VSTORM_DATA_DISK="/dev/disk/by-id/virtio-vstormdata"
+    export FIO_DATA_DEVICE="/nonexistent/explicit-device"
+    _fio_prepare
+    run bash "$script_path" 2>/dev/null
+    rm -f "$script_path"
+    rm -rf "$dir"
+    unset VSTORM_DATA_DISK FIO_DATA_DEVICE
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"no data disk at /nonexistent/explicit-device"* ]]
+    [[ "$output" != *"virtio-vstormdata"* ]]
+}
+
+@test "FIO: treats the cloud-init config drive (iso9660/cidata) as no data disk" {
+    local script_path dev mockbin
+    # Need a real block device so `[[ -b ]]` is true. We never read/write it:
+    # the mocked blkid makes the script classify it as the config drive.
+    dev=""
+    for d in /dev/loop0 /dev/loop1 /dev/loop2 /dev/ram0 /dev/sr0 /dev/zram0; do
+        [[ -b "$d" ]] && { dev="$d"; break; }
+    done
+    [[ -n "$dev" ]] || skip "no block device available to simulate a config drive"
+    script_path=$(_extract_fio_script)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW FIO_ALLOW_ROOT_DISK
+    unset RESULT_SERVER_URL
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_DATA_DEVICE="$dev"
+    _fio_args_reset
+    mockbin=$(mktemp -d)
+    cat > "$mockbin/blkid" <<'BLKID'
+#!/bin/bash
+case "$*" in
+    *"-s TYPE"*)  echo "iso9660" ;;
+    *"-s LABEL"*) echo "cidata" ;;
+    *)            echo 'TYPE="iso9660" LABEL="cidata"' ;;
+esac
+exit 0
+BLKID
+    chmod +x "$mockbin/blkid"
+    PATH="$mockbin:$PATH" run bash "$script_path"
+    rm -f "$script_path"
+    rm -rf "$mockbin"
+    # Classified as the config drive and refused (no opt-in); fio did not run.
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"cloud-init config drive"* ]]
+    [[ "$(_fio_args)" != *"--rw="* ]]
+}
+
+@test "FIO: setup failure reports a setup_error record to the collector" {
+    local script_path dir mockbin capture
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    # Force the results-dir creation (mkdir -p "$FIO_DIRECTORY/results") to fail
+    # by planting a regular file where the directory should be.
+    : > "$dir/results"
+    export FIO_DIRECTORY="$dir"
+    export RESULT_SERVER_URL="http://collector.example/v1/results"
+    export VSTORM_BATCH_ID="fiosetup" VSTORM_VM_NAME="vm9"
+    export RESULT_RETRY=1 RESULT_TIMEOUT=1
+    _fio_args_reset
+    # Mock curl to capture the POSTed payload and return HTTP 200.
+    mockbin=$(mktemp -d)
+    capture="$dir/captured.json"
+    cat > "$mockbin/curl" <<CURL
+#!/bin/bash
+f=""
+args=("\$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+    case "\${args[i]}" in
+        --data-binary) f="\${args[i+1]#@}" ;;
+        --data-binary=*) f="\${args[i]#--data-binary=}"; f="\${f#@}" ;;
+    esac
+done
+[[ -n "\$f" && -f "\$f" ]] && cat "\$f" > "$capture"
+printf '200'
+exit 0
+CURL
+    chmod +x "$mockbin/curl"
+    PATH="$mockbin:$PATH" run bash "$script_path"
+    rm -f "$script_path"
+    rm -rf "$mockbin"
+    # Setup failed, so the script exits non-zero (the service fails), but it
+    # reported the error to the collector first.
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"setup failed"* ]]
+    [[ "$output" == *"Setup error reported to collector"* ]]
+    [[ -f "$capture" ]]
+    grep -q '"record_type": "error"' "$capture"
+    grep -q '"status": "setup_error"' "$capture"
+    grep -q '"batch_id": "fiosetup"' "$capture"
+    grep -q '"vm_name": "vm9"' "$capture"
+    rm -rf "$dir"
+}
+
+@test "FIO: nonzero fio exit reports fio_error, not setup_error" {
+    # Regression: the setup ERR trap fires even under `set +e`, so it must be
+    # cleared before the fio block. Otherwise a nonzero fio exit hits the trap
+    # and posts setup_error before report_result can post the fio failure.
+    local script_path dir mockbin capture
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_ALLOW_ROOT_DISK=1
+    export FIO_DATA_DEVICE="/nonexistent/datadisk"
+    export FIO_DIRECTORY="$dir"
+    export RESULT_SERVER_URL="http://collector.example/v1/results"
+    export VSTORM_BATCH_ID="fiorc" VSTORM_VM_NAME="vmrc"
+    export RESULT_RETRY=1 RESULT_TIMEOUT=1
+    _fio_args_reset
+    mockbin=$(mktemp -d)
+    capture="$dir/captured.json"
+    # fio writes its JSON output but exits nonzero (simulated I/O failure).
+    cat > "$mockbin/fio" <<'FIO'
+#!/bin/bash
+out=""
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+    case "${args[i]}" in
+        --output=*) out="${args[i]#--output=}" ;;
+        --output) (( i + 1 < ${#args[@]} )) && out="${args[i+1]}" ;;
+    esac
+done
+if [[ -n "$out" ]]; then
+    mkdir -p "$(dirname "$out")"
+    printf '%s\n' '{"jobs":[{"jobname":"mock","read":{"iops":0,"bw_bytes":0,"lat_ns":{"mean":0}},"write":{"iops":0,"bw_bytes":0,"lat_ns":{"mean":0}}}]}' > "$out"
+fi
+exit 1
+FIO
+    chmod +x "$mockbin/fio"
+    cat > "$mockbin/curl" <<CURL
+#!/bin/bash
+f=""
+args=("\$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+    case "\${args[i]}" in
+        --data-binary) f="\${args[i+1]#@}" ;;
+        --data-binary=*) f="\${args[i]#--data-binary=}"; f="\${f#@}" ;;
+    esac
+done
+[[ -n "\$f" && -f "\$f" ]] && cat "\$f" > "$capture"
+printf '200'
+exit 0
+CURL
+    chmod +x "$mockbin/curl"
+    PATH="$mockbin:$PATH" run bash "$script_path"
+    rm -f "$script_path"
+    rm -rf "$mockbin"
+    # Script exits with fio's code and reports the fio failure (not setup_error).
+    [[ "$status" -eq 1 ]]
+    [[ "$output" == *"fio exited with status 1"* ]]
+    [[ -f "$capture" ]]
+    grep -q '"record_type": "result"' "$capture"
+    grep -q '"status": "fio_error"' "$capture"
+    ! grep -q '"status": "setup_error"' "$capture"
+    grep -q '"batch_id": "fiorc"' "$capture"
+    rm -rf "$dir"
+}
+
+@test "FIO: setup-error report retries are bounded and exhaustion is logged" {
+    local script_path dir mockbin countfile
+    script_path=$(_extract_fio_script)
+    dir=$(mktemp -d)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    unset FIO_ALLOW_ROOT_DISK                 # refuse path → report_fatal
+    export WORKLOAD_TYPE=randrw FIO_SIZE=8M FIO_DIRECTORY="$dir"
+    export FIO_DATA_DEVICE="/nonexistent/datadisk"
+    export RESULT_SERVER_URL="http://collector.example/v1/results"
+    export VSTORM_BATCH_ID="fioretry" VSTORM_VM_NAME="vmr"
+    export RESULT_RETRY=2 RESULT_TIMEOUT=1
+    _fio_args_reset
+    mockbin=$(mktemp -d)
+    countfile="$dir/curl-calls"
+    : > "$countfile"
+    # Collector always rejects (HTTP 500), so report_fatal exhausts its retries.
+    cat > "$mockbin/curl" <<CURL
+#!/bin/bash
+echo x >> "$countfile"
+printf '500'
+exit 0
+CURL
+    chmod +x "$mockbin/curl"
+    PATH="$mockbin:$PATH" run bash "$script_path"
+    rm -f "$script_path"
+    rm -rf "$mockbin"
+    # Refused (die_setup exits non-zero) and the failed report is logged.
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"no data disk"* ]]
+    [[ "$output" == *"failed to report setup error"* ]]
+    # curl was attempted exactly RESULT_RETRY times, no more.
+    [[ "$(wc -l < "$countfile")" -eq 2 ]]
+    rm -rf "$dir"
 }
 
 @test "FIO: unreachable RESULT_SERVER_URL does not prevent local fio success" {

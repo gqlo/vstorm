@@ -1725,6 +1725,45 @@ class TestStoreQueries(unittest.TestCase):
         self.assertTrue(self.store.delete_batch("q1"))
         self.assertIsNone(self.store.get_batch("q1"))
 
+    def test_export_result_payloads_exports_full_payloads(self) -> None:
+        # record_type=result → the two fio results, full stored payloads,
+        # chronological (both reported at the same time → stable by vm here).
+        results = self.store.export_result_payloads("q1", record_type="result")
+        self.assertEqual(len(results), 2)
+        self.assertEqual({r["vm_name"] for r in results}, {"vm1", "vm2"})
+        # Full payload, not the summary row.
+        self.assertTrue(all("fio_group_reporting" in r for r in results))
+
+        # vm filter narrows to one VM.
+        only_vm1 = self.store.export_result_payloads("q1", vm="vm1", record_type="result")
+        self.assertEqual(len(only_vm1), 1)
+        self.assertEqual(only_vm1[0]["vm_name"], "vm1")
+
+        # No record_type filter → every stored type (manifest + 2 results + heartbeat).
+        everything = self.store.export_result_payloads("q1")
+        kinds = sorted(r.get("record_type") for r in everything)
+        self.assertEqual(kinds, ["heartbeat", "manifest", "result", "result"])
+
+        # Unknown batch → empty, no error.
+        self.assertEqual(self.store.export_result_payloads("nope"), [])
+
+    def test_export_result_payloads_rejects_over_cap(self) -> None:
+        # cap+1 rows match → ExportTooLarge (reject, don't truncate); at cap is fine.
+        with self.assertRaises(wr.ExportTooLarge):
+            self.store.export_result_payloads("q1", record_type="result", cap=1)
+        at_cap = self.store.export_result_payloads("q1", record_type="result", cap=2)
+        self.assertEqual(len(at_cap), 2)
+
+    def test_export_result_payloads_missing_file_raises(self) -> None:
+        # A matching row whose payload file is gone must fail, not silently drop.
+        row = self.store._conn.execute(
+            "SELECT file_path FROM results WHERE batch_id = 'q1' "
+            "AND record_type IN ('result', 'cycle') LIMIT 1"
+        ).fetchone()
+        (self.store.data_dir / row["file_path"]).unlink()
+        with self.assertRaises(wr.ExportPayloadMissing):
+            self.store.export_result_payloads("q1", record_type="result")
+
 
 class TestHTTPApi(unittest.TestCase):
     def setUp(self) -> None:
@@ -1963,6 +2002,65 @@ class TestHTTPApi(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
 
+    def test_results_export_ndjson(self) -> None:
+        self._json("POST", "/v1/results", _fio_payload(batch_id="x1", cycle=1))
+        self._json("POST", "/v1/results", _fio_payload(batch_id="x1", cycle=2))
+
+        req = urllib.request.Request(
+            self.base + "/v1/batches/x1/results?export=1&record_type=result",
+            method="GET",
+        )
+        req.add_header("Authorization", "Bearer secret")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(
+                (resp.headers.get("Content-Type") or "").startswith("application/x-ndjson")
+            )
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+            body = resp.read().decode("utf-8")
+
+        lines = [ln for ln in body.splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 2)
+        payloads = [json.loads(ln) for ln in lines]
+        self.assertTrue(all(p["record_type"] == "result" for p in payloads))
+        self.assertEqual({p["cycle"] for p in payloads}, {1, 2})
+        # Full payload survives the round-trip.
+        self.assertTrue(all("fio_group_reporting" in p for p in payloads))
+
+    def test_results_export_rejects_over_cap(self) -> None:
+        for cycle in (1, 2, 3):
+            self._json("POST", "/v1/results", _fio_payload(batch_id="cap1", cycle=cycle))
+
+        original = wr.RESULTS_EXPORT_MAX
+        wr.RESULTS_EXPORT_MAX = 2
+        try:
+            status, body = self._json(
+                "GET", "/v1/batches/cap1/results?export=1&record_type=result"
+            )
+        finally:
+            wr.RESULTS_EXPORT_MAX = original
+        self.assertEqual(status, 413)
+        self.assertIn("exceeds", body.get("error", ""))
+
+    def test_results_export_at_cap_still_works(self) -> None:
+        for cycle in (1, 2):
+            self._json("POST", "/v1/results", _fio_payload(batch_id="cap2", cycle=cycle))
+
+        original = wr.RESULTS_EXPORT_MAX
+        wr.RESULTS_EXPORT_MAX = 2
+        try:
+            req = urllib.request.Request(
+                self.base + "/v1/batches/cap2/results?export=1&record_type=result",
+                method="GET",
+            )
+            req.add_header("Authorization", "Bearer secret")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                lines = [ln for ln in resp.read().decode("utf-8").splitlines() if ln.strip()]
+        finally:
+            wr.RESULTS_EXPORT_MAX = original
+        self.assertEqual(len(lines), 2)
+
 
 class TestGenericMetrics(unittest.TestCase):
     """Generic metric model: per-workload metric bag, rc, and batch aggregation."""
@@ -2075,6 +2173,106 @@ class TestGenericMetrics(unittest.TestCase):
             "SELECT error_count FROM batches WHERE batch_id = 'gr1'"
         ).fetchone()
         self.assertEqual(row["error_count"], 1)
+
+    def test_error_count_includes_error_records(self) -> None:
+        # A standalone error record (e.g. a guest-side setup_error with no
+        # result) must count toward error_count so the runs list flags it.
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "error",
+                "source": "guest",
+                "workload_kind": "fio",
+                "batch_id": "er1",
+                "vm_name": "vm1",
+                "status": "setup_error",
+                "error_message": "no data disk",
+                "reported_at": "2026-07-22T05:55:00Z",
+            }
+        )
+        row = self.store._conn.execute(
+            "SELECT error_count, event_count, cycle_count"
+            " FROM batches WHERE batch_id = 'er1'"
+        ).fetchone()
+        self.assertEqual(row["error_count"], 1)
+        self.assertEqual(row["event_count"], 1)
+        self.assertEqual(row["cycle_count"], 0)
+
+    def test_backfill_counts_standalone_error_records(self) -> None:
+        # Backfill path (cold-start on upgrade) must include standalone error/event
+        # records in error_count, not just failed result cycles. Guards the SQL
+        # predicate `OR record_type IN ('error','event')` in the backfill UPDATE.
+        self.store.ingest(_fio_payload(batch_id="bf1", vm="vm1", cycle=1))
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "error",
+                "source": "guest",
+                "workload_kind": "fio",
+                "batch_id": "bf1",
+                "vm_name": "vm2",
+                "status": "setup_error",
+                "error_message": "no data disk",
+                "reported_at": "2026-07-22T05:55:00Z",
+            }
+        )
+        # Simulate an upgrade: clear the denormalized columns so the backfill
+        # recomputes them from scratch.
+        self.store._conn.execute(
+            "UPDATE batches SET error_count = 0, event_count = 0, cycle_count = 0,"
+            " list_sort_at = NULL WHERE batch_id = 'bf1'"
+        )
+        self.store._conn.commit()
+        self.store._backfill_batch_list_stats_columns()
+        row = self.store._conn.execute(
+            "SELECT error_count, event_count, cycle_count"
+            " FROM batches WHERE batch_id = 'bf1'"
+        ).fetchone()
+        self.assertEqual(row["error_count"], 1)
+        self.assertEqual(row["event_count"], 1)
+        self.assertEqual(row["cycle_count"], 1)
+
+    def test_migration_recounts_stale_error_count(self) -> None:
+        # A DB whose list columns were populated before standalone error/event
+        # records counted keeps a stale error_count: the list-stats backfill only
+        # touches rows with list_sort_at IS NULL. The one-time user_version
+        # migration must refresh error_count even when list_sort_at is set.
+        self.store.ingest(_fio_payload(batch_id="mig1", vm="vm1", cycle=1))
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "error",
+                "source": "guest",
+                "workload_kind": "fio",
+                "batch_id": "mig1",
+                "vm_name": "vm2",
+                "status": "setup_error",
+                "error_message": "no data disk",
+                "reported_at": "2026-07-22T05:55:00Z",
+            }
+        )
+        # Simulate a pre-migration DB: stale error_count, list_sort_at already
+        # populated (so the backfill skips it), version gate not yet advanced.
+        self.store._conn.execute(
+            "UPDATE batches SET error_count = 0, list_sort_at = 123"
+            " WHERE batch_id = 'mig1'"
+        )
+        self.store._conn.execute("PRAGMA user_version = 0")
+        self.store._conn.commit()
+        self.store.close()
+        # Reopen: _ensure_columns runs the one-time migration.
+        store2 = wr.Store(Path(self._td.name))
+        try:
+            row = store2._conn.execute(
+                "SELECT error_count FROM batches WHERE batch_id = 'mig1'"
+            ).fetchone()
+            self.assertEqual(row["error_count"], 1)
+            # Gate advanced so the recount does not run again.
+            self.assertEqual(
+                int(store2._conn.execute("PRAGMA user_version").fetchone()[0]), 1
+            )
+        finally:
+            store2.close()
 
     def test_status_fallback_from_rc(self) -> None:
         # No status/agent_state: fall back to the generic rc, not fio_rc.

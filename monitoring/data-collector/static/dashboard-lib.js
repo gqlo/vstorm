@@ -60,13 +60,92 @@
     return uiStatus === "running" ? "running" : "idle";
   }
 
-  /** Batches-list Workload status column: running / idle only. */
-  function fmtWorkloadColumn(s) {
-    if (!s) return "—";
-    const running = Number(s.running || 0);
-    const total = Number(s.configured ?? 0);
-    const idle = total > 0 ? Math.max(0, total - running) : Number(s.idle || 0);
-    return `${running} running · ${idle} idle`;
+  /** Cycle-column label: blank for error/event records (not workload cycles). */
+  function cycleLabel(record) {
+    const rt = record && record.record_type;
+    if (rt === "error" || rt === "event") return "—";
+    const c = record && record.cycle;
+    return c == null ? "—" : String(c);
+  }
+
+  /** Summary-strip totals for the runs list: batch count, configured VMs, error records. */
+  function summarizeBatchList(items) {
+    const list = items || [];
+    let batches = 0;
+    let configured = 0;
+    let error = 0;
+    for (const b of list) {
+      const s = (b && b.vm_summary) || {};
+      batches += 1;
+      configured += Number(s.configured || (b && b.total_vms) || 0);
+      // error_count counts error/event records (e.g. a guest setup_error),
+      // not just VMs in agent error state — the runs list flags those batches.
+      error += Number((b && b.error_count) || 0);
+    }
+    return { batches, configured, error };
+  }
+
+  /** True when any record is an exportable result/cycle — what the NDJSON export returns. */
+  function hasExportableResults(records) {
+    return (records || []).some((r) => {
+      const rt = r && r.record_type;
+      return rt == null || rt === "result" || rt === "cycle";
+    });
+  }
+
+  /** Human "x min/hours/days ago" for a unix-seconds timestamp; `nowSec` for tests. */
+  function fmtRelativeTime(ts, nowSec) {
+    if (ts == null || ts === "") return "—";
+    const t = Number(ts);
+    if (!Number.isFinite(t)) return fmtTs(ts); // non-numeric (e.g. ISO) → absolute
+    const now = nowSec != null ? Number(nowSec) : Date.now() / 1000;
+    let diff = now - t;
+    if (diff < 0) diff = 0; // clock skew / future stamp
+    const MIN = 60;
+    const HOUR = 3600;
+    const DAY = 86400;
+    if (diff < 45) return "just now";
+    if (diff < 90) return "1 min ago";
+    if (diff < 60 * MIN) return `${Math.round(diff / MIN)} min ago`;
+    if (diff < 90 * MIN) return "1 hour ago";
+    if (diff < 24 * HOUR) return `${Math.round(diff / HOUR)} hours ago`;
+    if (diff < 48 * HOUR) return "1 day ago";
+    if (diff < 30 * DAY) return `${Math.round(diff / DAY)} days ago`;
+    const MONTH = 30 * DAY;
+    const YEAR = 365 * DAY;
+    if (diff < YEAR) {
+      const m = Math.min(11, Math.max(1, Math.round(diff / MONTH)));
+      return `${m} month${m === 1 ? "" : "s"} ago`;
+    }
+    const y = Math.max(1, Math.round(diff / YEAR));
+    return `${y} year${y === 1 ? "" : "s"} ago`;
+  }
+
+  /** UTC YYYY-MM-DD for `days` days before `now` (default today); for date-range filters. */
+  function utcDateDaysAgo(days, now) {
+    const base =
+      now instanceof Date ? now : now != null ? new Date(now) : new Date();
+    const d = new Date(
+      Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate())
+    );
+    d.setUTCDate(d.getUTCDate() - Number(days || 0));
+    return d.toISOString().slice(0, 10);
+  }
+
+  /** Build the NDJSON bulk-export request path for a batch (optionally one VM). */
+  function resultsExportPath(batchId, opts) {
+    const o = opts || {};
+    const qp = new URLSearchParams({
+      export: "1",
+      record_type: o.recordType || "result",
+    });
+    if (o.vm) qp.set("vm", o.vm);
+    return `/v1/batches/${encodeURIComponent(batchId)}/results?${qp.toString()}`;
+  }
+
+  /** Filename for a downloaded NDJSON export (batch- or VM-scoped). */
+  function resultsExportFilename(batchId, vm) {
+    return vm ? `results-${batchId}-${vm}.ndjson` : `results-${batchId}.ndjson`;
   }
 
   /** Parse location hash (or a hash string) into a route object. */
@@ -484,7 +563,13 @@
     fmtNum,
     fmtBw,
     fmtWorkloadStatus,
-    fmtWorkloadColumn,
+    cycleLabel,
+    summarizeBatchList,
+    hasExportableResults,
+    fmtRelativeTime,
+    utcDateDaysAgo,
+    resultsExportPath,
+    resultsExportFilename,
     parseRoute,
     statusBadge,
     createAnchorUnix,
