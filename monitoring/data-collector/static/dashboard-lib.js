@@ -93,6 +93,34 @@
     });
   }
 
+  /** Human "x min/hours/days ago" for a unix-seconds timestamp; `nowSec` for tests. */
+  function fmtRelativeTime(ts, nowSec) {
+    if (ts == null || ts === "") return "—";
+    const t = Number(ts);
+    if (!Number.isFinite(t)) return fmtTs(ts); // non-numeric (e.g. ISO) → absolute
+    const now = nowSec != null ? Number(nowSec) : Date.now() / 1000;
+    let diff = now - t;
+    if (diff < 0) diff = 0; // clock skew / future stamp
+    const MIN = 60;
+    const HOUR = 3600;
+    const DAY = 86400;
+    if (diff < 45) return "just now";
+    if (diff < 90) return "1 min ago";
+    if (diff < 60 * MIN) return `${Math.round(diff / MIN)} min ago`;
+    if (diff < 90 * MIN) return "1 hour ago";
+    if (diff < 24 * HOUR) return `${Math.round(diff / HOUR)} hours ago`;
+    if (diff < 48 * HOUR) return "1 day ago";
+    if (diff < 30 * DAY) return `${Math.round(diff / DAY)} days ago`;
+    const MONTH = 30 * DAY;
+    const YEAR = 365 * DAY;
+    if (diff < YEAR) {
+      const m = Math.min(11, Math.max(1, Math.round(diff / MONTH)));
+      return `${m} month${m === 1 ? "" : "s"} ago`;
+    }
+    const y = Math.max(1, Math.round(diff / YEAR));
+    return `${y} year${y === 1 ? "" : "s"} ago`;
+  }
+
   /** UTC YYYY-MM-DD for `days` days before `now` (default today); for date-range filters. */
   function utcDateDaysAgo(days, now) {
     const base =
@@ -538,6 +566,7 @@
     cycleLabel,
     summarizeBatchList,
     hasExportableResults,
+    fmtRelativeTime,
     utcDateDaysAgo,
     resultsExportPath,
     resultsExportFilename,

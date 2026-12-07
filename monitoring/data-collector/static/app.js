@@ -9,7 +9,7 @@ const state = {
   filters: {
     q: "",
     archived: "0",
-    datePreset: "week", // week | all | today | day
+    datePreset: "all", // all | week | today | day
     date: "",
     namespace: "",
     api_server: "",
@@ -32,6 +32,7 @@ const {
   cycleLabel,
   summarizeBatchList,
   hasExportableResults,
+  fmtRelativeTime,
   utcDateDaysAgo,
   resultsExportPath,
   resultsExportFilename,
@@ -876,7 +877,7 @@ async function renderRuns(app) {
                 b.total_namespaces != null ? String(b.total_namespaces) : String((b.namespaces || []).length)
               )}</td>
               <td class="mono">${escapeHtml(b.vm_summary && b.vm_summary.configured != null ? String(b.vm_summary.configured) : "—")}</td>
-              <td class="mono">${escapeHtml(fmtTs(b.started_at))}</td>
+              <td class="mono" title="${escapeHtml(fmtTs(b.started_at))}">${escapeHtml(fmtRelativeTime(b.started_at))}</td>
               <td class="row-actions" onclick="event.stopPropagation()">
                 <a class="btn" href="#/runs/${encodeURIComponent(b.batch_id)}">Open</a>
                 <button type="button" class="btn danger btn-delete-batch" data-batch="${escapeHtml(b.batch_id)}">Delete</button>

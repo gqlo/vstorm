@@ -477,7 +477,7 @@ The home page is a **list of batches created by vstorm** — one row per `batch_
 | Batch started | vstorm `started_at` |
 | (actions) | **Open** / **Delete** |
 
-**Filters:** date (**past 7 days — default** / all / today UTC / specific day), namespace, API server, text search (matches batch id / basename / cloud-init / label / API server / namespace), active / archived / all. Optional **Auto** refresh (off by default); use **Refresh** for a one-shot update.
+**Filters:** date (**all dates — default** / past 7 days / today UTC / specific day), namespace, API server, text search (matches batch id / basename / cloud-init / label / API server / namespace), active / archived / all. **Batch started** shows relative time ("x min/hours/days ago"; exact UTC on hover). Optional **Auto** refresh (off by default); use **Refresh** for a one-shot update.
 
 ### 2. Run detail
 

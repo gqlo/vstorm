@@ -113,6 +113,32 @@ describe("hasExportableResults", () => {
   });
 });
 
+describe("fmtRelativeTime", () => {
+  const now = 1_000_000; // fixed "now" in unix seconds
+
+  it("buckets recent times into min/hours/days ago", () => {
+    assert.equal(lib.fmtRelativeTime(now - 10, now), "just now");
+    assert.equal(lib.fmtRelativeTime(now - 60, now), "1 min ago");
+    assert.equal(lib.fmtRelativeTime(now - 5 * 60, now), "5 min ago");
+    assert.equal(lib.fmtRelativeTime(now - 60 * 60, now), "1 hour ago");
+    assert.equal(lib.fmtRelativeTime(now - 3 * 3600, now), "3 hours ago");
+    assert.equal(lib.fmtRelativeTime(now - 24 * 3600, now), "1 day ago");
+    assert.equal(lib.fmtRelativeTime(now - 5 * 86400, now), "5 days ago");
+  });
+
+  it("extends to months and years", () => {
+    assert.equal(lib.fmtRelativeTime(now - 30 * 86400, now), "1 month ago");
+    assert.equal(lib.fmtRelativeTime(now - 60 * 86400, now), "2 months ago");
+    assert.equal(lib.fmtRelativeTime(now - 365 * 86400, now), "1 year ago");
+    assert.equal(lib.fmtRelativeTime(now - 2 * 365 * 86400, now), "2 years ago");
+  });
+
+  it("clamps future timestamps and handles null", () => {
+    assert.equal(lib.fmtRelativeTime(now + 500, now), "just now");
+    assert.equal(lib.fmtRelativeTime(null, now), "—");
+  });
+});
+
 describe("utcDateDaysAgo", () => {
   it("returns the UTC date N days before the given instant", () => {
     const now = new Date("2026-12-07T03:00:00Z");
