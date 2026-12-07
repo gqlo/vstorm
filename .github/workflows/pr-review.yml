@@ -380,13 +380,17 @@ jobs:
             marker `<!-- claude-review-summary -->` as the first line of its body.
 
             Procedure:
-            1. Read the existing review comment to carry findings forward:
-               `gh pr view ${{ github.event.pull_request.number }} --json comments`
-               Find the comment whose body begins with the marker above (that is your
-               previous review). If none exists yet, start fresh.
-            2. Re-check EVERY finding already listed in that comment against the current
-               checked-out code and update its Status: ✅ Fixed, ⚠️ Open, or 🔄 Partial.
-               Keep previously-resolved rows (do not drop history) so status is auditable.
+            1. Read your previous review comment to carry findings forward. Fetch ONLY
+               that comment (not the whole thread, which may contain large bot comments):
+               `gh pr view ${{ github.event.pull_request.number }} --json comments \
+                  -q '.comments[] | select(.body | startswith("<!-- claude-review-summary -->")) | .body'`
+               If it returns nothing, start fresh.
+            2. Re-check ONLY the still-open findings (⚠️ Open / 🔄 Partial) from that
+               comment against the current checked-out code, and update each Status to
+               ✅ Fixed, ⚠️ Open, or 🔄 Partial. Copy rows already marked ✅ Fixed
+               forward verbatim WITHOUT re-investigating them (do not drop history, so
+               status stays auditable) — this keeps the turn budget on what can still
+               change.
             3. Add rows for any new findings in the latest changes.
             4. Write the full comment body to /tmp/review.md, then publish it as a
                single, in-place-updated comment with:
