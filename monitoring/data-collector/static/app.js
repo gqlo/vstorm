@@ -768,26 +768,12 @@ async function renderRuns(app) {
       const s = b.vm_summary || {};
       acc.batches += 1;
       acc.configured += Number(s.configured || b.total_vms || 0);
-      acc.checked_in += Number(s.checked_in || 0);
-      if (s.vmi_running != null) {
-        acc.vmi_running += Number(s.vmi_running || 0);
-        acc.vmi_known = true;
-      }
-      acc.running += Number(s.running || 0);
-      acc.idle += Number(s.idle || 0);
-      acc.waiting += Number(s.waiting || 0);
       acc.error += Number(s.error || 0);
       return acc;
     },
     {
       batches: 0,
       configured: 0,
-      checked_in: 0,
-      vmi_running: 0,
-      vmi_known: false,
-      running: 0,
-      idle: 0,
-      waiting: 0,
       error: 0,
     }
   );
@@ -804,12 +790,7 @@ async function renderRuns(app) {
       <div class="row" style="justify-content:space-between;align-items:center">
         <div class="muted mono">
           ${escapeHtml(String(totals.batches))} batches ·
-          ${escapeHtml(String(totals.configured))} VMs created ·
-          ${escapeHtml(String(totals.checked_in))} contacted collector ·
-          ${escapeHtml(totals.vmi_known ? String(totals.vmi_running) : "—")} VMI running ·
-          ${escapeHtml(String(totals.running))} workload running ·
-          ${escapeHtml(String(totals.idle))} idle ·
-          ${escapeHtml(String(totals.waiting))} not contacted
+          ${escapeHtml(String(totals.configured))} VMs created
           ${totals.error ? ` · ${escapeHtml(String(totals.error))} error` : ""}
         </div>
         <a class="btn" href="#/timestamps">Timestamps</a>
@@ -879,7 +860,7 @@ async function renderRuns(app) {
             <th>API server</th>
             <th>Namespaces</th>
             <th>VMs</th>
-            <th>Started</th>
+            <th>Batch started</th>
             <th></th>
           </tr>
         </thead>

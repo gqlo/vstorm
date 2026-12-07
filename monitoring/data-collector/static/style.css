@@ -265,13 +265,13 @@ input[type="search"] {
   overflow-x: auto;
 }
 
-/* Batches table: fixed layout sized to its content (width:auto) so columns
-   pack together on the left with tight spacing instead of stretching across
-   the page. The pinned widths sum to ~55.5rem, which fits a normal window;
-   .table-wrap scrolls horizontally as a safety net on very narrow screens. */
+/* Batches table: fixed layout at full page width. Every column is pinned to a
+   compact width except API server, which is left unsized so it absorbs the
+   leftover space — the table fills the page without spreading empty gaps
+   between the other columns. */
 .runs-table {
   table-layout: fixed;
-  width: auto;
+  width: 100%;
 }
 
 .runs-table th,
@@ -285,10 +285,10 @@ input[type="search"] {
 .runs-table th.col-check,
 .runs-table td.col-check { width: 2.5rem; }
 .runs-table th:nth-child(2) { width: 8rem; }   /* Batch */
-.runs-table th:nth-child(3) { width: 13rem; }  /* API server */
+/* API server (3) is left unsized: it absorbs the remaining page width. */
 .runs-table th:nth-child(4) { width: 7rem; }   /* Namespaces (count) */
 .runs-table th:nth-child(5) { width: 4rem; }   /* VMs */
-.runs-table th:nth-child(6) { width: 10rem; }  /* Started */
+.runs-table th:nth-child(6) { width: 12rem; }  /* Batch started */
 .runs-table th:nth-child(7) { width: 11rem; }  /* Actions */
 .runs-table td.row-actions { overflow: visible; }
 
