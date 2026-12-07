@@ -265,10 +265,9 @@ input[type="search"] {
   overflow-x: auto;
 }
 
-/* Batches table: fixed layout at full page width. Every column is pinned to a
-   compact width except API server, which is left unsized so it absorbs the
-   leftover space — the table fills the page without spreading empty gaps
-   between the other columns. */
+/* Batches table: fixed layout at full page width with proportional (percentage)
+   column widths that sum to 100%, so the slack spreads evenly across every
+   column instead of one column absorbing it all. */
 .runs-table {
   table-layout: fixed;
   width: 100%;
@@ -283,13 +282,13 @@ input[type="search"] {
 }
 
 .runs-table th.col-check,
-.runs-table td.col-check { width: 2.5rem; }
-.runs-table th:nth-child(2) { width: 8rem; }   /* Batch */
-/* API server (3) is left unsized: it absorbs the remaining page width. */
-.runs-table th:nth-child(4) { width: 7rem; }   /* Namespaces (count) */
-.runs-table th:nth-child(5) { width: 4rem; }   /* VMs */
-.runs-table th:nth-child(6) { width: 12rem; }  /* Batch started */
-.runs-table th:nth-child(7) { width: 11rem; }  /* Actions */
+.runs-table td.col-check { width: 4%; }
+.runs-table th:nth-child(2) { width: 14%; }  /* Batch */
+.runs-table th:nth-child(3) { width: 26%; }  /* API server */
+.runs-table th:nth-child(4) { width: 12%; }  /* Namespaces (count) */
+.runs-table th:nth-child(5) { width: 10%; }  /* VMs */
+.runs-table th:nth-child(6) { width: 20%; }  /* Batch started */
+.runs-table th:nth-child(7) { width: 14%; }  /* Actions */
 .runs-table td.row-actions { overflow: visible; }
 
 table {
