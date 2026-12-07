@@ -68,6 +68,23 @@
     return c == null ? "—" : String(c);
   }
 
+  /** Summary-strip totals for the runs list: batch count, configured VMs, error records. */
+  function summarizeBatchList(items) {
+    const list = items || [];
+    let batches = 0;
+    let configured = 0;
+    let error = 0;
+    for (const b of list) {
+      const s = (b && b.vm_summary) || {};
+      batches += 1;
+      configured += Number(s.configured || (b && b.total_vms) || 0);
+      // error_count counts error/event records (e.g. a guest setup_error),
+      // not just VMs in agent error state — the runs list flags those batches.
+      error += Number((b && b.error_count) || 0);
+    }
+    return { batches, configured, error };
+  }
+
   /** Build the NDJSON bulk-export request path for a batch (optionally one VM). */
   function resultsExportPath(batchId, opts) {
     const o = opts || {};
@@ -500,6 +517,7 @@
     fmtBw,
     fmtWorkloadStatus,
     cycleLabel,
+    summarizeBatchList,
     resultsExportPath,
     resultsExportFilename,
     parseRoute,

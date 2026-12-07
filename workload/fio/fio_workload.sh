@@ -9,26 +9,8 @@
 
 set -euo pipefail
 
-# Install fio if not already present
-if ! command -v fio &> /dev/null; then
-    echo "fio not found, installing..."
-    if command -v dnf &> /dev/null; then
-        dnf install -y epel-release 2>/dev/null || true
-        dnf install -y fio
-    elif command -v yum &> /dev/null; then
-        yum install -y epel-release 2>/dev/null || true
-        yum install -y fio
-    elif command -v apt-get &> /dev/null; then
-        apt-get update && apt-get install -y fio
-    else
-        echo "Error: no supported package manager found."
-        exit 1
-    fi
-    if ! command -v fio &> /dev/null; then
-        echo "Error: failed to install fio."
-        exit 1
-    fi
-fi
+# fio is installed after the setup ERR trap is in place (see below), so an
+# install failure is reported to the collector like any other setup failure.
 
 WORKLOAD_TYPE="${WORKLOAD_TYPE:-randrw}"
 case "$WORKLOAD_TYPE" in
@@ -135,6 +117,27 @@ _fio_on_err() {
     exit "$code"
 }
 trap '_fio_on_err "$?" "$BASH_COMMAND"' ERR
+
+# Install fio if not already present. Package-manager failures trip the ERR trap
+# (reported as setup_error); the explicit refusals below use die_setup so they
+# reach the collector too.
+if ! command -v fio &> /dev/null; then
+    echo "fio not found, installing..."
+    if command -v dnf &> /dev/null; then
+        dnf install -y epel-release 2>/dev/null || true
+        dnf install -y fio
+    elif command -v yum &> /dev/null; then
+        yum install -y epel-release 2>/dev/null || true
+        yum install -y fio
+    elif command -v apt-get &> /dev/null; then
+        apt-get update && apt-get install -y fio
+    else
+        die_setup "no supported package manager found to install fio"
+    fi
+    if ! command -v fio &> /dev/null; then
+        die_setup "failed to install fio"
+    fi
+fi
 
 # Optional blank data disk from vstorm --data-disk-size (usually /dev/vdb).
 # Format once, mount, and add /etc/fstab so the mount survives reboot.

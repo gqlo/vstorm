@@ -2820,23 +2820,9 @@ class Store:
         JSON of each result (not the indexed summary row).
         """
         with self._lock:
-            clauses = ["batch_id = ?"]
-            args: list[Any] = [batch_id]
-            if vm:
-                clauses.append("(vm_name = ? OR hostname = ?)")
-                args.extend([vm, vm])
-            if record_type:
-                rt = _normalize_record_type(str(record_type))
-                aliases = {
-                    "manifest": ("manifest", "batch"),
-                    "result": ("result", "cycle"),
-                    "error": ("error", "event"),
-                    "heartbeat": ("heartbeat", "status"),
-                }.get(rt, (rt,))
-                placeholders = ", ".join("?" for _ in aliases)
-                clauses.append(f"record_type IN ({placeholders})")
-                args.extend(aliases)
-            where = " AND ".join(clauses)
+            where, args = self._result_filter_clauses(
+                batch_id, vm=vm, record_type=record_type
+            )
             rows = self._conn.execute(
                 f"""
                 SELECT result_id FROM results WHERE {where}
@@ -2851,6 +2837,57 @@ class Store:
                 if p is not None:
                     payloads.append(p)
             return payloads
+
+    def _result_filter_clauses(
+        self,
+        batch_id: str,
+        *,
+        vm: str | None = None,
+        record_type: str | None = None,
+    ) -> tuple[str, list[Any]]:
+        """Shared WHERE clause + args for result filters (vm, record_type)."""
+        clauses = ["batch_id = ?"]
+        args: list[Any] = [batch_id]
+        if vm:
+            clauses.append("(vm_name = ? OR hostname = ?)")
+            args.extend([vm, vm])
+        if record_type:
+            rt = _normalize_record_type(str(record_type))
+            aliases = {
+                "manifest": ("manifest", "batch"),
+                "result": ("result", "cycle"),
+                "error": ("error", "event"),
+                "heartbeat": ("heartbeat", "status"),
+            }.get(rt, (rt,))
+            placeholders = ", ".join("?" for _ in aliases)
+            clauses.append(f"record_type IN ({placeholders})")
+            args.extend(aliases)
+        return " AND ".join(clauses), args
+
+    def count_result_payloads(
+        self,
+        batch_id: str,
+        *,
+        vm: str | None = None,
+        record_type: str | None = None,
+        cap: int | None = None,
+    ) -> int:
+        """Count matching result rows; `cap` bounds the scan for a cheap over-cap check."""
+        with self._lock:
+            where, args = self._result_filter_clauses(
+                batch_id, vm=vm, record_type=record_type
+            )
+            if cap is not None:
+                row = self._conn.execute(
+                    f"SELECT COUNT(*) AS n FROM "
+                    f"(SELECT 1 FROM results WHERE {where} LIMIT ?)",
+                    [*args, max(0, int(cap))],
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    f"SELECT COUNT(*) AS n FROM results WHERE {where}", args
+                ).fetchone()
+            return int(row["n"]) if row else 0
 
     def _load_result_payload(self, result_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
@@ -2989,10 +3026,19 @@ def make_handler(app: App):
             self.end_headers()
             self.wfile.write(data)
 
-        def _bytes(self, status: int, data: bytes, content_type: str) -> None:
+        def _bytes(
+            self,
+            status: int,
+            data: bytes,
+            content_type: str,
+            *,
+            cache_control: str | None = None,
+        ) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
+            if cache_control:
+                self.send_header("Cache-Control", cache_control)
             self._cors_headers()
             self.end_headers()
             self.wfile.write(data)
@@ -3254,16 +3300,20 @@ def make_handler(app: App):
             m = re.fullmatch(r"/v1/batches/([^/]+)/results", path)
             if m:
                 if (qs.get("export") or ["0"])[0] not in ("0", "", "false"):
-                    # Fetch one past the cap so a full result set can be
-                    # distinguished from a truncated one; reject rather than
-                    # silently save an incomplete export.
-                    payloads = app.store.iter_result_payloads(
-                        m.group(1),
-                        vm=(qs.get("vm") or [None])[0],
-                        record_type=(qs.get("record_type") or [None])[0],
-                        limit=RESULTS_EXPORT_MAX + 1,
-                    )
-                    if len(payloads) > RESULTS_EXPORT_MAX:
+                    export_vm = (qs.get("vm") or [None])[0]
+                    export_rt = (qs.get("record_type") or [None])[0]
+                    # Count first (cheap, capped) so an over-cap export is
+                    # rejected rather than silently truncated, without reading
+                    # tens of thousands of payload files off disk to find out.
+                    if (
+                        app.store.count_result_payloads(
+                            m.group(1),
+                            vm=export_vm,
+                            record_type=export_rt,
+                            cap=RESULTS_EXPORT_MAX + 1,
+                        )
+                        > RESULTS_EXPORT_MAX
+                    ):
                         self._json(
                             413,
                             {
@@ -3274,11 +3324,22 @@ def make_handler(app: App):
                             },
                         )
                         return
+                    payloads = app.store.iter_result_payloads(
+                        m.group(1),
+                        vm=export_vm,
+                        record_type=export_rt,
+                        limit=RESULTS_EXPORT_MAX,
+                    )
                     body = "".join(
                         json.dumps(p, separators=(",", ":"), sort_keys=True) + "\n"
                         for p in payloads
                     ).encode("utf-8")
-                    self._bytes(200, body, "application/x-ndjson; charset=utf-8")
+                    self._bytes(
+                        200,
+                        body,
+                        "application/x-ndjson; charset=utf-8",
+                        cache_control="no-store",
+                    )
                     return
                 try:
                     limit = int((qs.get("limit") or ["200"])[0])

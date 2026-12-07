@@ -31,6 +31,7 @@ const {
   fmtBw,
   fmtWorkloadStatus,
   cycleLabel,
+  summarizeBatchList,
   resultsExportPath,
   resultsExportFilename,
   parseRoute,
@@ -150,10 +151,14 @@ async function api(path, opts = {}) {
     }
     const text = await res.text();
     let data = null;
-    try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = { error: text };
+    // Skip JSON.parse for a successful raw body (e.g. a large NDJSON export);
+    // still parse error responses so the error message surfaces.
+    if (!opts.raw || !res.ok) {
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = { error: text };
+      }
     }
     return { res, data, text };
   };
@@ -767,20 +772,7 @@ async function renderRuns(app) {
   const items = data.items || [];
   const facets = data.facets || {};
   const f = state.filters;
-  const totals = items.reduce(
-    (acc, b) => {
-      const s = b.vm_summary || {};
-      acc.batches += 1;
-      acc.configured += Number(s.configured || b.total_vms || 0);
-      acc.error += Number(s.error || 0);
-      return acc;
-    },
-    {
-      batches: 0,
-      configured: 0,
-      error: 0,
-    }
-  );
+  const totals = summarizeBatchList(items);
 
   const opt = (value, label, selected) =>
     `<option value="${escapeHtml(value)}" ${selected ? "selected" : ""}>${escapeHtml(label)}</option>`;

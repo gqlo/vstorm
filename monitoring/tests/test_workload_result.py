@@ -1747,6 +1747,17 @@ class TestStoreQueries(unittest.TestCase):
         # Unknown batch → empty, no error.
         self.assertEqual(self.store.iter_result_payloads("nope"), [])
 
+    def test_count_result_payloads_filters_and_caps(self) -> None:
+        self.assertEqual(self.store.count_result_payloads("q1", record_type="result"), 2)
+        self.assertEqual(
+            self.store.count_result_payloads("q1", vm="vm1", record_type="result"), 1
+        )
+        # cap bounds the returned count for a cheap over-cap check.
+        self.assertEqual(
+            self.store.count_result_payloads("q1", record_type="result", cap=1), 1
+        )
+        self.assertEqual(self.store.count_result_payloads("nope"), 0)
+
 
 class TestHTTPApi(unittest.TestCase):
     def setUp(self) -> None:
@@ -1999,6 +2010,7 @@ class TestHTTPApi(unittest.TestCase):
             self.assertTrue(
                 (resp.headers.get("Content-Type") or "").startswith("application/x-ndjson")
             )
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
             body = resp.read().decode("utf-8")
 
         lines = [ln for ln in body.splitlines() if ln.strip()]

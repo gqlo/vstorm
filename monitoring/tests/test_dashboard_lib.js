@@ -57,6 +57,38 @@ describe("cycleLabel", () => {
   });
 });
 
+describe("summarizeBatchList", () => {
+  it("counts batches and configured VMs, and sums error_count", () => {
+    const totals = lib.summarizeBatchList([
+      { error_count: 2, vm_summary: { configured: 5, error: 0 } },
+      { error_count: 0, vm_summary: { configured: 3, error: 1 } },
+      { error_count: 1, total_vms: 4 },
+    ]);
+    assert.deepEqual(totals, { batches: 3, configured: 12, error: 3 });
+  });
+
+  it("flags a batch whose only error is a standalone error record", () => {
+    // vm_summary.error stays 0 for a setup_error record, but error_count is 1.
+    const totals = lib.summarizeBatchList([
+      { error_count: 1, vm_summary: { configured: 1, error: 0 } },
+    ]);
+    assert.equal(totals.error, 1);
+  });
+
+  it("handles missing fields and empty input", () => {
+    assert.deepEqual(lib.summarizeBatchList([]), {
+      batches: 0,
+      configured: 0,
+      error: 0,
+    });
+    assert.deepEqual(lib.summarizeBatchList([{}]), {
+      batches: 1,
+      configured: 0,
+      error: 0,
+    });
+  });
+});
+
 describe("resultsExportPath", () => {
   it("builds a batch-scoped export path", () => {
     assert.equal(
