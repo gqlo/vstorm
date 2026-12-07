@@ -30,7 +30,6 @@ const {
   fmtNum,
   fmtBw,
   fmtWorkloadStatus,
-  fmtWorkloadColumn,
   parseRoute,
   statusBadge,
   bootDurationsSeconds,
@@ -1054,7 +1053,6 @@ async function renderRun(app, batchId) {
         <div>
           <h2 style="margin:0">${escapeHtml(summaryTitle)} ${b.archived ? '<span class="badge archived">archived</span>' : ""}</h2>
           <div class="muted">${escapeHtml(b.basename || "")} · ${escapeHtml(b.fingerprint || b.cloudinit || "")}</div>
-          <div class="muted" style="margin-top:0.35rem">${escapeHtml(fmtWorkloadColumn(vs))}</div>
           <div class="muted mono" style="margin-top:0.35rem">
             <span id="boot-summary">${escapeHtml(bootSummary)}</span>
             · <a href="#/runs/${encodeURIComponent(batchId)}/timestamps">View object creation timestamps</a>
