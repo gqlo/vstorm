@@ -265,11 +265,13 @@ input[type="search"] {
   overflow-x: auto;
 }
 
-/* Batches table: fixed layout, sized to content so columns pack together
-   instead of stretching to fill the page width. */
+/* Batches table: fixed layout at full container width. Pin only the
+   naturally-narrow columns; the text-heavy columns (API server, Namespaces)
+   absorb the remaining width with ellipsis, so the total never exceeds the
+   viewport and the actions/Delete column is never pushed off-screen. */
 .runs-table {
   table-layout: fixed;
-  width: auto;
+  width: 100%;
 }
 
 .runs-table th,
@@ -283,8 +285,8 @@ input[type="search"] {
 .runs-table th.col-check,
 .runs-table td.col-check { width: 2.5rem; }
 .runs-table th:nth-child(2) { width: 8rem; }   /* Batch */
-.runs-table th:nth-child(3) { width: 16rem; }  /* API server (≈ 2× Batch) */
-.runs-table th:nth-child(4) { width: 12rem; }  /* Namespaces */
+/* API server (3) and Namespaces (4) are left unsized: they share the leftover
+   width so the table fills the container without overflowing. */
 .runs-table th:nth-child(5) { width: 4rem; }   /* VMs */
 .runs-table th:nth-child(6) { width: 11rem; }  /* Started */
 .runs-table th:nth-child(7) { width: 11rem; }  /* Actions */
