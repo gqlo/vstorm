@@ -8,6 +8,10 @@
 # Paths (defaults target a RHEL guest; tests override them): HDB_HOME, PGDATA,
 #   HDB_BUILD_TCL, HDB_RUN_TCL, HDB_BUILD_MARKER, HDB_BUILD_LOG, HDB_RESULT_TXT,
 #   HDB_RESULTS_DIR.
+# Dedicated DB disk (optional): HDB_DATA_DISK (e.g. /dev/vdb from --data-disk-size)
+#   runs the database on its own block volume, mounted at PGDATA, so DB I/O is
+#   isolated from the root disk for storage benchmarking. HDB_DATA_FSTYPE sets the
+#   filesystem (default xfs). Unset HDB_DATA_DISK keeps PGDATA on the root disk.
 
 set -euo pipefail
 
@@ -27,6 +31,10 @@ BUILD_MARKER="${HDB_BUILD_MARKER:-/var/lib/vstorm-hammerdb-build.done}"
 HDB_BUILD_LOG="${HDB_BUILD_LOG:-/root/hammerdb-build.log}"
 HDB_RESULT_TXT="${HDB_RESULT_TXT:-/root/hammerdb-result.txt}"
 HDB_RESULTS_DIR="${HDB_RESULTS_DIR:-/root/hammerdb-results}"
+
+# Optional dedicated DB disk. Empty (default) leaves PGDATA on the root filesystem.
+HDB_DATA_DISK="${HDB_DATA_DISK:-}"
+HDB_DATA_FSTYPE="${HDB_DATA_FSTYPE:-xfs}"
 
 RESULT_RETRY="${RESULT_RETRY:-3}"
 RESULT_TIMEOUT="${RESULT_TIMEOUT:-30}"
@@ -311,7 +319,49 @@ PY
     return 0
 }
 
+# Put PGDATA on a dedicated block disk (e.g. /dev/vdb from `vstorm --data-disk-size`)
+# so the database's I/O is isolated from the root disk when benchmarking storage.
+# Mounts the disk at PGDATA (kept at the RHEL default so postgresql.service needs no
+# unit override). Formats ONLY when the disk has no filesystem, so a reboot re-mounts
+# the existing DB instead of wiping it. No-op unless HDB_DATA_DISK is set.
+prepare_data_disk() {
+	local dev="$1"
+	# lsblk fails for a missing/non-block path -- fail fast on misconfiguration
+	# rather than mkfs'ing the wrong thing.
+	if ! lsblk "$dev" &>/dev/null; then
+		echo "HDB_DATA_DISK=$dev is not a usable block device; aborting" >&2
+		return 1
+	fi
+	if blkid "$dev" &>/dev/null; then
+		echo "Data disk $dev already has a filesystem; mounting without reformat"
+	else
+		echo "Formatting data disk $dev as $HDB_DATA_FSTYPE for PGDATA"
+		"mkfs.$HDB_DATA_FSTYPE" "$dev"
+	fi
+	mkdir -p "$PGDATA"
+	# Idempotent across reboots: only mount if PGDATA isn't already the mount point.
+	if mountpoint -q "$PGDATA"; then
+		echo "$PGDATA is already a mount point; leaving it mounted"
+	else
+		mount "$dev" "$PGDATA"
+	fi
+	# A fresh mkfs leaves the mount root-owned; PostgreSQL requires the data dir
+	# owned by the postgres user with the right SELinux context (best-effort).
+	chown postgres:postgres "$PGDATA" 2>/dev/null || true
+	if command -v restorecon &>/dev/null; then
+		restorecon -R "$PGDATA" 2>/dev/null || true
+	fi
+}
+
 post_agent_heartbeat running || true
+
+if [[ -n "$HDB_DATA_DISK" ]]; then
+	echo "Using dedicated DB disk $HDB_DATA_DISK for PGDATA ($PGDATA)"
+	if ! prepare_data_disk "$HDB_DATA_DISK"; then
+		post_agent_heartbeat error || true
+		exit 1
+	fi
+fi
 
 # 1) Initialize and start PostgreSQL, then set up credentials.
 # HammerDB connects over TCP (pg_host=localhost) as the superuser WITH a
