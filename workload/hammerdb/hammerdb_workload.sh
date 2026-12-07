@@ -8,6 +8,15 @@
 # Paths (defaults target a RHEL guest; tests override them): HDB_HOME, PGDATA,
 #   HDB_BUILD_TCL, HDB_RUN_TCL, HDB_BUILD_MARKER, HDB_BUILD_LOG, HDB_RESULT_TXT,
 #   HDB_RESULTS_DIR.
+# Dedicated DB disk (optional): HDB_DATA_DISK runs the database on its own block
+#   volume, so DB I/O is isolated from the root disk for storage benchmarking. It
+#   defaults to VSTORM_DATA_DISK, which vstorm auto-injects as the data disk's stable
+#   /dev/disk/by-id/virtio-<serial> path when --data-disk-size is set -- so you don't
+#   hardcode a kernel device name. The disk is mounted at HDB_DATA_MOUNT (default:
+#   PGDATA's parent) and PGDATA stays a subdirectory of it -- so a filesystem that
+#   creates lost+found at its root (ext4) doesn't make the data dir non-empty for
+#   initdb. HDB_DATA_FSTYPE sets the filesystem (default xfs). Both unset keeps PGDATA
+#   on the root disk.
 
 set -euo pipefail
 
@@ -27,6 +36,16 @@ BUILD_MARKER="${HDB_BUILD_MARKER:-/var/lib/vstorm-hammerdb-build.done}"
 HDB_BUILD_LOG="${HDB_BUILD_LOG:-/root/hammerdb-build.log}"
 HDB_RESULT_TXT="${HDB_RESULT_TXT:-/root/hammerdb-result.txt}"
 HDB_RESULTS_DIR="${HDB_RESULTS_DIR:-/root/hammerdb-results}"
+
+# Optional dedicated DB disk. Defaults to VSTORM_DATA_DISK (the by-id path vstorm
+# injects for --data-disk-size); both empty leaves PGDATA on the root filesystem.
+# The disk is mounted at HDB_DATA_MOUNT and PGDATA is a subdirectory of it (never the
+# filesystem root, so ext4's lost+found cannot block initdb). Default mount is
+# PGDATA's parent, which keeps PGDATA at the RHEL default (postgresql.service needs
+# no unit override).
+HDB_DATA_DISK="${HDB_DATA_DISK:-${VSTORM_DATA_DISK:-}}"
+HDB_DATA_FSTYPE="${HDB_DATA_FSTYPE:-xfs}"
+HDB_DATA_MOUNT="${HDB_DATA_MOUNT:-$(dirname "$PGDATA")}"
 
 RESULT_RETRY="${RESULT_RETRY:-3}"
 RESULT_TIMEOUT="${RESULT_TIMEOUT:-30}"
@@ -311,7 +330,72 @@ PY
     return 0
 }
 
+# Put PGDATA on a dedicated block disk (e.g. /dev/vdb from `vstorm --data-disk-size`)
+# so the database's I/O is isolated from the root disk when benchmarking storage.
+# The disk is mounted at HDB_DATA_MOUNT and PGDATA lives in a subdirectory of it, so
+# a filesystem that seeds lost+found at its root (ext4) cannot make the data dir
+# non-empty and break initdb. Formats ONLY when the disk has no filesystem, so a
+# reboot re-mounts the existing DB instead of wiping it. No-op unless HDB_DATA_DISK
+# is set. Every required step (format/mkdir/mount) returns non-zero on failure --
+# the function runs under `if !` (which disables errexit), so the caller only aborts
+# before initdb when we propagate failures explicitly.
+prepare_data_disk() {
+	local dev="$1"
+	# lsblk fails for a missing/non-block path -- fail fast on misconfiguration
+	# rather than mkfs'ing the wrong thing.
+	if ! lsblk "$dev" &>/dev/null; then
+		echo "HDB_DATA_DISK=$dev is not a usable block device; aborting" >&2
+		return 1
+	fi
+	mkdir -p "$HDB_DATA_MOUNT" || return 1
+	if mountpoint -q "$HDB_DATA_MOUNT"; then
+		# Already mounted (e.g. a reboot): it must be our configured disk, else the
+		# DB would silently run on the wrong volume. Compare *resolved* device nodes:
+		# $dev is typically a by-id symlink (VSTORM_DATA_DISK=/dev/disk/by-id/virtio-*)
+		# while findmnt reports the canonical kernel name (/dev/vdb), so canonicalize
+		# both with readlink -f before comparing. Never format in this case.
+		local src src_real dev_real
+		src=$(findmnt -n -o SOURCE "$HDB_DATA_MOUNT" 2>/dev/null || true)
+		src_real=$(readlink -f "$src" 2>/dev/null || printf '%s' "$src")
+		dev_real=$(readlink -f "$dev" 2>/dev/null || printf '%s' "$dev")
+		if [[ -n "$src_real" && "$src_real" == "$dev_real" ]]; then
+			echo "$HDB_DATA_MOUNT already mounted from $dev; leaving it mounted"
+		else
+			echo "$HDB_DATA_MOUNT is mounted from '${src:-unknown}', not $dev; aborting" >&2
+			return 1
+		fi
+	else
+		# Not mounted: format only a blank disk, then mount it.
+		if blkid "$dev" &>/dev/null; then
+			echo "Data disk $dev already has a filesystem; mounting without reformat"
+		else
+			echo "Formatting data disk $dev as $HDB_DATA_FSTYPE"
+			"mkfs.$HDB_DATA_FSTYPE" "$dev" || return 1
+		fi
+		mount "$dev" "$HDB_DATA_MOUNT" || return 1
+	fi
+	# PGDATA is a subdirectory of the mounted disk (never the fs root). A fresh mkfs
+	# leaves the mount root-owned; PostgreSQL requires the data dir owned by the
+	# postgres user with the right SELinux context (best-effort).
+	mkdir -p "$PGDATA" || return 1
+	chown postgres:postgres "$HDB_DATA_MOUNT" "$PGDATA" 2>/dev/null || true
+	if command -v restorecon &>/dev/null; then
+		restorecon -R "$HDB_DATA_MOUNT" 2>/dev/null || true
+	fi
+	# Explicit success: the required steps above return 1 on failure, so reaching
+	# here means the disk is ready. (errexit is off inside this function.)
+	return 0
+}
+
 post_agent_heartbeat running || true
+
+if [[ -n "$HDB_DATA_DISK" ]]; then
+	echo "Using dedicated DB disk $HDB_DATA_DISK for PGDATA ($PGDATA)"
+	if ! prepare_data_disk "$HDB_DATA_DISK"; then
+		post_agent_heartbeat error || true
+		exit 1
+	fi
+fi
 
 # 1) Initialize and start PostgreSQL, then set up credentials.
 # HammerDB connects over TCP (pg_host=localhost) as the superuser WITH a
@@ -331,7 +415,15 @@ if [[ -f "$PGDATA/pg_hba.conf" ]]; then
 fi
 printf 'host all all 127.0.0.1/32 md5\nhost all all ::1/128 md5\n' \
     >> "$PGDATA/pg_hba.conf"
-systemctl enable --now postgresql
+# With a dedicated data disk, do NOT enable postgresql: on reboot the enabled unit
+# would start before this workload remounts the disk and fail (or run on an empty
+# PGDATA). This one-shot workload service reruns each boot and starts PostgreSQL
+# after the mount, so just start it now. Without a data disk, enable it as before.
+if [[ -n "$HDB_DATA_DISK" ]]; then
+    systemctl start postgresql
+else
+    systemctl enable --now postgresql
+fi
 # pg_superuserpass in build.tcl must match this password.
 sudo -u postgres psql -c "ALTER ROLE postgres WITH PASSWORD 'postgres';"
 sudo -u postgres psql -tc "SELECT 1 FROM pg_roles WHERE rolname='tpcc'" \

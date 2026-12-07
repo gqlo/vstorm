@@ -38,9 +38,21 @@ case "$script" in
 esac
 exit 0
 MOCKEOF
-    for _b in postgresql-setup systemctl sudo psql; do
+    for _b in systemctl sudo psql; do
         printf '#!/bin/bash\nexit 0\n' > "$_HDB_MOCK_BIN/$_b"
     done
+    # postgresql-setup echoes a marker so a test can assert that DB init did (or did
+    # NOT) run -- e.g. a failed disk prep must abort before initdb.
+    printf '#!/bin/bash\necho "MOCK postgresql-setup $*"\nexit 0\n' > "$_HDB_MOCK_BIN/postgresql-setup"
+    # Data-disk mocks (only exercised when HDB_DATA_DISK is set). Each honours an
+    # env knob so a test can simulate a bad device, a pre-formatted or already-mounted
+    # disk, or a format/mount failure without needing a real block device or root.
+    printf '#!/bin/bash\nexit "${HDB_MOCK_LSBLK_EXIT:-0}"\n' > "$_HDB_MOCK_BIN/lsblk"
+    printf '#!/bin/bash\nexit "${HDB_MOCK_BLKID_EXIT:-1}"\n' > "$_HDB_MOCK_BIN/blkid"
+    printf '#!/bin/bash\necho "MOCK mkfs.xfs $*"\nexit "${HDB_MOCK_MKFS_EXIT:-0}"\n' > "$_HDB_MOCK_BIN/mkfs.xfs"
+    printf '#!/bin/bash\necho "MOCK mount $*"\nexit "${HDB_MOCK_MOUNT_EXIT:-0}"\n' > "$_HDB_MOCK_BIN/mount"
+    printf '#!/bin/bash\nexit "${HDB_MOCK_MOUNTPOINT_EXIT:-1}"\n' > "$_HDB_MOCK_BIN/mountpoint"
+    printf '#!/bin/bash\nprintf "%%s\\n" "${HDB_MOCK_FINDMNT_SRC:-}"\nexit 0\n' > "$_HDB_MOCK_BIN/findmnt"
     chmod +x "$_HDB_MOCK_BIN"/*
     export PATH="$_HDB_MOCK_BIN:$PATH"
 }
@@ -64,7 +76,8 @@ _hdb_prepare() {
     export HDB_RESULTS_DIR="$_HDB_WORK/results"
     export RESULT_TIMESTAMP_FILE="$_HDB_WORK/timestamp.txt"
     export HDB_RAMPUP=0 HDB_DURATION=0 HDB_WAREHOUSES=1 HDB_VU=1
-    unset RESULT_SERVER_URL
+    # Clean slate: a test opts into the data-disk path by exporting these itself.
+    unset RESULT_SERVER_URL HDB_DATA_DISK VSTORM_DATA_DISK
 }
 
 _hdb_cleanup() {
@@ -246,5 +259,166 @@ _hdb_cleanup() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"did not complete cleanly"* ]]
     [[ "$output" == *"Agent heartbeat (error)"* ]]
+    _hdb_cleanup
+}
+
+# ===================================================================
+# Dedicated DB disk: HDB_DATA_DISK runs PGDATA on its own block volume
+# ===================================================================
+
+@test "HDB: no data disk by default -- PGDATA stays on the root filesystem" {
+    _hdb_prepare
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    # Without HDB_DATA_DISK the disk-prep path is skipped entirely.
+    [[ "$output" != *"dedicated DB disk"* ]]
+    [[ "$output" != *"MOCK mkfs"* ]]
+    [[ "$output" != *"MOCK mount"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: blank data disk is formatted, mounted at PGDATA's parent, then the run proceeds" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/vdb
+    export HDB_MOCK_BLKID_EXIT=1   # no existing filesystem -> format
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Using dedicated DB disk /dev/vdb for PGDATA"* ]]
+    [[ "$output" == *"Formatting data disk /dev/vdb as xfs"* ]]
+    [[ "$output" == *"MOCK mkfs.xfs /dev/vdb"* ]]
+    # Mounted at PGDATA's PARENT (not PGDATA itself): PGDATA is a subdirectory, so an
+    # ext4 lost+found at the fs root can't make the data dir non-empty for initdb.
+    [[ "$output" == *"MOCK mount /dev/vdb $_HDB_WORK"* ]]
+    [[ "$output" != *"MOCK mount /dev/vdb $PGDATA"* ]]
+    [[ -d "$PGDATA" ]]
+    # The benchmark still runs end-to-end after the disk is prepared.
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: a pre-formatted data disk is mounted without reformat (reboot-safe)" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/vdb
+    export HDB_MOCK_BLKID_EXIT=0   # existing filesystem -> do NOT format
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already has a filesystem; mounting without reformat"* ]]
+    [[ "$output" != *"MOCK mkfs"* ]]
+    [[ "$output" == *"MOCK mount /dev/vdb $_HDB_WORK"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: an already-mounted disk from the configured device is not remounted" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/vdb
+    export HDB_MOCK_MOUNTPOINT_EXIT=0    # mount point is already mounted
+    export HDB_MOCK_FINDMNT_SRC=/dev/vdb # ...from the configured device
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already mounted from /dev/vdb; leaving it mounted"* ]]
+    [[ "$output" != *"MOCK mount"* ]]
+    [[ "$output" != *"MOCK mkfs"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: a by-id HDB_DATA_DISK matches the canonical findmnt source on reboot" {
+    # Reboot scenario in the recommended setup: HDB_DATA_DISK is a by-id symlink
+    # (what vstorm injects), but findmnt reports the canonical kernel node. The guard
+    # must resolve both and recognize them as the same disk -- not abort. Use a real
+    # symlink so readlink -f actually canonicalizes it.
+    _hdb_prepare
+    printf '' > "$_HDB_WORK/vdb"                       # stand-in canonical device node
+    ln -s "$_HDB_WORK/vdb" "$_HDB_WORK/by-id-vstormdata"
+    export HDB_DATA_DISK="$_HDB_WORK/by-id-vstormdata" # by-id symlink
+    export HDB_MOCK_MOUNTPOINT_EXIT=0                  # already mounted
+    export HDB_MOCK_FINDMNT_SRC="$_HDB_WORK/vdb"       # ...reported as the canonical node
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already mounted from $_HDB_WORK/by-id-vstormdata; leaving it mounted"* ]]
+    [[ "$output" != *"aborting"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: an existing mount from a DIFFERENT device aborts before initdb" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/vdb
+    export HDB_MOCK_MOUNTPOINT_EXIT=0    # mount point is already mounted
+    export HDB_MOCK_FINDMNT_SRC=/dev/vdc # ...but from the WRONG device
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"mounted from '/dev/vdc', not /dev/vdb; aborting"* ]]
+    # Must not format the configured disk or reach DB init when the mount is wrong.
+    [[ "$output" != *"MOCK mkfs"* ]]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
+    [[ "$output" != *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: a non-block HDB_DATA_DISK aborts before touching the database" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/nope
+    export HDB_MOCK_LSBLK_EXIT=1   # not a usable block device
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"is not a usable block device"* ]]
+    # Never proceeds to format or run.
+    [[ "$output" != *"MOCK mkfs"* ]]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
+    [[ "$output" != *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: a mkfs failure aborts before initdb (errexit is off inside the function)" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/vdb
+    export HDB_MOCK_BLKID_EXIT=1   # blank -> will format
+    export HDB_MOCK_MKFS_EXIT=1    # ...and the format fails
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    # Prep failure is propagated: error heartbeat fired, DB init never ran.
+    [[ "$output" != *"MOCK mount"* ]]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
+    [[ "$output" != *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: a mount failure aborts before initdb" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/vdb
+    export HDB_MOCK_BLKID_EXIT=0   # pre-formatted -> skip mkfs, go straight to mount
+    export HDB_MOCK_MOUNT_EXIT=1   # ...and the mount fails
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
+    [[ "$output" != *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: HDB_DATA_DISK defaults to VSTORM_DATA_DISK (vstorm's injected by-id path)" {
+    _hdb_prepare
+    # No explicit HDB_DATA_DISK; vstorm injects VSTORM_DATA_DISK for --data-disk-size.
+    export VSTORM_DATA_DISK=/dev/disk/by-id/virtio-vstormdata
+    export HDB_MOCK_BLKID_EXIT=1   # blank -> format
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Using dedicated DB disk /dev/disk/by-id/virtio-vstormdata"* ]]
+    [[ "$output" == *"MOCK mount /dev/disk/by-id/virtio-vstormdata $_HDB_WORK"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: explicit HDB_DATA_DISK overrides VSTORM_DATA_DISK" {
+    _hdb_prepare
+    export HDB_DATA_DISK=/dev/vdb
+    export VSTORM_DATA_DISK=/dev/disk/by-id/virtio-vstormdata
+    export HDB_MOCK_BLKID_EXIT=0   # pre-formatted
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Using dedicated DB disk /dev/vdb"* ]]
+    [[ "$output" != *"virtio-vstormdata"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
     _hdb_cleanup
 }

@@ -14,6 +14,13 @@ HOOK="${BATS_TEST_DIRNAME}/../hooks/pre-push"
 ZERO="0000000000000000000000000000000000000000"
 
 setup() {
+	# git injects GIT_DIR/GIT_INDEX_FILE (and friends) into hook processes. When this
+	# suite runs via `bats tests/` from a pre-commit hook, those vars would otherwise
+	# override the `-C "$_REPO"` below and make this test's throwaway commits land in
+	# the REAL repo (absolute GIT_DIR from a linked worktree) -- corrupting the branch
+	# and clobbering its index. Unset them so every git command here resolves to the
+	# sandbox repo, regardless of how bats was invoked.
+	unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
 	_PP_DIR=$(mktemp -d)
 	_PP_STUB=$(mktemp -d)
 	export CLAUDE_CALL_LOG="$_PP_DIR/claude-calls.log"

@@ -60,8 +60,46 @@ with HammerDB + the DB added. See the
 for the full rationale.
 
 Size the root disk for the database: `HDB_WAREHOUSES` × ~100 MB plus the OS. Raise
-`--storage-size`, or attach a data disk with `--data-disk-size=N` and point the DB
-data directory at it.
+`--storage-size`, or run the database on a **dedicated data disk** (recommended for
+storage benchmarking — see below).
+
+## Dedicated DB disk (recommended for storage benchmarks)
+
+By default the database lives on the root filesystem, so `NOPM`/`TPM` mix the OS's
+own I/O with the database's. To isolate DB I/O — and to put `PGDATA` on the exact
+storage class you want to measure — attach a blank data disk and point the database
+at it:
+
+```bash
+vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+  --data-disk-size=50Gi --storage-class=<class-under-test> \
+  --cores=8 --memory=16Gi --vms=5
+```
+
+`--data-disk-size` attaches a blank **block** volume and stamps it with a stable
+serial, so it appears in the guest at a deterministic
+`/dev/disk/by-id/virtio-vstormdata` path (independent of `vda`/`vdb` kernel naming).
+vstorm auto-injects that path as the guest env var `VSTORM_DATA_DISK`, and the
+workload defaults `HDB_DATA_DISK` to it — so **you don't hardcode a device name**.
+(Set `--env HDB_DATA_DISK=…` or `--env VSTORM_DATA_DISK=…` only to override.) At boot
+the workload script:
+
+- formats the disk (`HDB_DATA_FSTYPE`, default `xfs`) **only when it has no
+  filesystem** — a reboot re-mounts the existing database instead of wiping it;
+- mounts it at `HDB_DATA_MOUNT` (default: `PGDATA`'s parent, `/var/lib/pgsql`) and
+  keeps `PGDATA` a **subdirectory** of that mount. Mounting the parent (not `PGDATA`
+  itself) means a filesystem that seeds `lost+found` at its root (`ext4`) can't make
+  the data directory non-empty and break `initdb`;
+- if the mount point is already mounted, verifies it is backed by `HDB_DATA_DISK`
+  (and aborts on a different device) rather than silently running on the wrong volume;
+- fixes ownership/SELinux context before `initdb`.
+
+`PGDATA` stays at its RHEL default (`/var/lib/pgsql/data`), so `postgresql.service`
+needs no unit override. With a data disk, PostgreSQL is **started by the workload
+after the mount** and is *not* enabled to auto-start, so a reboot always mounts the
+disk before the database comes up. Size the data disk for the schema
+(`HDB_WAREHOUSES` × ~100 MB). Omit `--data-disk-size` to keep the database on the
+root disk (default, PostgreSQL enabled as usual).
 
 ## Run at boot
 
@@ -95,6 +133,9 @@ Override with `--env KEY=VAL` (repeat as needed):
 | `HDB_VU` | Virtual users (benchmark clients; default `4`) |
 | `HDB_RAMPUP` | Ramp-up minutes before measurement (default `2`) |
 | `HDB_DURATION` | Measured run minutes (default `5`) |
+| `HDB_DATA_DISK` | Block device to run `PGDATA` on; defaults to `VSTORM_DATA_DISK` (auto-injected for `--data-disk-size`); both unset = root disk |
+| `HDB_DATA_FSTYPE` | Filesystem for the data disk (default `xfs`) |
+| `HDB_DATA_MOUNT` | Mount point for the data disk (default: `PGDATA`'s parent); `PGDATA` is a subdirectory of it |
 | `RESULT_SERVER_URL` | Collector results URL for the post-run JSON POST |
 | `VSTORM_BATCH_ID` / `VSTORM_VM_NAME` | Auto-injected by vstorm for result join |
 

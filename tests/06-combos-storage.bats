@@ -529,6 +529,8 @@ setup_file() {
   [[ "$output" == *"50Gi"* ]]
   [[ "$output" == *"name: vdb"* ]]
   [[ "$output" == *"-data"* ]]
+  # Stable serial so the guest can target the disk by /dev/disk/by-id/virtio-<serial>.
+  [[ "$output" == *"serial: vstormdata"* ]]
   # Blank data DV carries batch-id (quoted) so collector can list it with other DVs.
   [[ "$output" == *"batch-id: \"cmb026b\""* ]] || [[ "$output" == *"batch-id: cmb026b"* ]]
 }
