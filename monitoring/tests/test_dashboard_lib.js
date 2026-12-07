@@ -31,20 +31,12 @@ describe("fmtTs", () => {
   });
 });
 
-describe("fmtWorkloadStatus / fmtWorkloadColumn", () => {
+describe("fmtWorkloadStatus", () => {
   it("maps only running to running", () => {
     assert.equal(lib.fmtWorkloadStatus("running"), "running");
     assert.equal(lib.fmtWorkloadStatus("idle"), "idle");
     assert.equal(lib.fmtWorkloadStatus("waiting"), "idle");
     assert.equal(lib.fmtWorkloadStatus("queued"), "idle");
-  });
-
-  it("formats running/idle column from summary", () => {
-    assert.equal(
-      lib.fmtWorkloadColumn({ configured: 8, running: 2, idle: 6 }),
-      "2 running · 6 idle"
-    );
-    assert.equal(lib.fmtWorkloadColumn(null), "—");
   });
 });
 

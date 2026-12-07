@@ -421,7 +421,7 @@ One Python process: ingest, **policy store**, query, dashboard.
 | `GET /v1/batches/{id}` | Batch detail + VMs + series |
 | `GET /v1/batches/{id}/results/{result_id}` | One stored payload |
 | `GET /v1/batches/{id}/vms/{vm}` | Per-VM results + **current policy + agent status** |
-| `GET /v1/batches/{id}/results` | Filtered results (`record_type=result`, …) |
+| `GET /v1/batches/{id}/results` | Filtered results (`record_type=result`, `vm=`); with `export=1` streams all matching stored payloads as `application/x-ndjson` (one JSON object per line) for bulk download |
 | `GET /v1/batches/{id}/vms/{vm}/policy` | Desired run policy for that VM |
 | `PUT /v1/batches/{id}/vms/{vm}/policy` | Set policy (`mode`, `remaining`, …) — used by dashboard |
 | `POST /v1/batches/{id}/policy` | Fan-out: set same policy on all VMs, or only `vm_names: […]` when provided |
@@ -448,7 +448,7 @@ Primary UX: **see every vstorm run**, skim **how many VMs are doing what**, dril
       | click batch_id
       v
   Run detail
-      |-- VM status + manifest / FIO guest env (launch params)
+      |-- VM status + manifest / guest env (launch params)
       |-- VM table (status / mode / cycles)
       |-- boot-time histogram (create → guest boot)
       |
@@ -464,27 +464,18 @@ Primary UX: **see every vstorm run**, skim **how many VMs are doing what**, dril
 
 The home page is a **list of batches created by vstorm** — one row per `batch_id`. Prefer rows that have a host `record_type: "manifest"` payload; if only guest cycles have arrived, still show an inferred batch so nothing is invisible.
 
-**Summary strip** (across the current list):
-
-| Summary | Meaning |
-|---------|---------|
-| Batches | Count of listed batches |
-| VMs created | Sum of `configured` / `total_vms` |
-| Contacted collector | Guests that have polled or POSTed (not `waiting` / “not contacted”) |
-| Running / idle / not contacted / error | From per-batch `vm_summary` (API key for not-contacted remains `waiting`; chips also show VMI running / queued / stale when present) |
+**Summary strip** (across the current list): `N batches · M VMs created`, plus `· K error` when any listed batch has errors (`error_count`, which counts failed result cycles **and** standalone error records such as a guest `setup_error`).
 
 **Table columns (as implemented):**
 
 | Column | Source |
 |--------|--------|
 | Batch | `batch_id` (+ archived badge); click → run detail |
-| Basename | vstorm metadata |
-| Started / Stopped | vstorm `started_at` / `stopped_at` |
-| Workload status | `N running · N idle` (workload mid-fio vs not) |
-| Cycles | Cycle POST count |
-| Errors | Error cycle/event count |
-| IOPS avg / BW avg | Aggregate from cycles |
-| Workload | Fingerprint or cloud-init path |
+| API server | `api_server` (scheme and `:6443` trimmed; full value on hover) |
+| Namespaces | Namespace **count** (`total_namespaces`; full names on hover) |
+| VMs | `vm_summary.configured` |
+| Batch started | vstorm `started_at` |
+| (actions) | **Open** / **Delete** |
 
 **Filters:** date (all / today UTC / specific day), batch id, namespace, API server, text search, active / archived / all. Optional **Auto** refresh (off by default); use **Refresh** for a one-shot update.
 
@@ -492,7 +483,7 @@ The home page is a **list of batches created by vstorm** — one row per `batch_
 
 Everything for one vstorm batch on one page.
 
-**Summary (top):** batch id, basename, fingerprint/cloud-init, workload running/idle,
+**Summary (top):** batch id, basename, fingerprint/cloud-init,
 **boot time avg / min / max** (create → guest boot) with
 **Download detailed object creation timestamps**, and **VMs / Namespaces / DVs / PVCs**
 counts (from manifest `total_vms` / `total_namespaces` and `dv_created` / `pvc_created`
@@ -524,6 +515,7 @@ Example: `10 created · 8 contacted · 8 VMI running · 2 workload running · 4 
 
 **VMs table:** paginated at **100 rows / page** (First / Prev / Next / Last). Same
 controls on Timestamps tables and the VM Cycles table when there are more than 100 rows.
+**Download results (JSON)** on this page saves every VM's result payloads in the batch as NDJSON (`GET …/results?export=1`).
 
 | Column | Meaning |
 |--------|---------|
@@ -550,7 +542,7 @@ derived duration columns.
 
 - Identity: hostname, CPU/RAM, boot timestamp when known.
 - **Status strip:** agent state, policy mode/remaining/revision (read-only).
-- **Cycles table:** cycle number, timing, fio_rc, IOPS/BW, status; click → payload view.
+- **Cycles table:** cycle number, timing, fio_rc, IOPS/BW, status; click → payload view. Error/event records (e.g. a `setup_error`) appear here too but are **not** labelled "cycle N". **Download results (JSON)** saves this VM's result payloads as NDJSON (`GET …/results?export=1&vm=`).
 
 ### 4. Cycle / payload view
 

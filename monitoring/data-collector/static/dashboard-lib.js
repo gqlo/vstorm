@@ -68,15 +68,6 @@
     return c == null ? "—" : String(c);
   }
 
-  /** Batches-list Workload status column: running / idle only. */
-  function fmtWorkloadColumn(s) {
-    if (!s) return "—";
-    const running = Number(s.running || 0);
-    const total = Number(s.configured ?? 0);
-    const idle = total > 0 ? Math.max(0, total - running) : Number(s.idle || 0);
-    return `${running} running · ${idle} idle`;
-  }
-
   /** Parse location hash (or a hash string) into a route object. */
   function parseRoute(hash) {
     const raw =
@@ -492,7 +483,6 @@
     fmtNum,
     fmtBw,
     fmtWorkloadStatus,
-    fmtWorkloadColumn,
     cycleLabel,
     parseRoute,
     statusBadge,

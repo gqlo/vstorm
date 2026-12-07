@@ -23,7 +23,7 @@ The workload **installs `fio` via the guest's package manager** at first boot. U
 
 **Recommended:** a custom DataSource or `--dv-url` pointing at an image you control and can verify. Minimal OCP DataSources (`--datasource=rhel9` and similar) will not work unless customized. vstorm's built-in lab HTTP default (if any) is for convenience only and is **not** integrity-verified — override it for integrity-sensitive runs.
 
-Ensure the guest root disk is large enough for `FIO_SIZE` (default `1G`) plus the OS; raise `--storage-size` if needed.
+Give fio a **dedicated data disk** with `--data-disk-size=N` (sized for `FIO_SIZE`, default `1G`); the workload benchmarks that blank disk (`/dev/vdb`). Without one it **refuses to run** rather than touch the OS/root disk — set `--env FIO_ALLOW_ROOT_DISK=1` to opt in (then size the root disk for `FIO_SIZE` via `--storage-size`).
 
 ## Run at boot
 
@@ -31,7 +31,7 @@ Ensure the guest root disk is large enough for `FIO_SIZE` (default `1G`) plus th
 vstorm --cloudinit=workload/fio/cloudinit-fio-workload.yaml --vms=10 --namespaces=2
 ```
 
-Cloud-init will install `fio`, write the workload script to `/opt/fio_workload.sh`, and enable `fio-workload.service` (**one-shot**: runs a single fio job at boot, then exits; does not loop). I/O targets a file under `/root/data` on the guest root filesystem (exercises the VM PVC/DV backing store).
+Cloud-init installs `fio`, writes `/opt/fio_workload.sh`, and enables `fio-workload.service` (**one-shot**: one fio job at boot, then exits; does not loop). I/O targets a file under `/root/data`: `--data-disk-size=N` mounts a blank `/dev/vdb` there. Without a data disk the job refuses to run (POSTing a `setup_error`) unless `FIO_ALLOW_ROOT_DISK=1`; the config drive (`iso9660`/`cidata`) is never used.
 
 Pass `FIO_*` / `WORKLOAD_TYPE` once via `vstorm --env`. If `RESULT_SERVER_URL` is set, the guest POSTs **one** result JSON when the job finishes. See [workload result sync and dashboard](workload-result-sync-and-dashboard.md).
 
@@ -61,7 +61,8 @@ Override with `--env KEY=VAL` (repeat as needed):
 | Parameter | Description |
 |-----------|-------------|
 | `FIO_DIRECTORY` | Job file directory (default `/root/data`). With `--data-disk-size=N` (opt-in blank `vdb`), mounts `/dev/vdb` here (by mount **source**) and records UUID in `/etc/fstab`. Boot time comes from shared `vstorm-boot-timestamp.service` (`/root/timestamp.txt`); fio reads it for result payloads. |
-| `FIO_DATA_DEVICE` | Block device for optional data disk (default `/dev/vdb`); formatted + mounted onto `FIO_DIRECTORY` when present |
+| `FIO_DATA_DEVICE` | Block device for optional data disk (default `/dev/vdb`); formatted + mounted onto `FIO_DIRECTORY` when present. A cloud-init config drive (`iso9660`/`cidata`) at this path is ignored, not used as a data disk |
+| `FIO_ALLOW_ROOT_DISK` | `1` = allow running on the root filesystem when there is no dedicated data disk; default refuses (and POSTs a `setup_error`). Prefer `--data-disk-size` for real benchmarks |
 | `FIO_SIZE` | File size per job (default `1G`) |
 | `FIO_BS` | Block size (overrides preset default) |
 | `FIO_IODEPTH` | Queue depth (default `16`) |
