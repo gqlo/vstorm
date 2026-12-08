@@ -531,6 +531,15 @@ setup_file() {
   [[ "$output" == *"-data"* ]]
   # Stable serial so the guest can target the disk by /dev/disk/by-id/virtio-<serial>.
   [[ "$output" == *"serial: vstormdata"* ]]
+  # Regression: serial is a Disk-level field (sibling of name), NOT nested under
+  # disk:. A misplaced serial is silently pruned by the API server, so the guest
+  # never gets /dev/disk/by-id/virtio-vstormdata and fio/hammerdb can't find the
+  # data disk. Assert serial shares indentation with the disk's name: vdb.
+  serial_line=$(printf '%s\n' "$output" | grep -m1 'serial: vstormdata')
+  name_line=$(printf '%s\n' "$output" | grep -m1 'name: vdb')
+  serial_indent=${serial_line%%[![:space:]]*}
+  name_indent=${name_line%%[![:space:]]*}
+  [[ "${#serial_indent}" -eq "${#name_indent}" ]]
   # Blank data DV carries batch-id (quoted) so collector can list it with other DVs.
   [[ "$output" == *"batch-id: \"cmb026b\""* ]] || [[ "$output" == *"batch-id: cmb026b"* ]]
 }
@@ -594,5 +603,71 @@ setup_file() {
   [[ "$output" == *"batch-id: \"vstorm-f9f39c\""* ]]
   [[ "$output" == *"name: vstorm-f9f39c-ns-1"* ]]
   [[ "$output" == *"blank: {}"* ]]
+}
+
+# ---------------------------------------------------------------
+# COMBO-27: data-disk guard for storage workloads (fio / hammerdb)
+# fio and hammerdb need a dedicated data disk for clean benchmark data, so
+# vstorm refuses them without --data-disk-size unless the allow-root marker is set.
+# ---------------------------------------------------------------
+
+@test "combo: fio workload without --data-disk-size is refused" {
+  run bash "$VSTORM" -n --batch-id=cmb050 --datasource=rhel9 \
+    --cloudinit=workload/fio/cloudinit-fio-workload.yaml --vms=1 --namespaces=1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"fio workload needs a dedicated data disk"* ]]
+  [[ "$output" == *"FIO_ALLOW_ROOT_DISK=1"* ]]
+}
+
+@test "combo: fio workload with --data-disk-size is allowed" {
+  run bash "$VSTORM" -n --batch-id=cmb051 --datasource=rhel9 \
+    --cloudinit=workload/fio/cloudinit-fio-workload.yaml --data-disk-size=20G \
+    --vms=1 --namespaces=1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Data disk:     20G (blank vdb)"* ]]
+}
+
+@test "combo: fio workload with FIO_ALLOW_ROOT_DISK=1 is allowed without a data disk" {
+  run bash "$VSTORM" -n --batch-id=cmb052 --datasource=rhel9 \
+    --cloudinit=workload/fio/cloudinit-fio-workload.yaml \
+    --env FIO_ALLOW_ROOT_DISK=1 --vms=1 --namespaces=1
+  [ "$status" -eq 0 ]
+}
+
+@test "combo: hammerdb workload without --data-disk-size is refused" {
+  run bash "$VSTORM" -n --batch-id=cmb053 --datasource=rhel9 \
+    --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml --vms=1 --namespaces=1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"hammerdb workload needs a dedicated data disk"* ]]
+  [[ "$output" == *"HDB_ALLOW_ROOT_DISK=1"* ]]
+}
+
+@test "combo: hammerdb workload with --data-disk-size is allowed" {
+  run bash "$VSTORM" -n --batch-id=cmb054 --datasource=rhel9 \
+    --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml --data-disk-size=20G \
+    --vms=1 --namespaces=1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Data disk:     20G (blank vdb)"* ]]
+}
+
+@test "combo: hammerdb workload with HDB_ALLOW_ROOT_DISK=1 is allowed without a data disk" {
+  run bash "$VSTORM" -n --batch-id=cmb055 --datasource=rhel9 \
+    --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+    --env HDB_ALLOW_ROOT_DISK=1 --vms=1 --namespaces=1
+  [ "$status" -eq 0 ]
+}
+
+@test "combo: non-workload cloud-init without --data-disk-size is unaffected by the guard" {
+  run bash "$VSTORM" -n --batch-id=cmb056 --datasource=rhel9 \
+    --cloudinit=workload/stress-ng/cloudinit-stress-ng-workload.yaml --vms=1 --namespaces=1
+  [ "$status" -eq 0 ]
+}
+
+@test "combo: FIO_ALLOW_ROOT_DISK=0 does not bypass the guard" {
+  run bash "$VSTORM" -n --batch-id=cmb057 --datasource=rhel9 \
+    --cloudinit=workload/fio/cloudinit-fio-workload.yaml \
+    --env FIO_ALLOW_ROOT_DISK=0 --vms=1 --namespaces=1
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"fio workload needs a dedicated data disk"* ]]
 }
 

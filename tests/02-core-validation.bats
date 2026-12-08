@@ -555,6 +555,14 @@ SLOWMOCK
   [ "$status" -eq 0 ]
   # Serial is stamped on the data disk so the by-id path is deterministic.
   [[ "$output" == *"serial: vstormdata"* ]]
+  # Regression: serial must be a Disk-level field (sibling of name), not nested
+  # under disk: — a misplaced serial is pruned by the API server and the by-id
+  # symlink never appears in the guest. Assert it shares name: vdb's indentation.
+  serial_line=$(printf '%s\n' "$output" | grep -m1 'serial: vstormdata')
+  name_line=$(printf '%s\n' "$output" | grep -m1 'name: vdb')
+  serial_indent=${serial_line%%[![:space:]]*}
+  name_indent=${name_line%%[![:space:]]*}
+  [[ "${#serial_indent}" -eq "${#name_indent}" ]]
   userdata_b64=$(echo "$output" | grep "userdata:" | head -1 | sed 's/.*userdata: *//')
   decoded=$(echo "$userdata_b64" | base64 -d 2>/dev/null)
   [[ "$decoded" == *"VSTORM_DATA_DISK=/dev/disk/by-id/virtio-vstormdata"* ]]

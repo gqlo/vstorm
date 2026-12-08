@@ -280,8 +280,11 @@ decode_cloudinit_userdata() {
     local cloudinit=$1
     shift
     local out b64
+    # --data-disk-size satisfies the fio/hammerdb data-disk guard so splice-content
+    # inspection works for workload cloud-inits; it does not change the spliced
+    # write_files bodies these helpers compare.
     out=$(bash "${VSTORM:-./vstorm}" -n --batch-id=splice1 --datasource=rhel9 \
-        --vms=1 --namespaces=1 --cloudinit="$cloudinit" "$@" 2>/dev/null) || return 1
+        --vms=1 --namespaces=1 --data-disk-size=1G --cloudinit="$cloudinit" "$@" 2>/dev/null) || return 1
     b64=$(printf '%s\n' "$out" | grep "userdata:" | head -1 | sed 's/.*userdata: *//')
     [[ -n "$b64" ]] || return 1
     printf '%s' "$b64" | base64 -d 2>/dev/null

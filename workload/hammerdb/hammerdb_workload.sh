@@ -15,8 +15,9 @@
 #   hardcode a kernel device name. The disk is mounted at HDB_DATA_MOUNT (default:
 #   PGDATA's parent) and PGDATA stays a subdirectory of it -- so a filesystem that
 #   creates lost+found at its root (ext4) doesn't make the data dir non-empty for
-#   initdb. HDB_DATA_FSTYPE sets the filesystem (default xfs). Both unset keeps PGDATA
-#   on the root disk.
+#   initdb. HDB_DATA_FSTYPE sets the filesystem (default xfs). With no data disk the
+#   workload refuses to run (a root-disk DB pollutes storage results); set
+#   HDB_ALLOW_ROOT_DISK=1 to opt into running PGDATA on the root filesystem.
 
 set -euo pipefail
 
@@ -395,6 +396,16 @@ if [[ -n "$HDB_DATA_DISK" ]]; then
 		post_agent_heartbeat error || true
 		exit 1
 	fi
+elif [[ "${HDB_ALLOW_ROOT_DISK:-0}" == "1" ]]; then
+	# No dedicated disk, but the operator opted into the root filesystem.
+	echo "WARNING: no data disk (HDB_DATA_DISK/VSTORM_DATA_DISK unset); HDB_ALLOW_ROOT_DISK=1 set, running PostgreSQL ($PGDATA) on the root filesystem"
+else
+	# No dedicated disk and no opt-in: running the DB benchmark on the root/OS
+	# disk pollutes storage results and can fill it, so refuse by default
+	# (mirrors fio's FIO_ALLOW_ROOT_DISK guard).
+	echo "ERROR: no data disk for PostgreSQL (HDB_DATA_DISK/VSTORM_DATA_DISK unset); re-run vstorm with --data-disk-size, or set HDB_ALLOW_ROOT_DISK=1 to run on the root filesystem" >&2
+	post_agent_heartbeat error || true
+	exit 1
 fi
 
 # 1) Initialize and start PostgreSQL, then set up credentials.

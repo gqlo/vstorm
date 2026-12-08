@@ -226,6 +226,17 @@ parse_service_value() {
     fi
 }
 
+# True (0) if GUEST_ENV_ARR contains KEY=1, the opt-in marker for running a
+# storage workload on the root disk. Mirrors the in-guest `${VAR:-0}` == 1 check,
+# so only the literal value 1 bypasses the data-disk guard.
+_guest_env_is_one() {
+    local key=$1 e
+    for e in "${GUEST_ENV_ARR[@]+"${GUEST_ENV_ARR[@]}"}"; do
+	[[ "$e" == "${key}=1" ]] && return 0
+    done
+    return 1
+}
+
 validate_args() {
     # Detect options misplaced after positional arguments.  Bash getopts
     # stops at the first non-option word, so any --option that appears
@@ -301,6 +312,22 @@ validate_args() {
 	    DATA_DISK_SIZE=""
 	elif [[ -n "$DATA_DISK_SIZE" ]] && [[ ! "$DATA_DISK_SIZE" =~ ^[0-9]+([KMGT]i?)?$ ]]; then
 	    usage_error "Invalid --data-disk-size '$DATA_DISK_SIZE' (example: 20G or 50Gi; omit or use 0 for none)"
+	fi
+
+	# fio and hammerdb are storage benchmarks whose results are only meaningful
+	# on a dedicated data disk. Refuse to launch such a workload without
+	# --data-disk-size unless its allow-root-disk marker is set (which runs the
+	# workload on the root filesystem). Detect by the spliced-in workload script
+	# placeholder so a custom cloud-init that splices fio/hammerdb is covered too.
+	if [[ -z "$DATA_DISK_SIZE" && -n "$CLOUDINIT_FILE" && -f "$CLOUDINIT_FILE" ]]; then
+	    local _ci_guard
+	    _ci_guard=$(cat "$CLOUDINIT_FILE")
+	    if [[ "$_ci_guard" == *"{FIO_WORKLOAD_SCRIPT}"* ]] && ! _guest_env_is_one FIO_ALLOW_ROOT_DISK; then
+		usage_error "fio workload needs a dedicated data disk; re-run with --data-disk-size=N (e.g. 20G), or pass --env FIO_ALLOW_ROOT_DISK=1 to benchmark the root filesystem"
+	    fi
+	    if [[ "$_ci_guard" == *"{HAMMERDB_WORKLOAD_SCRIPT}"* ]] && ! _guest_env_is_one HDB_ALLOW_ROOT_DISK; then
+		usage_error "hammerdb workload needs a dedicated data disk; re-run with --data-disk-size=N (e.g. 20G), or pass --env HDB_ALLOW_ROOT_DISK=1 to run PostgreSQL on the root filesystem"
+	    fi
 	fi
 
 	validate_vm_basename
@@ -2151,7 +2178,7 @@ firmware:
 	# gives the guest a stable /dev/disk/by-id/virtio-${DATA_DISK_SERIAL} path.
 	data_disk="- disk:
     bus: virtio
-    serial: ${DATA_DISK_SERIAL}
+  serial: ${DATA_DISK_SERIAL}
   name: vdb"
 	data_volume="- dataVolume:
     name: __DATA_DV_NAME__
