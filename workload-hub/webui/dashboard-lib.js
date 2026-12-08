@@ -85,6 +85,39 @@
     return { batches, configured, error };
   }
 
+  /**
+   * Workload progress for a single batch summary, for the batch-detail
+   * "Workload" panel. `succeeded` = checked-in VMs that finished cleanly
+   * (idle); `failed` = VMs in agent error state. `stale` (agent stopped
+   * reporting) is tracked separately rather than folded into succeeded, since
+   * a stale VM may have crashed mid-workload.
+   */
+  function summarizeWorkload(b) {
+    const vs = (b && b.vm_summary) || {};
+    const num = (x) => Number(x) || 0;
+    const configured = num(vs.configured != null ? vs.configured : b && b.total_vms);
+    const running = num(vs.running);
+    const failed = num(vs.error);
+    const queued = num(vs.queued);
+    const waiting = num(vs.waiting);
+    const stale = num(vs.stale);
+    const checkedIn = num(vs.checked_in);
+    // checked_in = idle + running + queued + error + stale; subtracting the
+    // non-idle states leaves the VMs that reported in and finished cleanly.
+    const succeeded = Math.max(0, checkedIn - running - queued - failed - stale);
+    return {
+      kind: (b && b.workload_kind) || null,
+      configured,
+      running,
+      succeeded,
+      failed,
+      queued,
+      waiting,
+      stale,
+      checkedIn,
+    };
+  }
+
   /** True when any record is an exportable result/cycle — what the NDJSON export returns. */
   function hasExportableResults(records) {
     return (records || []).some((r) => {
@@ -565,6 +598,7 @@
     fmtWorkloadStatus,
     cycleLabel,
     summarizeBatchList,
+    summarizeWorkload,
     hasExportableResults,
     fmtRelativeTime,
     utcDateDaysAgo,

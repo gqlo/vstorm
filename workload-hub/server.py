@@ -1919,6 +1919,27 @@ class Store:
             "snapshot_count": snapshot_count,
         }
 
+    def _batch_workload_kind(self, batch_id: str) -> str | None:
+        """Distinct guest-workload kind(s) for the batch (fio, stress-ng, …).
+
+        Reads from result records (workload_kind is guest-workload only, never on
+        the manifest). Returns a single kind, or "/"-joined kinds when a batch
+        ran more than one; None when no guest workload has reported.
+        """
+        kinds = [
+            row["workload_kind"]
+            for row in self._conn.execute(
+                """
+                SELECT DISTINCT workload_kind FROM results
+                WHERE batch_id = ? AND workload_kind IS NOT NULL
+                  AND workload_kind != ''
+                ORDER BY workload_kind
+                """,
+                (batch_id,),
+            )
+        ]
+        return "/".join(kinds) if kinds else None
+
     def _batch_summary_dict(self, meta: dict[str, Any]) -> dict[str, Any]:
         batch_id = str(meta["batch_id"])
         summary_payload = self._load_summary_payload(meta)
@@ -1974,6 +1995,7 @@ class Store:
             "vms": [],
             "boot_stats": None,
             "vm_summary": vm_summary,
+            "workload_kind": self._batch_workload_kind(batch_id),
             "series": [],
             "view": "summary",
         }

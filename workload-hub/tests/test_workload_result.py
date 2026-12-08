@@ -389,6 +389,35 @@ class TestStoreIngest(unittest.TestCase):
         self.assertEqual(batch["cycle_count"], 1)
         self.assertEqual(batch["event_count"], 1)
 
+    def test_summary_exposes_workload_kind(self) -> None:
+        self.store.ingest(_fio_payload(batch_id="wk1", vm="vm1"))
+        summary = self.store.get_batch("wk1", view="summary")
+        assert summary is not None
+        self.assertEqual(summary["workload_kind"], "fio")
+
+    def test_summary_joins_multiple_workload_kinds(self) -> None:
+        self.store.ingest(_fio_payload(batch_id="wk2", vm="vm1"))
+        self.store.ingest(_hdb_payload(batch_id="wk2", vm="vm2"))
+        summary = self.store.get_batch("wk2", view="summary")
+        assert summary is not None
+        self.assertEqual(summary["workload_kind"], "fio/hammerdb")
+
+    def test_summary_workload_kind_none_without_guest_results(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "wk3",
+                "basename": "rhel9",
+                "total_vms": 1,
+                "reported_at": "2026-07-22T05:50:00Z",
+            }
+        )
+        summary = self.store.get_batch("wk3", view="summary")
+        assert summary is not None
+        self.assertIsNone(summary["workload_kind"])
+
     def test_boot_heartbeat_indexes_boot_timestamp_without_result(self) -> None:
         self.store.ingest(
             {
