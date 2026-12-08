@@ -1075,7 +1075,10 @@ async function renderRun(app, batchId) {
           <dt>Storage</dt><dd>${escapeHtml(bp.storage_class || "—")} / ${escapeHtml(bp.volume_mode || "—")}</dd>
           <dt>Cmdline</dt><dd class="mono">${escapeHtml((bp.cmdline || []).join(" ") || "—")}</dd>
           <dt>guest env</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml(guestEnvLines)}</dd>
+          <dt>Notes</dt><dd><input type="text" id="notes" style="width:100%" value="${escapeHtml(b.notes || "")}" placeholder="Notes…" /></dd>
+          <dt>Label</dt><dd><input type="text" id="label" style="width:100%" value="${escapeHtml(b.label || "")}" placeholder="Label…" /></dd>
         </dl>
+        <button type="button" class="btn primary" id="btn-save-meta">Save notes/label</button>
       </div>
     </div>
 
@@ -1177,6 +1180,16 @@ async function renderRun(app, batchId) {
     } catch (err) {
       alert("Delete failed: " + (err && err.message ? err.message : err));
     }
+  };
+  $("#btn-save-meta").onclick = async () => {
+    await api("/v1/batches/" + encodeURIComponent(batchId), {
+      method: "PATCH",
+      body: JSON.stringify({
+        notes: $("#notes").value,
+        label: $("#label").value,
+      }),
+    });
+    render();
   };
   const batchDlBtn = $("#btn-download-batch-results");
   if (batchDlBtn) {
