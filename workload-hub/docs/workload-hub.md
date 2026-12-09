@@ -139,6 +139,7 @@ inspection and full `GET /v1/batches/<id>` (timestamps / “View manifest”).
 | `GET` | `/v1/policy?batch_id=&vm_name=` | Guest poll helper |
 | `GET` | `/v1/timestamps` | Cross-batch timing rows |
 | `GET` | `/v1/batches/<id>/results[…]` | Result listing / single payload |
+| `DELETE` | `/v1/batches/<id>/results/<result_id>` | Delete one job/error result (+ payload file) |
 | `PATCH`/`DELETE` | `/v1/batches/<id>` | Notes/label/archive / delete batch |
 
 Optional auth: `--token` / `TOKEN=` → Bearer required on `/v1/*` (not `/healthz`).

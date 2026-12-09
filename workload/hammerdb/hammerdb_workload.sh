@@ -3,25 +3,36 @@
 # timed benchmark, then emit a structured JSON result and (optionally) POST it.
 # Optional RESULT_SERVER_URL: POST one result JSON when the run finishes.
 # Override via env: HDB_DB, HDB_WAREHOUSES, HDB_VU, HDB_RAMPUP, HDB_DURATION.
+# HDB_DB is the HammerDB target prefix: pg (default), mysql, maria. The guest
+#   image must already contain that database server plus the client library
+#   HammerDB's driver needs (libpq / libmysqlclient / MariaDB client).
 # Result sync: RESULT_SERVER_URL, RESULT_SERVER_TOKEN, RESULT_RETRY, RESULT_TIMEOUT,
 #   VSTORM_BATCH_ID, VSTORM_VM_NAME — see docs/workload-result-sync-and-dashboard.md
 # Paths (defaults target a RHEL guest; tests override them): HDB_HOME, PGDATA,
-#   HDB_BUILD_TCL, HDB_RUN_TCL, HDB_BUILD_MARKER, HDB_BUILD_LOG, HDB_RESULT_TXT,
-#   HDB_RESULTS_DIR.
+#   MYSQL_DATADIR, MARIADB_DATADIR, HDB_BUILD_TCL, HDB_RUN_TCL, HDB_BUILD_MARKER,
+#   HDB_BUILD_LOG, HDB_RESULT_TXT, HDB_RESULTS_DIR.
 # Dedicated DB disk (optional): HDB_DATA_DISK runs the database on its own block
 #   volume, so DB I/O is isolated from the root disk for storage benchmarking. It
 #   defaults to VSTORM_DATA_DISK, which vstorm auto-injects as the data disk's stable
 #   /dev/disk/by-id/virtio-<serial> path when --data-disk-size is set -- so you don't
-#   hardcode a kernel device name. The disk is mounted at HDB_DATA_MOUNT (default:
-#   PGDATA's parent) and PGDATA stays a subdirectory of it -- so a filesystem that
-#   creates lost+found at its root (ext4) doesn't make the data dir non-empty for
-#   initdb. HDB_DATA_FSTYPE sets the filesystem (default xfs). With no data disk the
+#   hardcode a kernel device name. The disk is mounted at HDB_DATA_MOUNT and the
+#   engine datadir stays a subdirectory of it -- so a filesystem that creates
+#   lost+found at its root (ext4) doesn't make the data dir non-empty for init.
+#   HDB_DATA_FSTYPE sets the filesystem (default xfs). With no data disk the
 #   workload refuses to run (a root-disk DB pollutes storage results); set
-#   HDB_ALLOW_ROOT_DISK=1 to opt into running PGDATA on the root filesystem.
+#   HDB_ALLOW_ROOT_DISK=1 to opt into running on the root filesystem.
 
 set -euo pipefail
 
 export HDB_DB="${HDB_DB:-pg}"
+case "$HDB_DB" in
+    pg|mysql|maria) ;;
+    *)
+        echo "ERROR: unsupported HDB_DB=$HDB_DB (want pg|mysql|maria)" >&2
+        exit 1
+        ;;
+esac
+
 export HDB_WAREHOUSES="${HDB_WAREHOUSES:-4}"
 export HDB_VU="${HDB_VU:-4}"
 export HDB_RAMPUP="${HDB_RAMPUP:-2}"
@@ -31,6 +42,8 @@ export HDB_DURATION="${HDB_DURATION:-5}"
 # these at temp dirs so the script runs end-to-end under mock binaries.
 HDB_HOME="${HDB_HOME:-/opt/HammerDB}"
 PGDATA="${PGDATA:-/var/lib/pgsql/data}"
+MYSQL_DATADIR="${MYSQL_DATADIR:-/var/lib/mysql}"
+MARIADB_DATADIR="${MARIADB_DATADIR:-/var/lib/mysql}"
 HDB_BUILD_TCL="${HDB_BUILD_TCL:-/opt/hammerdb/build.tcl}"
 HDB_RUN_TCL="${HDB_RUN_TCL:-/opt/hammerdb/run.tcl}"
 BUILD_MARKER="${HDB_BUILD_MARKER:-/var/lib/vstorm-hammerdb-build.done}"
@@ -39,14 +52,41 @@ HDB_RESULT_TXT="${HDB_RESULT_TXT:-/root/hammerdb-result.txt}"
 HDB_RESULTS_DIR="${HDB_RESULTS_DIR:-/root/hammerdb-results}"
 
 # Optional dedicated DB disk. Defaults to VSTORM_DATA_DISK (the by-id path vstorm
-# injects for --data-disk-size); both empty leaves PGDATA on the root filesystem.
-# The disk is mounted at HDB_DATA_MOUNT and PGDATA is a subdirectory of it (never the
-# filesystem root, so ext4's lost+found cannot block initdb). Default mount is
-# PGDATA's parent, which keeps PGDATA at the RHEL default (postgresql.service needs
-# no unit override).
+# injects for --data-disk-size); both empty leaves the engine on the root filesystem.
 HDB_DATA_DISK="${HDB_DATA_DISK:-${VSTORM_DATA_DISK:-}}"
 HDB_DATA_FSTYPE="${HDB_DATA_FSTYPE:-xfs}"
-HDB_DATA_MOUNT="${HDB_DATA_MOUNT:-$(dirname "$PGDATA")}"
+
+# Resolve the engine datadir + default mount. PostgreSQL keeps the RHEL default
+# layout (mount parent /var/lib/pgsql, data in .../data). MySQL/MariaDB package
+# datadirs are often the leaf itself (/var/lib/mysql), so a dedicated disk mounts
+# at /var/lib/vstorm-dbdata and the engine uses a subdirectory (avoids mounting
+# over /var/lib and keeps lost+found off the datadir).
+case "$HDB_DB" in
+    pg)
+        DB_DATADIR="$PGDATA"
+        DB_DATA_OWNER="postgres:postgres"
+        : "${HDB_DATA_MOUNT:=$(dirname "$DB_DATADIR")}"
+        ;;
+    mysql)
+        DB_DATADIR="$MYSQL_DATADIR"
+        DB_DATA_OWNER="mysql:mysql"
+        : "${HDB_DATA_MOUNT:=/var/lib/vstorm-dbdata}"
+        ;;
+    maria)
+        DB_DATADIR="$MARIADB_DATADIR"
+        DB_DATA_OWNER="mysql:mysql"
+        : "${HDB_DATA_MOUNT:=/var/lib/vstorm-dbdata}"
+        ;;
+esac
+# When a data disk is in use for non-pg engines, relocate the datadir under the
+# mount so we do not fight the package's root-disk files.
+if [[ -n "$HDB_DATA_DISK" && "$HDB_DB" != "pg" ]]; then
+    DB_DATADIR="$HDB_DATA_MOUNT/$HDB_DB"
+    case "$HDB_DB" in
+        mysql) MYSQL_DATADIR="$DB_DATADIR" ;;
+        maria) MARIADB_DATADIR="$DB_DATADIR" ;;
+    esac
+fi
 
 RESULT_RETRY="${RESULT_RETRY:-3}"
 RESULT_TIMEOUT="${RESULT_TIMEOUT:-30}"
@@ -187,8 +227,9 @@ report_result() {
         [[ "$status" == "ok" ]] && status="missing_result"
         error_message="${error_message:+$error_message; }NOPM/TPM not found in run output"
     fi
-    if [[ -n "$hdb_json" && ! -f "$hdb_json" ]]; then
-        error_message="${error_message:+$error_message; }HammerDB JSON report missing: ${hdb_json}"
+    if [[ -n "$hdb_json" && ! -s "$hdb_json" ]]; then
+        error_message="${error_message:+$error_message; }HammerDB JSON report missing or empty: ${hdb_json}"
+        hdb_json=""
     fi
 
     local vm_name hostname_s cpu_count mem_total_kb reported_at_unix
@@ -243,7 +284,9 @@ status = os.environ.get("RESULT_STATUS") or "ok"
 error_message = os.environ.get("RESULT_ERROR_MESSAGE") or ""
 
 hdb = None
-if hdb_path and os.path.isfile(hdb_path):
+# Skip 0-byte stubs (broken HammerDB `jobs save`); omit hammerdb_report rather
+# than marking hammerdb_json_error when nopm/tpm are present.
+if hdb_path and os.path.isfile(hdb_path) and os.path.getsize(hdb_path) > 0:
     try:
         with open(hdb_path, encoding="utf-8") as f:
             hdb = json.load(f)
@@ -331,15 +374,15 @@ PY
     return 0
 }
 
-# Put PGDATA on a dedicated block disk (e.g. /dev/vdb from `vstorm --data-disk-size`)
-# so the database's I/O is isolated from the root disk when benchmarking storage.
-# The disk is mounted at HDB_DATA_MOUNT and PGDATA lives in a subdirectory of it, so
-# a filesystem that seeds lost+found at its root (ext4) cannot make the data dir
-# non-empty and break initdb. Formats ONLY when the disk has no filesystem, so a
-# reboot re-mounts the existing DB instead of wiping it. No-op unless HDB_DATA_DISK
-# is set. Every required step (format/mkdir/mount) returns non-zero on failure --
-# the function runs under `if !` (which disables errexit), so the caller only aborts
-# before initdb when we propagate failures explicitly.
+# Put the engine datadir on a dedicated block disk (e.g. /dev/vdb from
+# `vstorm --data-disk-size`) so DB I/O is isolated from the root disk when
+# benchmarking storage. The disk is mounted at HDB_DATA_MOUNT and DB_DATADIR
+# lives in a subdirectory of it, so a filesystem that seeds lost+found at its
+# root (ext4) cannot make the data dir non-empty and break init. Formats ONLY
+# when the disk has no filesystem, so a reboot re-mounts the existing DB instead
+# of wiping it. No-op unless HDB_DATA_DISK is set. Every required step returns
+# non-zero on failure -- the function runs under `if !` (errexit off), so the
+# caller only aborts when we propagate failures explicitly.
 prepare_data_disk() {
 	local dev="$1"
 	# lsblk fails for a missing/non-block path -- fail fast on misconfiguration
@@ -375,71 +418,162 @@ prepare_data_disk() {
 		fi
 		mount "$dev" "$HDB_DATA_MOUNT" || return 1
 	fi
-	# PGDATA is a subdirectory of the mounted disk (never the fs root). A fresh mkfs
-	# leaves the mount root-owned; PostgreSQL requires the data dir owned by the
-	# postgres user with the right SELinux context (best-effort).
-	mkdir -p "$PGDATA" || return 1
-	chown postgres:postgres "$HDB_DATA_MOUNT" "$PGDATA" 2>/dev/null || true
+	# Datadir is a subdirectory of the mounted disk (never the fs root).
+	mkdir -p "$DB_DATADIR" || return 1
+	chown "$DB_DATA_OWNER" "$HDB_DATA_MOUNT" "$DB_DATADIR" 2>/dev/null || true
 	if command -v restorecon &>/dev/null; then
 		restorecon -R "$HDB_DATA_MOUNT" 2>/dev/null || true
 	fi
-	# Explicit success: the required steps above return 1 on failure, so reaching
-	# here means the disk is ready. (errexit is off inside this function.)
 	return 0
+}
+
+# Start (and optionally enable) a DB unit. With a dedicated data disk, do NOT
+# enable on boot: the unit would race the remount. This one-shot workload starts
+# the DB after the mount each boot.
+_start_db_unit() {
+	local unit="$1"
+	if [[ -n "$HDB_DATA_DISK" ]]; then
+		systemctl start "$unit"
+	else
+		systemctl enable --now "$unit"
+	fi
+}
+
+# Point MySQL/MariaDB at DB_DATADIR when it is not the package default (data disk).
+_write_mysql_family_datadir_cnf() {
+	local conf_dir="$1" server_id="$2"
+	mkdir -p "$conf_dir"
+	cat > "$conf_dir/vstorm-datadir.cnf" <<EOF
+[$server_id]
+datadir=$DB_DATADIR
+EOF
+}
+
+# Ensure TCP password auth for local HammerDB connections (socket auth alone is
+# not enough: build.tcl/run.tcl use host 127.0.0.1 with socket null).
+# Optional 2nd arg: auth clause fragment, e.g. "WITH mysql_native_password"
+# (MySQL 8 defaults to caching_sha2_password, which rejects cleartext TCP
+# without SSL — HammerDB then fails with "Authentication requires secure
+# connection").
+_mysql_family_set_root_password() {
+	local pass="$1"
+	local auth_with="${2:-}"
+	local -a mysql_cmd=(mysql -u root)
+	# Prefer socket as root (fresh --initialize-insecure / install-db); else
+	# the password we already set on a prior run.
+	if ! mysql -u root -e "SELECT 1" &>/dev/null; then
+		mysql_cmd=(mysql -u root -p"$pass")
+	fi
+	"${mysql_cmd[@]}" <<SQL
+ALTER USER 'root'@'localhost' IDENTIFIED ${auth_with} BY '${pass}';
+CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED ${auth_with} BY '${pass}';
+ALTER USER 'root'@'127.0.0.1' IDENTIFIED ${auth_with} BY '${pass}';
+CREATE USER IF NOT EXISTS 'root'@'::1' IDENTIFIED ${auth_with} BY '${pass}';
+ALTER USER 'root'@'::1' IDENTIFIED ${auth_with} BY '${pass}';
+GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION;
+GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;
+GRANT ALL PRIVILEGES ON *.* TO 'root'@'::1' WITH GRANT OPTION;
+FLUSH PRIVILEGES;
+SQL
+}
+
+init_postgres() {
+	# HammerDB connects over TCP as the superuser WITH a password, so the
+	# postgres role needs a password and pg_hba must allow password auth on
+	# loopback (default RHEL pg_hba uses ident/peer).
+	if [[ ! -d "$DB_DATADIR/base" ]]; then
+		# postgresql-setup uses the packaged PGDATA; keep PGDATA in sync.
+		PGDATA="$DB_DATADIR" postgresql-setup --initdb
+	fi
+	if [[ -f "$DB_DATADIR/pg_hba.conf" ]]; then
+		sed -i -E '/^[[:space:]]*host[[:space:]].*[[:space:]](127\.0\.0\.1\/32|::1\/128)[[:space:]]/d' \
+			"$DB_DATADIR/pg_hba.conf"
+	fi
+	printf 'host all all 127.0.0.1/32 md5\nhost all all ::1/128 md5\n' \
+		>> "$DB_DATADIR/pg_hba.conf"
+	_start_db_unit postgresql
+	# Passwords must match build.tcl / run.tcl.
+	sudo -u postgres psql -c "ALTER ROLE postgres WITH PASSWORD 'postgres';"
+	sudo -u postgres psql -tc "SELECT 1 FROM pg_roles WHERE rolname='tpcc'" \
+		| grep -q 1 || sudo -u postgres psql -c \
+		"CREATE ROLE tpcc WITH LOGIN SUPERUSER PASSWORD 'tpcc';"
+}
+
+init_mysql() {
+	if [[ -n "$HDB_DATA_DISK" ]]; then
+		_write_mysql_family_datadir_cnf /etc/my.cnf.d mysqld
+	fi
+	# Fresh datadir: initialize without a root password so we can set one over the socket.
+	if [[ ! -d "$DB_DATADIR/mysql" ]]; then
+		echo "Initializing MySQL datadir at $DB_DATADIR"
+		mysqld --initialize-insecure --datadir="$DB_DATADIR" --user=mysql
+		chown -R mysql:mysql "$DB_DATADIR" 2>/dev/null || true
+	fi
+	_start_db_unit mysqld
+	# Password must match build.tcl / run.tcl (mysql). Use mysql_native_password
+	# so HammerDB can auth over TCP without SSL.
+	_mysql_family_set_root_password mysql "WITH mysql_native_password"
+}
+
+init_maria() {
+	if [[ -n "$HDB_DATA_DISK" ]]; then
+		_write_mysql_family_datadir_cnf /etc/my.cnf.d mysqld
+	fi
+	if [[ ! -d "$DB_DATADIR/mysql" ]]; then
+		echo "Initializing MariaDB datadir at $DB_DATADIR"
+		if command -v mysql_install_db &>/dev/null; then
+			mysql_install_db --datadir="$DB_DATADIR" --user=mysql
+		else
+			mariadb-install-db --datadir="$DB_DATADIR" --user=mysql
+		fi
+		chown -R mysql:mysql "$DB_DATADIR" 2>/dev/null || true
+	fi
+	# Unit name is mariadb on RHEL-family; fall back to mysql if needed.
+	if systemctl list-unit-files mariadb.service &>/dev/null; then
+		_start_db_unit mariadb
+	else
+		_start_db_unit mysqld
+	fi
+	# Password must match build.tcl / run.tcl (maria).
+	_mysql_family_set_root_password maria
+}
+
+drop_tpcc_schema() {
+	case "$HDB_DB" in
+		pg)
+			sudo -u postgres psql -c "DROP DATABASE IF EXISTS tpcc;"
+			;;
+		mysql)
+			mysql -u root -pmysql -e "DROP DATABASE IF EXISTS tpcc;"
+			;;
+		maria)
+			mysql -u root -pmaria -e "DROP DATABASE IF EXISTS tpcc;"
+			;;
+	esac
 }
 
 post_agent_heartbeat running || true
 
 if [[ -n "$HDB_DATA_DISK" ]]; then
-	echo "Using dedicated DB disk $HDB_DATA_DISK for PGDATA ($PGDATA)"
+	echo "Using dedicated DB disk $HDB_DATA_DISK for $HDB_DB datadir ($DB_DATADIR)"
 	if ! prepare_data_disk "$HDB_DATA_DISK"; then
 		post_agent_heartbeat error || true
 		exit 1
 	fi
 elif [[ "${HDB_ALLOW_ROOT_DISK:-0}" == "1" ]]; then
-	# No dedicated disk, but the operator opted into the root filesystem.
-	echo "WARNING: no data disk (HDB_DATA_DISK/VSTORM_DATA_DISK unset); HDB_ALLOW_ROOT_DISK=1 set, running PostgreSQL ($PGDATA) on the root filesystem"
+	echo "WARNING: no data disk (HDB_DATA_DISK/VSTORM_DATA_DISK unset); HDB_ALLOW_ROOT_DISK=1 set, running $HDB_DB ($DB_DATADIR) on the root filesystem"
 else
-	# No dedicated disk and no opt-in: running the DB benchmark on the root/OS
-	# disk pollutes storage results and can fill it, so refuse by default
-	# (mirrors fio's FIO_ALLOW_ROOT_DISK guard).
-	echo "ERROR: no data disk for PostgreSQL (HDB_DATA_DISK/VSTORM_DATA_DISK unset); re-run vstorm with --data-disk-size, or set HDB_ALLOW_ROOT_DISK=1 to run on the root filesystem" >&2
+	echo "ERROR: no data disk for $HDB_DB (HDB_DATA_DISK/VSTORM_DATA_DISK unset); re-run vstorm with --data-disk-size, or set HDB_ALLOW_ROOT_DISK=1 to run on the root filesystem" >&2
 	post_agent_heartbeat error || true
 	exit 1
 fi
 
-# 1) Initialize and start PostgreSQL, then set up credentials.
-# HammerDB connects over TCP (pg_host=localhost) as the superuser WITH a
-# password, so the postgres role needs a password and pg_hba must allow
-# password auth on loopback (default RHEL pg_hba uses ident/peer).
-if [[ ! -d "$PGDATA/base" ]]; then
-    postgresql-setup --initdb
-fi
-# pg_hba is first-match, and default RHEL ships loopback rules (ident/peer)
-# that would win over an appended md5 rule. Drop any existing loopback host
-# rules (IPv4 and IPv6) so our password rules take precedence, then append
-# them. Idempotent: a re-run removes the rules we added and re-appends them.
-# The append creates pg_hba.conf if absent, so guard the sed on its existence.
-if [[ -f "$PGDATA/pg_hba.conf" ]]; then
-    sed -i -E '/^[[:space:]]*host[[:space:]].*[[:space:]](127\.0\.0\.1\/32|::1\/128)[[:space:]]/d' \
-        "$PGDATA/pg_hba.conf"
-fi
-printf 'host all all 127.0.0.1/32 md5\nhost all all ::1/128 md5\n' \
-    >> "$PGDATA/pg_hba.conf"
-# With a dedicated data disk, do NOT enable postgresql: on reboot the enabled unit
-# would start before this workload remounts the disk and fail (or run on an empty
-# PGDATA). This one-shot workload service reruns each boot and starts PostgreSQL
-# after the mount, so just start it now. Without a data disk, enable it as before.
-if [[ -n "$HDB_DATA_DISK" ]]; then
-    systemctl start postgresql
-else
-    systemctl enable --now postgresql
-fi
-# pg_superuserpass in build.tcl must match this password.
-sudo -u postgres psql -c "ALTER ROLE postgres WITH PASSWORD 'postgres';"
-sudo -u postgres psql -tc "SELECT 1 FROM pg_roles WHERE rolname='tpcc'" \
-    | grep -q 1 || sudo -u postgres psql -c \
-    "CREATE ROLE tpcc WITH LOGIN SUPERUSER PASSWORD 'tpcc';"
+# 1) Initialize and start the selected database, then set up credentials.
+case "$HDB_DB" in
+	pg) init_postgres ;;
+	mysql) init_mysql ;;
+	maria) init_maria ;;
+esac
 
 # 2) HammerDB is pre-installed in the image at HDB_HOME.
 cd "$HDB_HOME"
@@ -454,49 +588,44 @@ cd "$HDB_HOME"
 #    them against your release.
 build_sig="db=$HDB_DB warehouses=$HDB_WAREHOUSES"
 if [[ -f "$BUILD_MARKER" && "$(cat "$BUILD_MARKER")" == "$build_sig" ]]; then
-    echo "Schema already built for [$build_sig]; skipping build"
+	echo "Schema already built for [$build_sig]; skipping build"
 else
-    if [[ -f "$BUILD_MARKER" ]]; then
-        echo "Schema config changed ($(cat "$BUILD_MARKER") -> $build_sig); rebuilding"
-    fi
-    # Drop any existing tpcc before (re)building so a changed config OR a
-    # retry after a failed/partial first build (no marker yet) starts clean
-    # instead of running buildschema against a half-built schema. DROP ...
-    # IF EXISTS is a harmless no-op on a genuine first build, and touches
-    # only tpcc. (PostgreSQL shown; use the DB-specific drop for
-    # mysql/maria/mssql.)
-    # Clear the marker before dropping: if the rebuild fails after the DROP, no
-    # stale marker survives to skip the (now-missing) schema on the next run.
-    rm -f "$BUILD_MARKER"
-    sudo -u postgres psql -c "DROP DATABASE IF EXISTS tpcc;"
-    # Capture the pipeline status without tripping errexit (set -o pipefail): a
-    # crashed hammerdbcli must fall through to the guard below so the error
-    # heartbeat still fires, instead of aborting the script mid-pipe.
-    build_rc=0
-    ./hammerdbcli auto "$HDB_BUILD_TCL" 2>&1 | tee "$HDB_BUILD_LOG" || build_rc=$?
-    # Trust the build only when hammerdbcli exited cleanly AND the log shows a
-    # completion marker (6.0+ prints "Schema complete" and/or "ALL VIRTUAL USERS
-    # COMPLETE") and no real error line. A broad 'error|failed' match
-    # false-positives on benign text; keep the error patterns specific. These
-    # markers are HammerDB-version-specific -- validate them against your release.
-    if (( build_rc != 0 )) \
-        || ! grep -qiE 'schema complete|all virtual users complete' "$HDB_BUILD_LOG" \
-        || grep -qiE 'error in virtual user|fatal error|could not|failed to|finished failed' "$HDB_BUILD_LOG"; then
-        echo "HammerDB build did not complete cleanly; not running benchmark" >&2
-        # Report a terminal error so the collector doesn't leave this VM stuck at
-        # "running" (post_agent_heartbeat running fired earlier). The benchmark
-        # never runs here, so there is no result payload to post.
-        post_agent_heartbeat error || true
-        exit 1
-    fi
-    mkdir -p "$(dirname "$BUILD_MARKER")"
-    printf '%s\n' "$build_sig" > "$BUILD_MARKER"
+	if [[ -f "$BUILD_MARKER" ]]; then
+		echo "Schema config changed ($(cat "$BUILD_MARKER") -> $build_sig); rebuilding"
+	fi
+	# Drop any existing tpcc before (re)building so a changed config OR a
+	# retry after a failed/partial first build (no marker yet) starts clean
+	# instead of running buildschema against a half-built schema.
+	# Clear the marker before dropping: if the rebuild fails after the DROP, no
+	# stale marker survives to skip the (now-missing) schema on the next run.
+	rm -f "$BUILD_MARKER"
+	drop_tpcc_schema
+	# Capture the pipeline status without tripping errexit (set -o pipefail): a
+	# crashed hammerdbcli must fall through to the guard below so the error
+	# heartbeat still fires, instead of aborting the script mid-pipe.
+	build_rc=0
+	./hammerdbcli auto "$HDB_BUILD_TCL" 2>&1 | tee "$HDB_BUILD_LOG" || build_rc=$?
+	# Trust the build only when hammerdbcli exited cleanly AND the log shows a
+	# completion marker (6.0+ prints "Schema complete" and/or "ALL VIRTUAL USERS
+	# COMPLETE") and no real error line. A broad 'error|failed' match
+	# false-positives on benign text; keep the error patterns specific. These
+	# markers are HammerDB-version-specific -- validate them against your release.
+	if (( build_rc != 0 )) \
+		|| ! grep -qiE 'schema complete|all virtual users complete' "$HDB_BUILD_LOG" \
+		|| grep -qiE 'error in virtual user|fatal error|could not|failed to|finished failed' "$HDB_BUILD_LOG"; then
+		echo "HammerDB build did not complete cleanly; not running benchmark" >&2
+		# Report a terminal error so the collector doesn't leave this VM stuck at
+		# "running" (post_agent_heartbeat running fired earlier). The benchmark
+		# never runs here, so there is no result payload to post.
+		post_agent_heartbeat error || true
+		exit 1
+	fi
+	mkdir -p "$(dirname "$BUILD_MARKER")"
+	printf '%s\n' "$build_sig" > "$BUILD_MARKER"
 fi
 
-# Run the timed benchmark. Point HammerDB's TMP at HDB_RESULTS_DIR so `jobs save`
-# (in run.tcl) writes hdb_<jobid>.json where we can find it. Clear stale reports
-# from prior runs first (the results dir persists across boots) so the report we
-# pick up below is unambiguously this run's, not an earlier one's.
+# Run the timed benchmark. Point HammerDB's TMP at HDB_RESULTS_DIR so jobs DB
+# and logs land there. Clear stale hdb_*.json from prior runs first.
 rm -f "$HDB_RESULTS_DIR"/hdb_*.json
 started_at=$(date -u +%s)
 run_rc=0
@@ -512,14 +641,57 @@ if (( run_rc == 0 )) && grep -qiE 'finished failed' "$HDB_RESULT_TXT"; then
     run_rc=1
 fi
 
-# Locate the JSON report `jobs save` wrote (parse its printed path; fall back to
-# the newest hdb_*.json), and pull NOPM/TPM from the result line.
-hdb_json=$(sed -n 's/.*Saved job report JSON to \(.*\)$/\1/p' "$HDB_RESULT_TXT" | tail -1)
-if [[ -z "$hdb_json" || ! -f "$hdb_json" ]]; then
-    hdb_json=$(ls -t "$HDB_RESULTS_DIR"/hdb_*.json 2>/dev/null | head -1 || true)
-fi
 nopm=$(sed -n 's/.*System achieved \([0-9]\+\) NOPM.*/\1/p' "$HDB_RESULT_TXT" | tail -1)
 tpm=$(sed -n 's/.*NOPM from \([0-9]\+\) .*TPM.*/\1/p' "$HDB_RESULT_TXT" | tail -1)
+result_line=$(grep -E 'TEST RESULT : System achieved' "$HDB_RESULT_TXT" | tail -1 || true)
+# Prefer the explicit marker from run.tcl; fall back to the vurun banner.
+jobid=$(sed -n 's/^VSTORM_JOBID \([0-9A-Fa-f]\+\)$/\1/p' "$HDB_RESULT_TXT" | tail -1)
+if [[ -z "$jobid" ]]; then
+    jobid=$(sed -n 's/.*Benchmark Run jobid=\([0-9A-Fa-f]\+\).*/\1/p' "$HDB_RESULT_TXT" | tail -1)
+fi
+
+# Build hammerdb_report JSON in the shell. HammerDB 6.1.x cannot: `jobs save` is
+# broken, and `[jobs $id result]` prints JSON to stdout but returns empty to Tcl
+# (produced invalid {"result": } stubs and status hammerdb_json_error).
+hdb_json=""
+if [[ -n "$jobid" ]] && command -v python3 &>/dev/null; then
+    hdb_json="${HDB_RESULTS_DIR}/hdb_${jobid}.json"
+    if ! HDB_JOBID="$jobid" HDB_NOPM="${nopm:-}" HDB_TPM="${tpm:-}" \
+        HDB_RESULT_LINE="$result_line" HDB_DB_VAL="$HDB_DB" \
+        HDB_VU_VAL="$HDB_VU" HDB_WAREHOUSES_VAL="$HDB_WAREHOUSES" \
+        HDB_RAMPUP_VAL="$HDB_RAMPUP" HDB_DURATION_VAL="$HDB_DURATION" \
+        python3 - "$hdb_json" <<'PY'
+import json, os, sys
+out = sys.argv[1]
+def parse_int(v):
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+payload = {
+    "jobid": os.environ.get("HDB_JOBID") or "",
+    "nopm": parse_int(os.environ.get("HDB_NOPM")),
+    "tpm": parse_int(os.environ.get("HDB_TPM")),
+    "result_line": (os.environ.get("HDB_RESULT_LINE") or "").strip() or None,
+    "workload": {
+        "HDB_DB": os.environ.get("HDB_DB_VAL") or None,
+        "HDB_VU": os.environ.get("HDB_VU_VAL") or None,
+        "HDB_WAREHOUSES": os.environ.get("HDB_WAREHOUSES_VAL") or None,
+        "HDB_RAMPUP": os.environ.get("HDB_RAMPUP_VAL") or None,
+        "HDB_DURATION": os.environ.get("HDB_DURATION_VAL") or None,
+    },
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(payload, f)
+    f.write("\n")
+PY
+    then
+        echo "WARN: failed to write HammerDB report JSON $hdb_json" >&2
+        hdb_json=""
+    else
+        echo "Saved job report JSON to $hdb_json"
+    fi
+fi
 
 echo "HammerDB run finished (rc=$run_rc, NOPM=${nopm:-?}, TPM=${tpm:-?}, json=${hdb_json:-none})."
 report_result "$run_rc" "$started_at" "$stopped_at" "${hdb_json:-}" "${nopm:-}" "${tpm:-}" || true

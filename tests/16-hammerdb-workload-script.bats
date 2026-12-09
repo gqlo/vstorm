@@ -111,22 +111,37 @@ _hdb_cleanup() {
 }
 
 # ===================================================================
-# JSON emission: run.tcl uses the 6.0+ jobs interface, not deprecated commands
+# JSON emission: run.tcl captures jobid; the shell builds hdb_*.json (jobs save
+# is broken on HammerDB 6.1.x).
 # ===================================================================
 
-@test "HDB: run.tcl emits JSON via the jobs interface (no deprecated commands)" {
-    grep -q 'jobs format JSON' "$RUN_TCL"
-    grep -q 'jobs \$jobid save' "$RUN_TCL"
+@test "HDB: run.tcl captures jobid without deprecated jobs save/runtimer" {
     grep -q 'set jobid \[vurun\]' "$RUN_TCL"
-    # No deprecated command invocation (comments mentioning it are fine; anchor to
-    # command position at the start of a line).
+    grep -q 'VSTORM_JOBID' "$RUN_TCL"
+    # No deprecated / broken command invocation (comments mentioning them are
+    # fine; anchor to command position at the start of a line).
     run grep -qE '^[[:space:]]*runtimer' "$RUN_TCL"
+    [ "$status" -ne 0 ]
+    run grep -qE '^[[:space:]]*jobs .* save' "$RUN_TCL"
     [ "$status" -ne 0 ]
 }
 
 @test "HDB: build.tcl drops deprecated waittocomplete" {
     grep -q 'buildschema' "$BUILD_TCL"
     run grep -qE '^[[:space:]]*waittocomplete' "$BUILD_TCL"
+    [ "$status" -ne 0 ]
+}
+
+@test "HDB: tcl scripts exit with the Tcl builtin, not quit" {
+    # quit's TclReadLine teardown fails ("can't rename ::_unknown: command
+    # doesn't exist") in headless hammerdbcli auto runs, exiting 1 after a
+    # successful build/run -- which the workload script's rc guard then treats
+    # as a failure. Both scripts must end with the Tcl builtin `exit`.
+    grep -qE '^[[:space:]]*exit([[:space:]]|$)' "$BUILD_TCL"
+    grep -qE '^[[:space:]]*exit([[:space:]]|$)' "$RUN_TCL"
+    run grep -qE '^[[:space:]]*quit([[:space:]]|$)' "$BUILD_TCL"
+    [ "$status" -ne 0 ]
+    run grep -qE '^[[:space:]]*quit([[:space:]]|$)' "$RUN_TCL"
     [ "$status" -ne 0 ]
 }
 
@@ -270,12 +285,12 @@ _hdb_cleanup() {
 # Dedicated DB disk: HDB_DATA_DISK runs PGDATA on its own block volume
 # ===================================================================
 
-@test "HDB: no data disk with HDB_ALLOW_ROOT_DISK=1 -- PGDATA stays on the root filesystem" {
+@test "HDB: no data disk with HDB_ALLOW_ROOT_DISK=1 -- datadir stays on the root filesystem" {
     _hdb_prepare                       # opts into the root disk (sets HDB_ALLOW_ROOT_DISK=1)
     run bash "$SCRIPT"
     [ "$status" -eq 0 ]
     # Opt-in warning, and the disk-prep path is skipped entirely.
-    [[ "$output" == *"running PostgreSQL"* && "$output" == *"root filesystem"* ]]
+    [[ "$output" == *"HDB_ALLOW_ROOT_DISK=1"* && "$output" == *"root filesystem"* ]]
     [[ "$output" != *"dedicated DB disk"* ]]
     [[ "$output" != *"MOCK mkfs"* ]]
     [[ "$output" != *"MOCK mount"* ]]
@@ -287,7 +302,7 @@ _hdb_cleanup() {
     unset HDB_ALLOW_ROOT_DISK          # no data disk and no opt-in: must refuse
     run bash "$SCRIPT"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"no data disk for PostgreSQL"* ]]
+    [[ "$output" == *"no data disk for"* ]]
     [[ "$output" == *"HDB_ALLOW_ROOT_DISK=1"* ]]
     # Refuses BEFORE initializing the database.
     [[ "$output" != *"MOCK postgresql-setup"* ]]
@@ -300,7 +315,7 @@ _hdb_cleanup() {
     export HDB_MOCK_BLKID_EXIT=1   # no existing filesystem -> format
     run bash "$SCRIPT"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Using dedicated DB disk /dev/vdb for PGDATA"* ]]
+    [[ "$output" == *"Using dedicated DB disk /dev/vdb for"* ]]
     [[ "$output" == *"Formatting data disk /dev/vdb as xfs"* ]]
     [[ "$output" == *"MOCK mkfs.xfs /dev/vdb"* ]]
     # Mounted at PGDATA's PARENT (not PGDATA itself): PGDATA is a subdirectory, so an

@@ -28,8 +28,9 @@ const {
   displayTs,
   fmtNum,
   fmtBw,
+  fmtMemGiB,
+  jobMetricColumns,
   fmtWorkloadStatus,
-  cycleLabel,
   summarizeBatchList,
   summarizeWorkload,
   hasExportableResults,
@@ -1092,6 +1093,21 @@ async function renderRun(app, batchId) {
         ${wl.queued ? `<div class="stat"><span class="stat-label">Queued</span><span class="stat-value">${escapeHtml(String(wl.queued))}</span></div>` : ""}
         ${wl.waiting ? `<div class="stat"><span class="stat-label">Waiting</span><span class="stat-value">${escapeHtml(String(wl.waiting))}</span></div>` : ""}
         ${wl.stale ? `<div class="stat"><span class="stat-label">Stale</span><span class="stat-value">${escapeHtml(String(wl.stale))}</span></div>` : ""}
+        ${
+          wl.metrics && wl.metrics.tpm != null
+            ? `<div class="stat" title="Sum of TPM from each VM's latest job"><span class="stat-label">TPM</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.tpm, 0))}</span></div>`
+            : ""
+        }
+        ${
+          wl.metrics && wl.metrics.nopm != null
+            ? `<div class="stat" title="Sum of NOPM from each VM's latest job"><span class="stat-label">NOPM</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.nopm, 0))}</span></div>`
+            : ""
+        }
+        ${
+          wl.metrics && wl.metrics.iops != null
+            ? `<div class="stat" title="Sum of IOPS from each VM's latest job"><span class="stat-label">IOPS</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.iops, 0))}</span></div>`
+            : ""
+        }
       </div>
     </div>
 
@@ -1477,7 +1493,14 @@ async function renderVm(app, batchId, vm) {
     `/v1/batches/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(vm)}`
   );
   const id = data.identity || {};
-  const cycles = data.cycles || [];
+  // Newest job first (client-side so it works even if the collector still returns ASC).
+  const cycles = [...(data.cycles || [])].sort((a, b) => {
+    const ta = Number(a && (a.stopped_at ?? a.started_at ?? a.reported_at ?? a.created_at)) || 0;
+    const tb = Number(b && (b.stopped_at ?? b.started_at ?? b.reported_at ?? b.created_at)) || 0;
+    if (tb !== ta) return tb - ta;
+    return (Number(b && b.cycle) || 0) - (Number(a && a.cycle) || 0);
+  });
+  const cols = jobMetricColumns(cycles);
 
   app.innerHTML = `
     <div class="panel">
@@ -1487,19 +1510,16 @@ async function renderVm(app, batchId, vm) {
           <dl class="kv">
             <dt>Hostname</dt><dd class="mono">${escapeHtml(id.hostname || "—")}</dd>
             <dt>CPU / RAM</dt><dd>${escapeHtml(String(id.cpu_count ?? "—"))} / ${escapeHtml(
-              id.mem_total_kb != null ? fmtNum(id.mem_total_kb, 0) + " KiB" : "—"
+              fmtMemGiB(id.mem_total_kb)
             )}</dd>
-            <dt title="UTC when network-online.target is reached (vstorm-boot-timestamp.service)">Boot @ net-online</dt><dd class="mono">${escapeHtml(fmtTs(id.boot_timestamp_unix))}</dd>
-            <dt>First report lag</dt><dd>${escapeHtml(
-              id.first_report_lag_s != null ? id.first_report_lag_s + "s" : "—"
-            )}</dd>
+            <dt title="UTC when network-online.target is reached (vstorm-boot-timestamp.service)">Boot @ net-online</dt><dd class="mono" title="${escapeHtml(fmtTs(id.boot_timestamp_unix))}">${escapeHtml(fmtRelativeTime(id.boot_timestamp_unix))}</dd>
           </dl>
         </div>
       </div>
     </div>
     <div class="panel">
       <div class="row" style="justify-content:space-between;align-items:center">
-        <h3 style="margin:0">Cycles${
+        <h3 style="margin:0">Jobs${
           cycles.length ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(cycles.length))})</span>` : ""
         }</h3>
         ${
@@ -1510,9 +1530,19 @@ async function renderVm(app, batchId, vm) {
       </div>
       ${
         cycles.length
-          ? `<div class="pager" id="cycles-pager-top" hidden></div>
-        <div class="table-wrap"><table>
-        <thead><tr><th>Cycle</th><th>Type</th><th>Status</th><th>fio start</th><th>fio stop</th><th>Duration</th><th>fio_rc</th><th>IOPS avg</th><th>BW avg</th><th>Error</th><th></th></tr></thead>
+          ? `<div class="batch-toolbar">
+        <label class="check-all-label"><input type="checkbox" id="job-check-all" /> Select all</label>
+        <button type="button" class="btn danger" id="btn-delete-selected-jobs" disabled>Delete selected (0)</button>
+      </div>
+      <div class="pager" id="cycles-pager-top" hidden></div>
+        <div class="table-wrap"><table class="jobs-table">
+        <thead><tr><th class="col-check"></th><th>Job</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th>${
+          cols.rc ? "<th>rc</th>" : ""
+        }${cols.iops ? "<th>IOPS avg</th>" : ""}${cols.bw ? "<th>BW avg</th>" : ""}${
+          cols.tpm ? "<th>TPM</th>" : ""
+        }${cols.nopm ? "<th>NOPM</th>" : ""}${
+          cols.error ? "<th>Error</th>" : ""
+        }<th></th></tr></thead>
         <tbody id="cycles-tbody"></tbody>
       </table></div>
       <div class="pager" id="cycles-pager-bottom" hidden></div>`
@@ -1521,31 +1551,122 @@ async function renderVm(app, batchId, vm) {
     </div>`;
 
   const cyclesTbody = $("#cycles-tbody");
+  const selectedJobs = new Set();
+  const updateJobBulkDeleteBtn = () => {
+    const btn = $("#btn-delete-selected-jobs");
+    const all = $("#job-check-all");
+    if (btn) {
+      btn.disabled = selectedJobs.size === 0;
+      btn.textContent = `Delete selected (${selectedJobs.size})`;
+    }
+    if (all && cycles.length) {
+      all.checked = cycles.every((c) => selectedJobs.has(c.result_id));
+      all.indeterminate =
+        !all.checked && cycles.some((c) => selectedJobs.has(c.result_id));
+    }
+  };
+  const bindJobChecks = () => {
+    bindClickableRows(cyclesTbody);
+    cyclesTbody.querySelectorAll(".job-check").forEach((cb) => {
+      cb.onchange = () => {
+        const id = cb.getAttribute("data-result");
+        if (!id) return;
+        if (cb.checked) selectedJobs.add(id);
+        else selectedJobs.delete(id);
+        updateJobBulkDeleteBtn();
+      };
+    });
+  };
+
   if (cyclesTbody && cycles.length) {
-    const rowHtmls = cycles.map((c) => {
+    const rowHtmls = cycles.map((c, i) => {
+      const rc = c.rc != null ? c.rc : c.fio_rc;
       const bad =
         (c.status && c.status !== "ok") ||
-        (c.fio_rc != null && Number(c.fio_rc) !== 0);
-      return `<tr class="clickable${bad ? " row-error" : ""}" data-href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(c.result_id)}">
-              <td>${escapeHtml(cycleLabel(c))}</td>
-              <td class="mono">${escapeHtml(c.record_type || "result")}</td>
-              <td>${statusBadge(c.status, c.fio_rc)}</td>
+        (rc != null && Number(rc) !== 0);
+      const rt = c.record_type;
+      // Newest-first list: largest job id at the top (N … 1).
+      const jobLabel = rt === "error" || rt === "event" ? "—" : String(cycles.length - i);
+      const kindLabel = c.workload_kind || c.record_type || "result";
+      const rid = c.result_id;
+      return `<tr class="clickable${bad ? " row-error" : ""}" data-href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(rid)}">
+              <td class="col-check" onclick="event.stopPropagation()">
+                <input type="checkbox" class="job-check" data-result="${escapeHtml(rid)}" ${
+                  selectedJobs.has(rid) ? "checked" : ""
+                } />
+              </td>
+              <td>${escapeHtml(jobLabel)}</td>
+              <td class="mono">${escapeHtml(kindLabel)}</td>
+              <td>${statusBadge(c.status, rc)}</td>
               <td class="mono">${escapeHtml(fmtTs(c.started_at))}</td>
-              <td class="mono">${escapeHtml(fmtTs(c.stopped_at))}</td>
+              <td class="mono" title="${escapeHtml(fmtTs(c.stopped_at))}">${escapeHtml(fmtRelativeTime(c.stopped_at))}</td>
               <td>${escapeHtml(c.duration_s != null ? c.duration_s + "s" : "—")}</td>
-              <td>${escapeHtml(String(c.fio_rc ?? "—"))}</td>
-              <td>${escapeHtml(fmtNum(c.iops, 0))}</td>
-              <td>${escapeHtml(fmtBw(c.bw_bytes))}</td>
-              <td class="muted">${escapeHtml(c.error_message || "—")}</td>
-              <td><a href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(c.result_id)}">Payload</a></td>
+              ${cols.rc ? `<td>${escapeHtml(String(rc ?? "—"))}</td>` : ""}
+              ${cols.iops ? `<td>${escapeHtml(fmtNum(c.iops, 0))}</td>` : ""}
+              ${cols.bw ? `<td>${escapeHtml(fmtBw(c.bw_bytes))}</td>` : ""}
+              ${cols.tpm ? `<td>${escapeHtml(fmtNum(c.tpm, 0))}</td>` : ""}
+              ${cols.nopm ? `<td>${escapeHtml(fmtNum(c.nopm, 0))}</td>` : ""}
+              ${
+                cols.error
+                  ? `<td class="muted">${escapeHtml(c.error_message || "—")}</td>`
+                  : ""
+              }
+              <td><a href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(rid)}">Payload</a></td>
             </tr>`;
     });
     bindPaginatedTable({
       tbody: cyclesTbody,
       pagers: [$("#cycles-pager-top"), $("#cycles-pager-bottom")].filter(Boolean),
       rowHtmls,
-      onRendered: () => bindClickableRows(cyclesTbody),
+      onRendered: () => {
+        // Re-apply checked state after paging rewrites tbody HTML.
+        cyclesTbody.querySelectorAll(".job-check").forEach((cb) => {
+          const id = cb.getAttribute("data-result");
+          cb.checked = Boolean(id && selectedJobs.has(id));
+        });
+        bindJobChecks();
+        updateJobBulkDeleteBtn();
+      },
     });
+  }
+
+  const checkAllJobs = $("#job-check-all");
+  if (checkAllJobs) {
+    checkAllJobs.onchange = () => {
+      if (checkAllJobs.checked) cycles.forEach((c) => selectedJobs.add(c.result_id));
+      else cycles.forEach((c) => selectedJobs.delete(c.result_id));
+      cyclesTbody.querySelectorAll(".job-check").forEach((cb) => {
+        cb.checked = checkAllJobs.checked;
+      });
+      updateJobBulkDeleteBtn();
+    };
+  }
+  const deleteSelectedJobs = $("#btn-delete-selected-jobs");
+  if (deleteSelectedJobs) {
+    deleteSelectedJobs.onclick = async () => {
+      const ids = [...selectedJobs];
+      if (!ids.length) return;
+      if (
+        !confirm(
+          `Delete ${ids.length} job result${ids.length === 1 ? "" : "s"} for ${vm}?`
+        )
+      ) {
+        return;
+      }
+      try {
+        for (const id of ids) {
+          await api(
+            `/v1/batches/${encodeURIComponent(batchId)}/results/${encodeURIComponent(id)}`,
+            { method: "DELETE" }
+          );
+          selectedJobs.delete(id);
+        }
+        render();
+      } catch (err) {
+        alert("Delete failed: " + (err && err.message ? err.message : err));
+        render();
+      }
+    };
   }
 
   const dlBtn = $("#btn-download-vm-results");
@@ -1593,14 +1714,28 @@ async function renderPayload(app, batchId, resultId) {
         </div>
       </div>
       <dl class="kv" style="margin-top:1rem">
-        <dt>fio start</dt><dd class="mono">${escapeHtml(displayTs(payload.fio_start, payload.fio_start_unix, payload.started_at))}</dd>
-        <dt>fio stop</dt><dd class="mono">${escapeHtml(displayTs(payload.fio_stop, payload.fio_stop_unix, payload.stopped_at))}</dd>
+        <dt>job start</dt><dd class="mono">${escapeHtml(displayTs(payload.fio_start, payload.fio_start_unix, payload.hdb_start, payload.started_at))}</dd>
+        <dt>job stop</dt><dd class="mono" title="${escapeHtml(displayTs(payload.fio_stop, payload.fio_stop_unix, payload.hdb_stop, payload.stopped_at))}">${escapeHtml(fmtRelativeTime(payload.fio_stop_unix ?? payload.stopped_at ?? meta.stopped_at))}</dd>
         <dt>Reported</dt><dd class="mono">${escapeHtml(displayTs(payload.reported_at, payload.reported_at_unix))}</dd>
         <dt>Command</dt><dd class="mono">${escapeHtml(
           Array.isArray(payload.fio_command) ? payload.fio_command.join(" ") : (payload.cmdline || []).join?.(" ") || "—"
         )}</dd>
-        <dt>Exit / status</dt><dd>${escapeHtml(String(payload.fio_rc ?? "—"))} ${statusBadge(payload.status, payload.fio_rc)}</dd>
-        <dt>Error</dt><dd>${escapeHtml(payload.error_message || "—")}</dd>
+        <dt>Exit / status</dt><dd>${escapeHtml(String(payload.rc ?? payload.hdb_rc ?? payload.fio_rc ?? "—"))} ${statusBadge(payload.status, payload.rc ?? payload.hdb_rc ?? payload.fio_rc)}</dd>
+        ${
+          payload.tpm != null && Number.isFinite(Number(payload.tpm))
+            ? `<dt>TPM</dt><dd>${escapeHtml(fmtNum(payload.tpm, 0))}</dd>`
+            : ""
+        }
+        ${
+          payload.nopm != null && Number.isFinite(Number(payload.nopm))
+            ? `<dt>NOPM</dt><dd>${escapeHtml(fmtNum(payload.nopm, 0))}</dd>`
+            : ""
+        }
+        ${
+          payload.error_message
+            ? `<dt>Error</dt><dd>${escapeHtml(payload.error_message)}</dd>`
+            : ""
+        }
       </dl>
     </div>
     ${

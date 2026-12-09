@@ -93,7 +93,7 @@ no workload) is auto-injected.
 | `stress-ng/cloudinit-stress-ng-workload.yaml` | CPU / memory stress via stress-ng | `WORKLOAD_TYPE` (`cpu-heavy`\|`balanced`\|`memory-heavy`), `STRESS_TOGETHER`, `CPU_ACTIVE_PROBABILITY`, `MEM_ACTIVE_PROBABILITY`, `*_PERCENT_MIN/MAX`, `DURATION_MIN/MAX` | [stress-ng](docs/cloud-init-stress-ng-workload.md) |
 | `fio/cloudinit-fio-workload.yaml` | Storage I/O via fio (randrw default) | `WORKLOAD_TYPE`, `FIO_SIZE`, `FIO_RW`, `FIO_BS`, `FIO_IODEPTH`, `FIO_NUMJOBS`, `FIO_RUNTIME` | [fio](docs/cloud-init-fio-workload.md) |
 | `dirty-mem/cloudinit-dirty-mem-pages.yaml` | Steady anonymous dirty memory (compiles `dirty-mem-pages.c` on first boot) | `DIRTY_RATE_FRACTION` (0.1–0.9 \| byte count \| size e.g. `2G`; default 0.5) | [dirty-mem-pages.c](workload/dirty-mem/dirty-mem-pages.c) |
-| `hammerdb/cloudinit-hammerdb-workload.yaml` | OLTP database load via HammerDB TPROC-C | `HDB_DB`, `HDB_WAREHOUSES`, `HDB_VU`, `HDB_RAMPUP`, `HDB_DURATION` | [HammerDB](docs/cloud-init-hammerdb-workload.md) |
+| `hammerdb/cloudinit-hammerdb-workload.yaml` | OLTP database load via HammerDB TPROC-C | `HDB_DB` (`pg`\|`mysql`\|`maria`), `HDB_WAREHOUSES`, `HDB_VU`, `HDB_RAMPUP`, `HDB_DURATION` | [HammerDB](docs/cloud-init-hammerdb-workload.md) |
 
 ### stress-ng (CPU / memory)
 

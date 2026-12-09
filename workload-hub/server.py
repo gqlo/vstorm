@@ -1940,6 +1940,84 @@ class Store:
         ]
         return "/".join(kinds) if kinds else None
 
+    def _parse_metrics_bag(self, raw: Any) -> dict[str, float]:
+        """Parse a metrics_json / batch_metrics_json blob into a float bag."""
+        if not raw:
+            return {}
+        if isinstance(raw, dict):
+            bag = raw
+        else:
+            try:
+                bag = json.loads(raw)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return {}
+            if not isinstance(bag, dict):
+                return {}
+        out: dict[str, float] = {}
+        for key, val in bag.items():
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num):
+                out[str(key)] = num
+        return out
+
+    def _latest_run_metrics(self, batch_id: str) -> dict[str, dict[str, float | int]]:
+        """Sum metrics across each VM's newest result.
+
+        "Latest" is per VM by stopped_at/started_at/created_at. Returns
+        ``{metric: {"sum": total, "vms": n}}`` for the Workload panel (TPM/NOPM/IOPS).
+        """
+        rows = self._conn.execute(
+            """
+            SELECT vm_name, hostname, metrics_json, iops, bw_bytes, lat_ns,
+                   stopped_at, started_at, created_at, cycle
+            FROM results
+            WHERE batch_id = ? AND record_type IN ('result', 'cycle')
+            ORDER BY COALESCE(stopped_at, started_at, created_at) DESC,
+                     cycle DESC, created_at DESC
+            """,
+            (batch_id,),
+        ).fetchall()
+        seen: set[str] = set()
+        totals: dict[str, float] = {}
+        counts: dict[str, int] = {}
+        for r in rows:
+            vm = str(r["vm_name"] or r["hostname"] or "").strip() or "__unknown__"
+            if vm in seen:
+                continue
+            seen.add(vm)
+            bag = self._parse_metrics_bag(r["metrics_json"])
+            for key, col in (("iops", "iops"), ("bw_bytes", "bw_bytes"), ("lat_ns", "lat_ns")):
+                if key not in bag and r[col] is not None:
+                    try:
+                        num = float(r[col])
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(num):
+                        bag[key] = num
+            for key, val in bag.items():
+                totals[key] = totals.get(key, 0.0) + float(val)
+                counts[key] = counts.get(key, 0) + 1
+        return {
+            key: {"sum": totals[key], "vms": counts[key]}
+            for key in totals
+        }
+
+    def _batch_metrics_object(self, meta: dict[str, Any]) -> dict[str, Any]:
+        """Parsed batch_metrics_json (all-results agg) for the summary payload."""
+        raw = meta.get("batch_metrics_json")
+        if not raw:
+            return {}
+        if isinstance(raw, dict):
+            return raw
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
     def _batch_summary_dict(self, meta: dict[str, Any]) -> dict[str, Any]:
         batch_id = str(meta["batch_id"])
         summary_payload = self._load_summary_payload(meta)
@@ -1996,6 +2074,8 @@ class Store:
             "boot_stats": None,
             "vm_summary": vm_summary,
             "workload_kind": self._batch_workload_kind(batch_id),
+            "batch_metrics": self._batch_metrics_object(meta),
+            "latest_metrics": self._latest_run_metrics(batch_id),
             "series": [],
             "view": "summary",
         }
@@ -2730,7 +2810,8 @@ class Store:
                 FROM results
                 WHERE batch_id = ? AND record_type IN ('result', 'cycle', 'error', 'event')
                   AND (vm_name = ? OR hostname = ?)
-                ORDER BY cycle ASC, started_at ASC, created_at ASC
+                ORDER BY COALESCE(stopped_at, started_at, created_at) DESC,
+                         cycle DESC, created_at DESC
                 """,
                 (batch_id, vm_name, vm_name),
             ).fetchall()
@@ -2760,10 +2841,29 @@ class Store:
                         or identity.get("boot_timestamp_unix"),
                     }
                 )
+                metrics: dict[str, float] = {}
+                raw_metrics = r["metrics_json"] if "metrics_json" in r.keys() else None
+                if raw_metrics:
+                    try:
+                        bag = json.loads(raw_metrics)
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        bag = None
+                    if isinstance(bag, dict):
+                        for k, v in bag.items():
+                            try:
+                                num = float(v)
+                            except (TypeError, ValueError):
+                                continue
+                            if math.isfinite(num):
+                                metrics[str(k)] = num
+                rc = r["rc"] if "rc" in r.keys() and r["rc"] is not None else r["fio_rc"]
                 cycles.append(
                     {
                         "result_id": r["result_id"],
                         "record_type": r["record_type"],
+                        "workload_kind": r["workload_kind"]
+                        if "workload_kind" in r.keys()
+                        else None,
                         "cycle": r["cycle"],
                         "started_at": r["started_at"],
                         "stopped_at": r["stopped_at"],
@@ -2772,14 +2872,24 @@ class Store:
                             if r["started_at"] is not None and r["stopped_at"] is not None
                             else None
                         ),
+                        "rc": rc,
                         "fio_rc": r["fio_rc"],
                         "status": r["status"] if "status" in r.keys() else None,
                         "error_message": r["error_message"]
                         if "error_message" in r.keys()
                         else None,
-                        "iops": r["iops"],
-                        "bw_bytes": r["bw_bytes"],
-                        "lat_ns": r["lat_ns"],
+                        "iops": r["iops"]
+                        if r["iops"] is not None
+                        else metrics.get("iops"),
+                        "bw_bytes": r["bw_bytes"]
+                        if r["bw_bytes"] is not None
+                        else metrics.get("bw_bytes"),
+                        "lat_ns": r["lat_ns"]
+                        if r["lat_ns"] is not None
+                        else metrics.get("lat_ns"),
+                        "tpm": metrics.get("tpm"),
+                        "nopm": metrics.get("nopm"),
+                        "metrics": metrics,
                         "fingerprint": r["fingerprint"],
                         "reported_at": r["reported_at"],
                     }
@@ -3007,6 +3117,51 @@ class Store:
             shutil.rmtree(batch_dir)
         return True
 
+    def delete_result(self, batch_id: str, result_id: str) -> bool:
+        """Delete one stored job/error result row and its payload file.
+
+        Refuses to delete manifest/heartbeat records (those are not Jobs-table
+        entries). Refreshes denormalized batch list stats afterward.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT file_path, record_type FROM results
+                WHERE batch_id = ? AND result_id = ?
+                """,
+                (batch_id, result_id),
+            ).fetchone()
+            if not row:
+                return False
+            rt = _normalize_record_type(str(row["record_type"] or ""))
+            if rt in ("manifest", "heartbeat"):
+                raise ValueError(f"refusing to delete {rt} record")
+            file_path = row["file_path"]
+            self._conn.execute(
+                "DELETE FROM results WHERE batch_id = ? AND result_id = ?",
+                (batch_id, result_id),
+            )
+            self._conn.execute(
+                """
+                UPDATE batches SET batch_result_id = NULL
+                WHERE batch_id = ? AND batch_result_id = ?
+                """,
+                (batch_id, result_id),
+            )
+            self._conn.commit()
+
+        self._refresh_batch_list_stats(batch_id)
+
+        if file_path:
+            path = (self.data_dir / file_path).resolve()
+            try:
+                path.relative_to(self.data_dir.resolve())
+            except ValueError:
+                return True
+            if path.is_file():
+                path.unlink()
+        return True
+
 
 def _safe_name(name: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
@@ -3212,6 +3367,27 @@ def make_handler(app: App):
                 return
             parsed = urlparse(self.path)
             path = unquote(parsed.path)
+            m = re.fullmatch(r"/v1/batches/([^/]+)/results/([^/]+)", path)
+            if m:
+                try:
+                    ok = app.store.delete_result(m.group(1), m.group(2))
+                    if not ok:
+                        self._json(404, {"error": "result not found"})
+                        return
+                    self._json(
+                        200,
+                        {
+                            "deleted": True,
+                            "batch_id": m.group(1),
+                            "result_id": m.group(2),
+                        },
+                    )
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                except Exception as exc:  # noqa: BLE001
+                    self._json(500, {"error": str(exc)})
+                return
+
             m = re.fullmatch(r"/v1/batches/([^/]+)", path)
             if not m:
                 self._json(404, {"error": "not found"})

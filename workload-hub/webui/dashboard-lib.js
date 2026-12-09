@@ -56,16 +56,40 @@
     return fmtNum(bps, 1) + " B/s";
   }
 
-  function fmtWorkloadStatus(uiStatus) {
-    return uiStatus === "running" ? "running" : "idle";
+  /** Format MemTotal-style KiB as GiB (binary: / 1024^2). */
+  function fmtMemGiB(memTotalKb, digits = 2) {
+    if (memTotalKb == null || Number.isNaN(Number(memTotalKb))) return "—";
+    const gib = Number(memTotalKb) / (1024 * 1024);
+    if (!Number.isFinite(gib)) return "—";
+    return gib.toFixed(digits) + " GiB";
   }
 
-  /** Cycle-column label: blank for error/event records (not workload cycles). */
-  function cycleLabel(record) {
-    const rt = record && record.record_type;
-    if (rt === "error" || rt === "event") return "—";
-    const c = record && record.cycle;
-    return c == null ? "—" : String(c);
+  /**
+   * Which optional Jobs-table metric columns have at least one value.
+   * Used to hide empty rc / IOPS / BW / TPM / NOPM / Error columns.
+   */
+  function jobMetricColumns(records) {
+    const list = records || [];
+    let rc = false;
+    let iops = false;
+    let bw = false;
+    let tpm = false;
+    let nopm = false;
+    let error = false;
+    for (const c of list) {
+      if (!c) continue;
+      if (c.rc != null || c.fio_rc != null) rc = true;
+      if (c.iops != null && Number.isFinite(Number(c.iops))) iops = true;
+      if (c.bw_bytes != null && Number.isFinite(Number(c.bw_bytes))) bw = true;
+      if (c.tpm != null && Number.isFinite(Number(c.tpm))) tpm = true;
+      if (c.nopm != null && Number.isFinite(Number(c.nopm))) nopm = true;
+      if (c.error_message) error = true;
+    }
+    return { rc, iops, bw, tpm, nopm, error };
+  }
+
+  function fmtWorkloadStatus(uiStatus) {
+    return uiStatus === "running" ? "running" : "idle";
   }
 
   /** Summary-strip totals for the runs list: batch count, configured VMs, error records. */
@@ -115,7 +139,42 @@
       waiting,
       stale,
       checkedIn,
+      metrics: workloadMetricSums(b),
     };
+  }
+
+  /** Parse batch_metrics_json string or object into a metrics map. */
+  function parseBatchMetrics(raw) {
+    if (!raw) return {};
+    if (typeof raw === "object") return raw;
+    try {
+      const parsed = JSON.parse(String(raw));
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * Workload-panel totals: sum of each VM's latest result metrics.
+   * Reads only `latest_metrics` (`{metric: {sum, vms}}`) — no all-results avg fallback.
+   */
+  function workloadMetricSums(b) {
+    const latest = (b && b.latest_metrics) || {};
+    const pick = (name) => {
+      const agg = latest[name];
+      if (!agg || typeof agg !== "object") return null;
+      if (agg.sum != null && Number.isFinite(Number(agg.sum))) return Number(agg.sum);
+      return null;
+    };
+    const out = {};
+    const tpm = pick("tpm");
+    const nopm = pick("nopm");
+    const iops = pick("iops");
+    if (tpm != null) out.tpm = tpm;
+    if (nopm != null) out.nopm = nopm;
+    if (iops != null) out.iops = iops;
+    return out;
   }
 
   /** True when any record is an exportable result/cycle — what the NDJSON export returns. */
@@ -595,10 +654,13 @@
     displayTs,
     fmtNum,
     fmtBw,
+    fmtMemGiB,
+    jobMetricColumns,
     fmtWorkloadStatus,
-    cycleLabel,
     summarizeBatchList,
     summarizeWorkload,
+    parseBatchMetrics,
+    workloadMetricSums,
     hasExportableResults,
     fmtRelativeTime,
     utcDateDaysAgo,

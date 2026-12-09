@@ -38,19 +38,34 @@ completes on modest VMs. Scale up with `--env` and larger `--cores`/`--memory`.
 
 ## Image requirements and recommendation
 
-**Pre-install HammerDB and the database in the image.** Build a **custom QCOW /
-DataSource** with the database, the HammerDB CLI unpacked under `/opt/HammerDB`, and
-their runtime dependencies already in place. Keep the image **generic**: do *not*
-bake the run scripts or benchmark parameters into it. cloud-init plus the Secret
-deliver the run logic and the `HDB_*` parameters at boot, so one image serves every
-schema size and run configuration. This is faster, deterministic, and works on
-**air-gapped** clusters with no outbound network — a first-boot HammerDB download is
-the slowest and most failure-prone step, and this avoids it.
+**Pre-install HammerDB and the database engine(s) in the image.** Build a **custom
+QCOW / DataSource** with HammerDB unpacked under `/opt/HammerDB`, the server you
+intend to benchmark, and that engine’s **client library** already on the dynamic
+linker path. Keep the image **generic**: do *not* bake the run scripts or
+benchmark parameters into it. cloud-init plus the Secret deliver the run logic and
+the `HDB_*` parameters at boot, so one image can serve every schema size and
+(supported) engine. This is faster, deterministic, and works on **air-gapped**
+clusters with no outbound network — a first-boot HammerDB download is the slowest
+and most failure-prone step, and this avoids it.
+
+Pick `HDB_DB` to match what the image contains (`pg`, `mysql`, or `maria`).
+Server packages alone are not enough — HammerDB’s drivers load the client `.so`
+at schema build / run time:
+
+| `HDB_DB` | Server (examples) | Client library / driver |
+|----------|-------------------|-------------------------|
+| `pg` (default) | `postgresql-server` | `postgresql-libs` / `libpq` (`libpq.so.5`) |
+| `mysql` | MySQL server (`mysqld`) | HammerDB 6.1 needs **`libmysqlclient.so.24`** (MySQL **8.4** client). MySQL 8.0’s `.so.21` is not enough — bake 8.4 libs (or a 8.4 tarball lib dir + `/etc/ld.so.conf.d/`) |
+| `maria` | `mariadb-server` | `libmariadb.so.3` (MariaDB client) |
+
+Missing client libs fail every virtual user (e.g. Postgres: `Failed to load Pgtcl` /
+`libpq.so.5: cannot open shared object file`).
 
 The guest still needs the DB **initialized and started** at boot; the orchestration
-script does that (`postgresql-setup --initdb` + `systemctl enable --now`). It
-targets **RHEL-family** guests (`postgresql-setup`); adapt the init steps for other
-distros.
+script does that per engine (Postgres `postgresql-setup`, MySQL
+`mysqld --initialize-insecure`, MariaDB `mysql_install_db` /
+`mariadb-install-db`). It targets **RHEL-family** guests; adapt package/unit
+names for other distros.
 
 **OCP OS images** (DataSources from `openshift-virtualization-os-images`, e.g.
 `rhel9`) are **minimal**: no DB, no HammerDB. They will fail here. Prefer a custom
@@ -128,22 +143,32 @@ Override with `--env KEY=VAL` (repeat as needed):
 
 | Parameter | Description |
 |-----------|-------------|
-| `HDB_DB` | HammerDB database target (default `pg` for PostgreSQL; e.g. `mysql`, `maria`, `mssql`) |
+| `HDB_DB` | HammerDB target prefix: `pg` (default), `mysql`, `maria` |
 | `HDB_WAREHOUSES` | TPROC-C schema size in warehouses (default `4`) |
 | `HDB_VU` | Virtual users (benchmark clients; default `4`) |
 | `HDB_RAMPUP` | Ramp-up minutes before measurement (default `2`) |
 | `HDB_DURATION` | Measured run minutes (default `5`) |
-| `HDB_DATA_DISK` | Block device to run `PGDATA` on; defaults to `VSTORM_DATA_DISK` (auto-injected for `--data-disk-size`); both unset = root disk |
+| `HDB_DATA_DISK` | Block device for the engine datadir; defaults to `VSTORM_DATA_DISK` (auto-injected for `--data-disk-size`); both unset = root disk |
 | `HDB_DATA_FSTYPE` | Filesystem for the data disk (default `xfs`) |
-| `HDB_DATA_MOUNT` | Mount point for the data disk (default: `PGDATA`'s parent); `PGDATA` is a subdirectory of it |
+| `HDB_DATA_MOUNT` | Mount point for the data disk (Postgres default: `PGDATA`'s parent; others: `/var/lib/vstorm-dbdata`); datadir is a subdirectory of it |
 | `RESULT_SERVER_URL` | Collector results URL for the post-run JSON POST |
 | `VSTORM_BATCH_ID` / `VSTORM_VM_NAME` | Auto-injected by vstorm for result join |
 
+Lab credentials (must match `build.tcl` / `run.tcl`): Postgres `postgres`/`postgres` +
+`tpcc`/`tpcc`; MySQL `root`/`mysql` (script forces `mysql_native_password` for
+TCP without SSL); MariaDB `root`/`maria`. MySQL/MariaDB Tcl scripts connect to
+`127.0.0.1` (not `localhost`) so HammerDB uses TCP instead of a wrong Unix socket.
+
 ```bash
-# Larger schema and more virtual users
+# Larger schema and more virtual users (PostgreSQL default)
 vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
   --env HDB_WAREHOUSES=50 --env HDB_VU=16 \
   --cores=8 --memory=16Gi --vms=5
+
+# MySQL smoke (image must include mysqld + libmysqlclient)
+vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+  --env HDB_DB=mysql --env HDB_WAREHOUSES=4 --env HDB_VU=4 \
+  --cores=4 --memory=8Gi --vms=1 --wait
 
 # Collect results to the dashboard collector (JSON POST after the run)
 vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
@@ -192,9 +217,20 @@ Notes:
   automate in a pipeline.
 - `$env(HDB_*)` reads the values vstorm injected into
   `/etc/default/vstorm-guest-env` (exported by `hammerdb_workload.sh`).
-- `diset` keys are **DB-specific** (`pg_*` for PostgreSQL, `mysql_*` for MySQL,
-  `maria_*` for MariaDB). To target MySQL/MariaDB, swap the package, the init
-  steps, and the `diset` keys accordingly.
+- `diset` keys are **DB-specific** (`pg_*`, `mysql_*`, `maria_*`).
+  `build.tcl` / `run.tcl` branch on `$env(HDB_DB)`; `hammerdb_workload.sh`
+  initializes, starts, and drops `tpcc` for that engine.
+- **Job JSON.** `run.tcl` parses the hex job id and prints `VSTORM_JOBID …`.
+  `hammerdb_workload.sh` then writes `hdb_<jobid>.json` from the run log
+  (NOPM/TPM/result line). HammerDB 6.1.x’s `jobs save` is broken, and
+  `[jobs id result]` returns empty to Tcl while only printing to stdout — so
+  the report is built in the shell. The collector payload always carries
+  `nopm`/`tpm`; `hammerdb_report` embeds that JSON when present.
+- **End scripts with Tcl `exit`, not HammerDB `quit`.** In headless
+  `hammerdbcli auto` runs, `quit` goes through `TclReadLine::doExit`, whose
+  teardown fails with `can't rename ::_unknown` when the readline unknown-handler
+  was never installed — `hammerdbcli` then exits 1 even after a successful
+  schema build or benchmark. `build.tcl` / `run.tcl` use the Tcl builtin `exit`.
 - **Build robustness.** `set -euo pipefail` only catches a non-zero `hammerdbcli`
   exit, but HammerDB can log a failed build/run while the process exits 0. The
   orchestration script therefore captures the build log, aborts before the timed
@@ -218,7 +254,8 @@ install in a running VM you then snapshot). What to bake in:
 | Path in image | Source |
 |---------------|--------|
 | `/opt/HammerDB` (→ `HammerDB-<ver>`) | HammerDB release, unpacked |
-| database package (e.g. `postgresql-server`) | distro package — the orchestration script runs `--initdb` on first boot |
+| Engine matching `HDB_DB` | `postgresql-server`, MySQL/`mysqld`, and/or `mariadb-server` — orchestration initializes on first boot |
+| Client libs | `postgresql-libs`/`libpq`; `libmysqlclient`; MariaDB client |
 
 Do **not** bake the run scripts, the systemd unit, or the `HDB_*` parameters into
 the image: vstorm injects those into the cloud-init Secret at run time (next
@@ -283,7 +320,7 @@ Inside a VM (via `virtctl console` or SSH):
 systemctl status hammerdb-workload.service
 journalctl -u hammerdb-workload.service -f
 cat /root/hammerdb-result.txt              # NOPM / TPM once the run completes
-ls /root/hammerdb-results/                 # hdb_<jobid>.json (jobs save) + payloads
+ls /root/hammerdb-results/                 # hdb_<jobid>.json (from jobs result) + payloads
 cat /root/hammerdb-results/tproc-c-payload.json   # canonical result POSTed to the collector
 ```
 

@@ -1744,6 +1744,106 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(detail["policy"]["mode"], "idle")
         self.assertEqual(detail["identity"]["vm_name"], "vm1")
 
+    def test_get_vm_exposes_hammerdb_tpm_nopm(self) -> None:
+        self.store.ingest(
+            _hdb_payload(batch_id="hdbvm", vm="vmh", cycle=1, tpm=27000.0, nopm=12000.0)
+        )
+        detail = self.store.get_vm("hdbvm", "vmh")
+        assert detail is not None
+        self.assertEqual(detail["cycle_count"], 1)
+        job = detail["cycles"][0]
+        self.assertEqual(job["workload_kind"], "hammerdb")
+        self.assertEqual(job["tpm"], 27000.0)
+        self.assertEqual(job["nopm"], 12000.0)
+        self.assertEqual(job["metrics"]["tpm"], 27000.0)
+        self.assertEqual(job["rc"], 0)
+        self.assertIsNone(job["iops"])
+
+    def test_summary_latest_metrics_uses_newest_per_vm(self) -> None:
+        early = self.store.ingest(
+            _hdb_payload(batch_id="latm", vm="vm1", cycle=1, tpm=1000.0, nopm=100.0)
+        )
+        late = self.store.ingest(
+            _hdb_payload(batch_id="latm", vm="vm1", cycle=2, tpm=9000.0, nopm=900.0)
+        )
+        other = self.store.ingest(
+            _hdb_payload(batch_id="latm", vm="vm2", cycle=1, tpm=3000.0, nopm=300.0)
+        )
+        self.store._conn.execute(
+            "UPDATE results SET started_at = ?, stopped_at = ? WHERE result_id = ?",
+            (100, 200, early["result_id"]),
+        )
+        self.store._conn.execute(
+            "UPDATE results SET started_at = ?, stopped_at = ? WHERE result_id = ?",
+            (300, 400, late["result_id"]),
+        )
+        self.store._conn.execute(
+            "UPDATE results SET started_at = ?, stopped_at = ? WHERE result_id = ?",
+            (350, 450, other["result_id"]),
+        )
+        self.store._conn.commit()
+        summary = self.store.get_batch("latm", view="summary")
+        assert summary is not None
+        # Per-VM latest: vm1→9000/900, vm2→3000/300 → sum 12000 / 1200
+        self.assertAlmostEqual(summary["latest_metrics"]["tpm"]["sum"], 12000.0)
+        self.assertEqual(summary["latest_metrics"]["tpm"]["vms"], 2)
+        self.assertAlmostEqual(summary["latest_metrics"]["nopm"]["sum"], 1200.0)
+        self.assertEqual(summary["latest_metrics"]["nopm"]["vms"], 2)
+        self.assertIn("tpm", summary["batch_metrics"])
+
+    def test_get_vm_lists_latest_job_first(self) -> None:
+        early = self.store.ingest(_fio_payload(batch_id="ord1", vm="vm1", cycle=1, iops=1000.0))
+        late = self.store.ingest(_fio_payload(batch_id="ord1", vm="vm1", cycle=2, iops=2000.0))
+        # Force chronological stop times (ingest timestamps alone can collide in tests).
+        self.store._conn.execute(
+            "UPDATE results SET started_at = ?, stopped_at = ? WHERE result_id = ?",
+            (100, 200, early["result_id"]),
+        )
+        self.store._conn.execute(
+            "UPDATE results SET started_at = ?, stopped_at = ? WHERE result_id = ?",
+            (300, 400, late["result_id"]),
+        )
+        self.store._conn.commit()
+        detail = self.store.get_vm("ord1", "vm1")
+        assert detail is not None
+        self.assertEqual(
+            [c["result_id"] for c in detail["cycles"]],
+            [late["result_id"], early["result_id"]],
+        )
+
+    def test_delete_result_removes_row_file_and_refreshes_stats(self) -> None:
+        r1 = self.store.ingest(_fio_payload(batch_id="del1", vm="vm1", cycle=1))
+        r2 = self.store.ingest(_fio_payload(batch_id="del1", vm="vm1", cycle=2, iops=2000.0))
+        path = self.store.data_dir / self.store.get_result("del1", r1["result_id"])["meta"]["file_path"]
+        self.assertTrue(path.is_file())
+        self.assertTrue(self.store.delete_result("del1", r1["result_id"]))
+        self.assertIsNone(self.store.get_result("del1", r1["result_id"]))
+        self.assertFalse(path.is_file())
+        detail = self.store.get_vm("del1", "vm1")
+        assert detail is not None
+        self.assertEqual(detail["cycle_count"], 1)
+        self.assertEqual(detail["cycles"][0]["result_id"], r2["result_id"])
+        batch = self.store.get_batch("del1")
+        assert batch is not None
+        self.assertEqual(batch["cycle_count"], 1)
+        self.assertFalse(self.store.delete_result("del1", "missing-id"))
+
+    def test_delete_result_refuses_manifest(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "delm",
+                "total_vms": 1,
+            }
+        )
+        batch = self.store.get_batch("delm")
+        assert batch is not None
+        mid = batch["batch_result_id"]
+        with self.assertRaises(ValueError):
+            self.store.delete_result("delm", mid)
+
     def test_patch_and_delete_batch(self) -> None:
         patched = self.store.patch_batch(
             "q1", {"label": "soak", "notes": "n1", "archived": True}
@@ -2030,6 +2130,20 @@ class TestHTTPApi(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=5) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
+
+    def test_delete_result_http(self) -> None:
+        _, posted = self._json("POST", "/v1/results", _fio_payload(batch_id="xd1", cycle=1))
+        rid = posted["result_id"]
+        status, body = self._json(
+            "DELETE", f"/v1/batches/xd1/results/{rid}"
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(body.get("deleted"))
+        status, _ = self._json("GET", f"/v1/batches/xd1/results/{rid}")
+        self.assertEqual(status, 404)
+        status, missing = self._json("DELETE", "/v1/batches/xd1/results/nope")
+        self.assertEqual(status, 404)
+        self.assertIn("not found", missing.get("error", ""))
 
     def test_results_export_ndjson(self) -> None:
         self._json("POST", "/v1/results", _fio_payload(batch_id="x1", cycle=1))

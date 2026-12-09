@@ -282,7 +282,9 @@ input[type="search"] {
 }
 
 .runs-table th.col-check,
-.runs-table td.col-check { width: 4%; }
+.runs-table td.col-check,
+.jobs-table th.col-check,
+.jobs-table td.col-check { width: 4%; }
 .runs-table th:nth-child(2) { width: 14%; }  /* Batch */
 .runs-table th:nth-child(3) { width: 26%; }  /* API server */
 .runs-table th:nth-child(4) { width: 12%; }  /* Namespaces (count) */
