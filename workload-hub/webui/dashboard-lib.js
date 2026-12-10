@@ -143,16 +143,26 @@
     };
   }
 
-  /** Parse batch_metrics_json string or object into a metrics map. */
-  function parseBatchMetrics(raw) {
-    if (!raw) return {};
-    if (typeof raw === "object") return raw;
-    try {
-      const parsed = JSON.parse(String(raw));
-      return parsed && typeof parsed === "object" ? parsed : {};
-    } catch {
-      return {};
-    }
+  /**
+   * Sort key for a job (cycle) row: first present of stop/start/reported/created
+   * timestamp. Rows without any timestamp (or a non-numeric value) sort as 0.
+   */
+  function jobTimeKey(c) {
+    return (
+      Number(c && (c.stopped_at ?? c.started_at ?? c.reported_at ?? c.created_at)) || 0
+    );
+  }
+
+  /**
+   * Newest-first comparator for a VM's job rows (client-side so it works even
+   * if the collector still returns ASC). Falls back to the job number when
+   * timestamps tie or are missing.
+   */
+  function compareJobsNewestFirst(a, b) {
+    const ta = jobTimeKey(a);
+    const tb = jobTimeKey(b);
+    if (tb !== ta) return tb - ta;
+    return (Number(b && b.cycle) || 0) - (Number(a && a.cycle) || 0);
   }
 
   /**
@@ -659,7 +669,7 @@
     fmtWorkloadStatus,
     summarizeBatchList,
     summarizeWorkload,
-    parseBatchMetrics,
+    compareJobsNewestFirst,
     workloadMetricSums,
     hasExportableResults,
     fmtRelativeTime,

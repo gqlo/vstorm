@@ -198,6 +198,45 @@ describe("workloadMetricSums", () => {
   });
 });
 
+describe("compareJobsNewestFirst", () => {
+  it("sorts by stopped_at descending", () => {
+    const older = { stopped_at: 200, cycle: 1 };
+    const newer = { stopped_at: 400, cycle: 2 };
+    assert.equal(lib.compareJobsNewestFirst(newer, older) < 0, true);
+    assert.equal(lib.compareJobsNewestFirst(older, newer) > 0, true);
+  });
+
+  it("falls back to started_at, then reported_at, then created_at", () => {
+    const onlyReported = { reported_at: 900, cycle: 1 };
+    const onlyCreated = { created_at: 800, cycle: 1 };
+    // No stop/start on either side: reported_at (900) beats created_at (800).
+    assert.equal(lib.compareJobsNewestFirst(onlyReported, onlyCreated) < 0, true);
+    // A stopped_at on one side still wins over a reported_at on the other.
+    const stopped = { stopped_at: 700, cycle: 1 };
+    assert.equal(lib.compareJobsNewestFirst(onlyReported, stopped) < 0, true);
+    // started_at is preferred over reported_at on the same row.
+    const withStart = { started_at: 950, reported_at: 10, cycle: 1 };
+    assert.equal(lib.compareJobsNewestFirst(withStart, onlyReported) < 0, true);
+  });
+
+  it("breaks timestamp ties by higher cycle number first", () => {
+    const a = { stopped_at: 500, cycle: 3 };
+    const b = { stopped_at: 500, cycle: 7 };
+    assert.equal(lib.compareJobsNewestFirst(b, a) < 0, true);
+    assert.equal(lib.compareJobsNewestFirst(a, b) > 0, true);
+    // Equal timestamps and cycles are a stable tie (comparator returns 0).
+    assert.equal(lib.compareJobsNewestFirst(a, { ...a }), 0);
+  });
+
+  it("treats rows without timestamps as oldest", () => {
+    const noTs = { cycle: 9 };
+    const withTs = { reported_at: 1, cycle: 1 };
+    assert.equal(lib.compareJobsNewestFirst(noTs, withTs) > 0, true);
+    assert.equal(lib.compareJobsNewestFirst(withTs, noTs) < 0, true);
+    assert.equal(lib.compareJobsNewestFirst(null, undefined), 0);
+  });
+});
+
 describe("hasExportableResults", () => {
   it("is true when a result or cycle record is present", () => {
     assert.equal(lib.hasExportableResults([{ record_type: "result" }]), true);

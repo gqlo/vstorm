@@ -155,8 +155,10 @@ Override with `--env KEY=VAL` (repeat as needed):
 | `VSTORM_BATCH_ID` / `VSTORM_VM_NAME` | Auto-injected by vstorm for result join |
 
 Lab credentials (must match `build.tcl` / `run.tcl`): Postgres `postgres`/`postgres` +
-`tpcc`/`tpcc`; MySQL `root`/`mysql` (script forces `mysql_native_password` for
-TCP without SSL); MariaDB `root`/`maria`. MySQL/MariaDB Tcl scripts connect to
+`tpcc`/`tpcc`; MySQL `root`/`mysql` (native password for TCP without SSL: enabled
+by default on MySQL ≤ 8.3, enabled via a generated `vstorm-auth.cnf` on 8.4+,
+and dropped for the server default on 9.x where the plugin was removed); MariaDB
+`root`/`maria`. MySQL/MariaDB Tcl scripts connect to
 `127.0.0.1` (not `localhost`) so HammerDB uses TCP instead of a wrong Unix socket.
 
 ```bash

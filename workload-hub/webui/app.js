@@ -5,6 +5,9 @@ const state = {
   timer: null,
   downloadUrl: null,
   selectedBatches: new Set(),
+  // Job-checkbox selection for the VM detail page, scoped by API + batch + VM
+  // so it survives auto-refresh re-renders (renderVm runs every 5s with Auto on).
+  jobSelection: { key: "", ids: new Set() },
   bypassCacheOnce: false,
   filters: {
     q: "",
@@ -33,6 +36,7 @@ const {
   fmtWorkloadStatus,
   summarizeBatchList,
   summarizeWorkload,
+  compareJobsNewestFirst,
   hasExportableResults,
   fmtRelativeTime,
   utcDateDaysAgo,
@@ -1494,12 +1498,7 @@ async function renderVm(app, batchId, vm) {
   );
   const id = data.identity || {};
   // Newest job first (client-side so it works even if the collector still returns ASC).
-  const cycles = [...(data.cycles || [])].sort((a, b) => {
-    const ta = Number(a && (a.stopped_at ?? a.started_at ?? a.reported_at ?? a.created_at)) || 0;
-    const tb = Number(b && (b.stopped_at ?? b.started_at ?? b.reported_at ?? b.created_at)) || 0;
-    if (tb !== ta) return tb - ta;
-    return (Number(b && b.cycle) || 0) - (Number(a && a.cycle) || 0);
-  });
+  const cycles = [...(data.cycles || [])].sort(compareJobsNewestFirst);
   const cols = jobMetricColumns(cycles);
 
   app.innerHTML = `
@@ -1551,7 +1550,20 @@ async function renderVm(app, batchId, vm) {
     </div>`;
 
   const cyclesTbody = $("#cycles-tbody");
-  const selectedJobs = new Set();
+  // Keep checkbox selection in module state (not a per-render Set) so the
+  // 5-second auto-refresh does not clear it. Keyed by API + batch + VM; ids of
+  // jobs that disappeared (deleted) are pruned each render.
+  const selKey = `${currentApiBase()}|${batchId}|${vm}`;
+  if (state.jobSelection.key !== selKey) {
+    state.jobSelection = { key: selKey, ids: new Set() };
+  }
+  const selectedJobs = state.jobSelection.ids;
+  const presentResultIds = new Set(
+    cycles.map((c) => c && c.result_id).filter(Boolean)
+  );
+  for (const id of [...selectedJobs]) {
+    if (!presentResultIds.has(id)) selectedJobs.delete(id);
+  }
   const updateJobBulkDeleteBtn = () => {
     const btn = $("#btn-delete-selected-jobs");
     const all = $("#job-check-all");

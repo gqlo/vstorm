@@ -9,8 +9,8 @@
 # Result sync: RESULT_SERVER_URL, RESULT_SERVER_TOKEN, RESULT_RETRY, RESULT_TIMEOUT,
 #   VSTORM_BATCH_ID, VSTORM_VM_NAME — see docs/workload-result-sync-and-dashboard.md
 # Paths (defaults target a RHEL guest; tests override them): HDB_HOME, PGDATA,
-#   MYSQL_DATADIR, MARIADB_DATADIR, HDB_BUILD_TCL, HDB_RUN_TCL, HDB_BUILD_MARKER,
-#   HDB_BUILD_LOG, HDB_RESULT_TXT, HDB_RESULTS_DIR.
+#   MYSQL_DATADIR, MARIADB_DATADIR, HDB_MYSQL_CNF_DIR, HDB_BUILD_TCL, HDB_RUN_TCL,
+#   HDB_BUILD_MARKER, HDB_BUILD_LOG, HDB_RESULT_TXT, HDB_RESULTS_DIR.
 # Dedicated DB disk (optional): HDB_DATA_DISK runs the database on its own block
 #   volume, so DB I/O is isolated from the root disk for storage benchmarking. It
 #   defaults to VSTORM_DATA_DISK, which vstorm auto-injects as the data disk's stable
@@ -44,6 +44,7 @@ HDB_HOME="${HDB_HOME:-/opt/HammerDB}"
 PGDATA="${PGDATA:-/var/lib/pgsql/data}"
 MYSQL_DATADIR="${MYSQL_DATADIR:-/var/lib/mysql}"
 MARIADB_DATADIR="${MARIADB_DATADIR:-/var/lib/mysql}"
+HDB_MYSQL_CNF_DIR="${HDB_MYSQL_CNF_DIR:-/etc/my.cnf.d}"
 HDB_BUILD_TCL="${HDB_BUILD_TCL:-/opt/hammerdb/build.tcl}"
 HDB_RUN_TCL="${HDB_RUN_TCL:-/opt/hammerdb/run.tcl}"
 BUILD_MARKER="${HDB_BUILD_MARKER:-/var/lib/vstorm-hammerdb-build.done}"
@@ -439,7 +440,8 @@ _start_db_unit() {
 	fi
 }
 
-# Point MySQL/MariaDB at DB_DATADIR when it is not the package default (data disk).
+# Point MySQL/MariaDB at DB_DATADIR when it is not the package default
+# (/var/lib/mysql) -- a dedicated data disk or a custom MYSQL_DATADIR/MARIADB_DATADIR.
 _write_mysql_family_datadir_cnf() {
 	local conf_dir="$1" server_id="$2"
 	mkdir -p "$conf_dir"
@@ -447,6 +449,16 @@ _write_mysql_family_datadir_cnf() {
 [$server_id]
 datadir=$DB_DATADIR
 EOF
+}
+
+# Echo the MySQL server major.minor version from `mysqld --version` (e.g. "8.4"),
+# or nothing when the version string cannot be parsed.
+_mysql_server_version() {
+	local ver
+	ver=$(mysqld --version 2>/dev/null || true)
+	if [[ "$ver" =~ ([0-9]+)\.([0-9]+) ]]; then
+		printf '%s.%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+	fi
 }
 
 # Ensure TCP password auth for local HammerDB connections (socket auth alone is
@@ -500,8 +512,8 @@ init_postgres() {
 }
 
 init_mysql() {
-	if [[ -n "$HDB_DATA_DISK" ]]; then
-		_write_mysql_family_datadir_cnf /etc/my.cnf.d mysqld
+	if [[ "$DB_DATADIR" != "/var/lib/mysql" ]]; then
+		_write_mysql_family_datadir_cnf "$HDB_MYSQL_CNF_DIR" mysqld
 	fi
 	# Fresh datadir: initialize without a root password so we can set one over the socket.
 	if [[ ! -d "$DB_DATADIR/mysql" ]]; then
@@ -509,15 +521,34 @@ init_mysql() {
 		mysqld --initialize-insecure --datadir="$DB_DATADIR" --user=mysql
 		chown -R mysql:mysql "$DB_DATADIR" 2>/dev/null || true
 	fi
-	_start_db_unit mysqld
 	# Password must match build.tcl / run.tcl (mysql). Use mysql_native_password
-	# so HammerDB can auth over TCP without SSL.
-	_mysql_family_set_root_password mysql "WITH mysql_native_password"
+	# so HammerDB can auth over TCP without SSL. MySQL 8.4 ships the plugin
+	# disabled by default and 9.x removes it entirely, so gate on the server
+	# version: enable it via cnf before start on 8.4, and fall back to the
+	# default authentication on 9.x (where IDENTIFIED WITH would just fail).
+	local -a auth_arg=("WITH mysql_native_password")
+	local ver major minor
+	ver="$(_mysql_server_version)"
+	if [[ -n "$ver" ]]; then
+		major="${ver%%.*}"
+		minor="${ver#*.}"
+		if (( major == 8 && minor >= 4 )); then
+			mkdir -p "$HDB_MYSQL_CNF_DIR"
+			cat > "$HDB_MYSQL_CNF_DIR/vstorm-auth.cnf" <<EOF
+[mysqld]
+mysql_native_password=ON
+EOF
+		elif (( major >= 9 )); then
+			auth_arg=()
+		fi
+	fi
+	_start_db_unit mysqld
+	_mysql_family_set_root_password mysql "${auth_arg[*]}"
 }
 
 init_maria() {
-	if [[ -n "$HDB_DATA_DISK" ]]; then
-		_write_mysql_family_datadir_cnf /etc/my.cnf.d mysqld
+	if [[ "$DB_DATADIR" != "/var/lib/mysql" ]]; then
+		_write_mysql_family_datadir_cnf "$HDB_MYSQL_CNF_DIR" mysqld
 	fi
 	if [[ ! -d "$DB_DATADIR/mysql" ]]; then
 		echo "Initializing MariaDB datadir at $DB_DATADIR"
@@ -569,11 +600,20 @@ else
 fi
 
 # 1) Initialize and start the selected database, then set up credentials.
+#    A failed init is terminal: the ERR trap posts an error heartbeat (the
+#    running one already fired above) so the collector doesn't leave this VM
+#    stuck at "running". errtrace (-E) makes the trap fire inside the init
+#    functions; it does NOT fire in `if !`/`||` contexts, so guarded failures
+#    inside those functions keep their existing meaning.
+set -E
+trap 'trap - ERR; post_agent_heartbeat error || true; exit 1' ERR
 case "$HDB_DB" in
 	pg) init_postgres ;;
 	mysql) init_mysql ;;
 	maria) init_maria ;;
 esac
+trap - ERR
+set +E
 
 # 2) HammerDB is pre-installed in the image at HDB_HOME.
 cd "$HDB_HOME"

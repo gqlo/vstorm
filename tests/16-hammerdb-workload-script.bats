@@ -23,24 +23,48 @@ setup_file() {
 #!/bin/bash
 # Usage: hammerdbcli auto <script>. Emulate a 6.0+ build/run: the build log must
 # show "schema complete" with no error words; the run prints the NOPM/TPM result
-# line and writes the `jobs save` JSON report under $TMP, echoing its path.
+# line plus the VSTORM_JOBID marker from run.tcl so the shell-side report
+# builder in hammerdb_workload.sh produces hdb_<jobid>.json itself.
 script="${2:-}"
 case "$script" in
     *build*) echo "${HDB_MOCK_BUILD_OUT:-Vuser 1:Schema complete}"; exit "${HDB_MOCK_BUILD_EXIT:-0}" ;;
     *run*)
         echo "Vuser 1:TEST RESULT : System achieved 12345 NOPM from 67890 PostgreSQL TPM"
+        echo "VSTORM_JOBID ABC123DEF"
         [[ -n "${HDB_MOCK_RUN_EXTRA:-}" ]] && echo "$HDB_MOCK_RUN_EXTRA"
-        jobfile="${TMP:-/tmp}/hdb_ABC123DEF.json"
-        printf '%s\n' '{"jobid":"ABC123DEF","tproc-c":{"nopm":12345,"tpm":67890}}' > "$jobfile"
-        echo "Saved job report JSON to $jobfile"
         exit "${HDB_MOCK_RUN_EXIT:-0}"
         ;;
 esac
 exit 0
 MOCKEOF
-    for _b in systemctl sudo psql; do
+    for _b in sudo psql; do
         printf '#!/bin/bash\nexit 0\n' > "$_HDB_MOCK_BIN/$_b"
     done
+    # systemctl logs each invocation so tests can assert which unit was started.
+    printf '#!/bin/bash\necho "MOCK systemctl $*"\nexit "${HDB_MOCK_SYSTEMCTL_EXIT:-0}"\n' \
+        > "$_HDB_MOCK_BIN/systemctl"
+    # MySQL/MariaDB engine mocks: mysqld answers --version from a knob and logs
+    # every other invocation; mysql echoes its args plus stdin SQL so tests can
+    # assert the authentication statements; install-db tools log and exit.
+    cat > "$_HDB_MOCK_BIN/mysqld" << 'MOCKEOF'
+#!/bin/bash
+if [[ "${1:-}" == "--version" ]]; then
+    echo "${HDB_MOCK_MYSQLD_VERSION:-mysqld  Ver 8.0.36 for Linux}"
+    exit 0
+fi
+echo "MOCK mysqld $*"
+exit "${HDB_MOCK_MYSQLD_EXIT:-0}"
+MOCKEOF
+    cat > "$_HDB_MOCK_BIN/mysql" << 'MOCKEOF'
+#!/bin/bash
+echo "MOCK mysql $*"
+cat
+exit "${HDB_MOCK_MYSQL_EXIT:-0}"
+MOCKEOF
+    printf '#!/bin/bash\necho "MOCK mysql_install_db $*"\nexit "${HDB_MOCK_INSTALLDB_EXIT:-0}"\n' \
+        > "$_HDB_MOCK_BIN/mysql_install_db"
+    printf '#!/bin/bash\necho "MOCK mariadb-install-db $*"\nexit "${HDB_MOCK_INSTALLDB_EXIT:-0}"\n' \
+        > "$_HDB_MOCK_BIN/mariadb-install-db"
     # postgresql-setup echoes a marker so a test can assert that DB init did (or did
     # NOT) run -- e.g. a failed disk prep must abort before initdb.
     printf '#!/bin/bash\necho "MOCK postgresql-setup $*"\nexit 0\n' > "$_HDB_MOCK_BIN/postgresql-setup"
@@ -68,6 +92,7 @@ _hdb_prepare() {
     export HDB_HOME="$_HDB_MOCK_BIN"
     export PGDATA="$_HDB_WORK/pgdata"
     mkdir -p "$PGDATA"
+    export HDB_MYSQL_CNF_DIR="$_HDB_WORK/my.cnf.d"
     export HDB_BUILD_TCL="$PWD/$BUILD_TCL"
     export HDB_RUN_TCL="$PWD/$RUN_TCL"
     export HDB_BUILD_MARKER="$_HDB_WORK/build.done"
@@ -166,8 +191,12 @@ _hdb_cleanup() {
     [[ "$output" == *"NOPM=12345"* ]]
     [[ "$output" == *"TPM=67890"* ]]
     [[ "$output" == *"HammerDB run finished"* ]]
-    # jobs-save JSON report landed in the results dir, result text kept for humans.
+    # The shell-side report builder (run.tcl's VSTORM_JOBID marker) produced the
+    # JSON report in the results dir; result text kept for humans.
     [[ -f "$HDB_RESULTS_DIR/hdb_ABC123DEF.json" ]]
+    grep -q '"jobid": "ABC123DEF"' "$HDB_RESULTS_DIR/hdb_ABC123DEF.json"
+    grep -q '"nopm": 12345' "$HDB_RESULTS_DIR/hdb_ABC123DEF.json"
+    grep -q '"tpm": 67890' "$HDB_RESULTS_DIR/hdb_ABC123DEF.json"
     grep -q 'System achieved 12345 NOPM' "$HDB_RESULT_TXT"
     # No RESULT_SERVER_URL -> no canonical payload built.
     [[ ! -f "$HDB_RESULTS_DIR/tproc-c-payload.json" ]]
@@ -207,7 +236,9 @@ _hdb_cleanup() {
     grep -q '"batch_id": "hdbtest"' "$payload"
     grep -q '"nopm": 12345' "$payload"
     grep -q '"tpm": 67890' "$payload"
-    grep -q '"hammerdb_report"' "$payload"
+    # The generated hdb_*.json report is embedded as a non-null object.
+    grep -q '"hammerdb_report": {' "$payload"
+    grep -q '"jobid": "ABC123DEF"' "$payload"
     # Spooled under a unique per-run name, not the shared JOB_NAME path.
     [[ -n "$(ls "$HDB_RESULTS_DIR"/pending/*.json 2>/dev/null)" ]]
     [[ ! -f "$HDB_RESULTS_DIR/pending/tproc-c-payload.json" ]]
@@ -452,5 +483,125 @@ _hdb_cleanup() {
     [[ "$output" == *"Using dedicated DB disk /dev/vdb"* ]]
     [[ "$output" != *"virtio-vstormdata"* ]]
     [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+# ===================================================================
+# MySQL / MariaDB engine init (mocked mysqld / mysql / install-db)
+# ===================================================================
+
+@test "HDB: mysql init writes datadir cnf and native-password SQL (MySQL 8.0)" {
+    _hdb_prepare
+    export HDB_DB=mysql
+    # Nondefault datadir with no data disk: the cnf must still be written so the
+    # server runs against the requested directory.
+    export MYSQL_DATADIR="$_HDB_WORK/mysql-data"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MOCK mysqld --initialize-insecure --datadir=$MYSQL_DATADIR --user=mysql"* ]]
+    [[ "$output" == *"MOCK systemctl enable --now mysqld"* ]]
+    [[ -f "$HDB_MYSQL_CNF_DIR/vstorm-datadir.cnf" ]]
+    grep -q '^\[mysqld\]$' "$HDB_MYSQL_CNF_DIR/vstorm-datadir.cnf"
+    grep -q "^datadir=$MYSQL_DATADIR$" "$HDB_MYSQL_CNF_DIR/vstorm-datadir.cnf"
+    # 8.0 has the plugin enabled by default: no auth cnf, WITH clause in the SQL.
+    [[ ! -f "$HDB_MYSQL_CNF_DIR/vstorm-auth.cnf" ]]
+    [[ "$output" == *"IDENTIFIED WITH mysql_native_password BY 'mysql'"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: mysql default datadir writes no datadir cnf" {
+    _hdb_prepare
+    export HDB_DB=mysql
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    # Package-default /var/lib/mysql needs no drop-in; the server config is untouched.
+    [[ ! -f "$HDB_MYSQL_CNF_DIR/vstorm-datadir.cnf" ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: mysql 8.4 enables mysql_native_password via cnf before start" {
+    _hdb_prepare
+    export HDB_DB=mysql
+    export HDB_MOCK_MYSQLD_VERSION="mysqld  Ver 8.4.5 for Linux"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    # 8.4 ships the plugin disabled by default: the cnf must enable it or the
+    # ALTER USER fails with error 1524 and init aborts.
+    [[ -f "$HDB_MYSQL_CNF_DIR/vstorm-auth.cnf" ]]
+    grep -q '^\[mysqld\]$' "$HDB_MYSQL_CNF_DIR/vstorm-auth.cnf"
+    grep -q '^mysql_native_password=ON$' "$HDB_MYSQL_CNF_DIR/vstorm-auth.cnf"
+    [[ "$output" == *"IDENTIFIED WITH mysql_native_password BY 'mysql'"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: mysql 9.x drops the native-password clause (plugin removed)" {
+    _hdb_prepare
+    export HDB_DB=mysql
+    export HDB_MOCK_MYSQLD_VERSION="mysqld  Ver 9.1.0 for Linux"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ ! -f "$HDB_MYSQL_CNF_DIR/vstorm-auth.cnf" ]]
+    # No WITH clause anywhere: 9.x removed the plugin, so the default auth is used.
+    [[ "$output" != *"mysql_native_password"* ]]
+    [[ "$output" == *"IDENTIFIED"*"BY 'mysql'"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: mysql auth SQL failure aborts the run" {
+    _hdb_prepare
+    export HDB_DB=mysql
+    export HDB_MOCK_MYSQL_EXIT=1
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"MOCK mysql -u root -pmysql"* ]]
+    [[ "$output" != *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: a failed DB init reports a terminal error status to the collector" {
+    _hdb_prepare
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
+    export VSTORM_BATCH_ID="hdbtest"
+    export RESULT_RETRY=1 RESULT_TIMEOUT=1
+    export HDB_DB=mysql
+    export HDB_MOCK_MYSQL_EXIT=1
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    # The init failure posts an error heartbeat so the VM isn't stuck "running".
+    [[ "$output" == *"Agent heartbeat (error)"* ]]
+    [[ "$output" != *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: maria init installs db, writes datadir cnf, starts mariadb unit" {
+    _hdb_prepare
+    export HDB_DB=maria
+    export MARIADB_DATADIR="$_HDB_WORK/maria-data"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MOCK mysql_install_db --datadir=$MARIADB_DATADIR --user=mysql"* ]]
+    [[ "$output" == *"MOCK systemctl enable --now mariadb"* ]]
+    [[ -f "$HDB_MYSQL_CNF_DIR/vstorm-datadir.cnf" ]]
+    grep -q "^datadir=$MARIADB_DATADIR$" "$HDB_MYSQL_CNF_DIR/vstorm-datadir.cnf"
+    # MariaDB: native password is the default -- no WITH clause in the SQL.
+    [[ "$output" != *"IDENTIFIED WITH"* ]]
+    [[ "$output" == *"IDENTIFIED"*"BY 'maria'"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: mariadb-install-db failure aborts the run" {
+    _hdb_prepare
+    export HDB_DB=maria
+    export MARIADB_DATADIR="$_HDB_WORK/maria-data"
+    export HDB_MOCK_INSTALLDB_EXIT=1
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"MOCK mysql_install_db"* ]]
+    [[ "$output" != *"HammerDB run finished"* ]]
     _hdb_cleanup
 }

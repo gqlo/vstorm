@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 _SERVE = Path(__file__).resolve().parent.parent / "server.py"
 
@@ -1791,6 +1792,88 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(summary["latest_metrics"]["nopm"]["vms"], 2)
         self.assertIn("tpm", summary["batch_metrics"])
 
+    def test_summary_latest_metrics_omits_nonfinite_sums(self) -> None:
+        # Two finite 1e308 TPMs sum to inf: json.dumps would emit the
+        # nonstandard `Infinity`, so the metric must be omitted entirely.
+        self.store.ingest(_hdb_payload(batch_id="inf1", vm="vm1", tpm=1e308, nopm=100.0))
+        self.store.ingest(_hdb_payload(batch_id="inf1", vm="vm2", tpm=1e308, nopm=200.0))
+        summary = self.store.get_batch("inf1", view="summary")
+        assert summary is not None
+        self.assertNotIn("tpm", summary["latest_metrics"])
+        self.assertAlmostEqual(summary["latest_metrics"]["nopm"]["sum"], 300.0)
+
+    def test_parse_metrics_bag_rejects_malformed_and_non_object_json(self) -> None:
+        self.assertEqual(self.store._parse_metrics_bag("{not json"), {})
+        self.assertEqual(self.store._parse_metrics_bag("[1, 2]"), {})
+        self.assertEqual(self.store._parse_metrics_bag("42"), {})
+        self.assertEqual(self.store._parse_metrics_bag(None), {})
+        self.assertEqual(self.store._parse_metrics_bag(""), {})
+
+    def test_parse_metrics_bag_keeps_only_finite_numbers(self) -> None:
+        # Dict input passes through; non-numeric and non-finite values drop.
+        bag = self.store._parse_metrics_bag({"tpm": 5, "bad": "x", "inf": 1e999})
+        self.assertEqual(bag, {"tpm": 5.0})
+        # JSON string input parses; the same filtering applies.
+        self.assertEqual(
+            self.store._parse_metrics_bag('{"tpm": 5, "bad": "x", "inf": 1e999}'),
+            {"tpm": 5.0},
+        )
+
+    def test_batch_metrics_object_rejects_malformed_and_non_object_json(self) -> None:
+        self.assertEqual(self.store._batch_metrics_object({"batch_metrics_json": "{bad"}), {})
+        self.assertEqual(self.store._batch_metrics_object({"batch_metrics_json": "[1]"}), {})
+        self.assertEqual(self.store._batch_metrics_object({}), {})
+        # Valid JSON string and dict input both parse through.
+        self.assertEqual(
+            self.store._batch_metrics_object({"batch_metrics_json": '{"tpm": 10}'}),
+            {"tpm": 10},
+        )
+        self.assertEqual(
+            self.store._batch_metrics_object({"batch_metrics_json": {"tpm": 10}}),
+            {"tpm": 10},
+        )
+
+    def test_get_vm_identity_uses_newest_row(self) -> None:
+        early = self.store.ingest(_fio_payload(batch_id="ident1", vm="vm1", cycle=1))
+        late = self.store.ingest(_fio_payload(batch_id="ident1", vm="vm1", cycle=2))
+        # Older job: previous sizing; newer job: the VM was resized.
+        self.store._conn.execute(
+            "UPDATE results SET cpu_count = 2, mem_total_kb = 4000000, "
+            "started_at = 100, stopped_at = 200 WHERE result_id = ?",
+            (early["result_id"],),
+        )
+        self.store._conn.execute(
+            "UPDATE results SET cpu_count = 8, mem_total_kb = 16000000, "
+            "started_at = 300, stopped_at = 400 WHERE result_id = ?",
+            (late["result_id"],),
+        )
+        self.store._conn.commit()
+        detail = self.store.get_vm("ident1", "vm1")
+        assert detail is not None
+        # Newest-first rows: the newest non-null identity values win, so the
+        # dashboard reflects the resize, not the older sizing.
+        self.assertEqual(detail["identity"]["cpu_count"], 8)
+        self.assertEqual(detail["identity"]["mem_total_kb"], 16000000)
+
+    def test_get_vm_identity_falls_back_to_older_rows_when_newest_is_null(self) -> None:
+        early = self.store.ingest(_fio_payload(batch_id="ident2", vm="vm1", cycle=1))
+        late = self.store.ingest(_fio_payload(batch_id="ident2", vm="vm1", cycle=2))
+        self.store._conn.execute(
+            "UPDATE results SET started_at = 100, stopped_at = 200 WHERE result_id = ?",
+            (early["result_id"],),
+        )
+        # Newest row carries no identity fields.
+        self.store._conn.execute(
+            "UPDATE results SET cpu_count = NULL, mem_total_kb = NULL, "
+            "started_at = 300, stopped_at = 400 WHERE result_id = ?",
+            (late["result_id"],),
+        )
+        self.store._conn.commit()
+        detail = self.store.get_vm("ident2", "vm1")
+        assert detail is not None
+        self.assertEqual(detail["identity"]["cpu_count"], 4)
+        self.assertEqual(detail["identity"]["mem_total_kb"], 8000000)
+
     def test_get_vm_lists_latest_job_first(self) -> None:
         early = self.store.ingest(_fio_payload(batch_id="ord1", vm="vm1", cycle=1, iops=1000.0))
         late = self.store.ingest(_fio_payload(batch_id="ord1", vm="vm1", cycle=2, iops=2000.0))
@@ -1827,6 +1910,35 @@ class TestStoreQueries(unittest.TestCase):
         assert batch is not None
         self.assertEqual(batch["cycle_count"], 1)
         self.assertFalse(self.store.delete_result("del1", "missing-id"))
+
+    def test_delete_result_missing_payload_still_deletes_row(self) -> None:
+        # An already-missing payload file counts as cleaned up: the row goes.
+        r1 = self.store.ingest(_fio_payload(batch_id="delmiss", vm="vm1", cycle=1))
+        path = self.store.data_dir / self.store.get_result(
+            "delmiss", r1["result_id"]
+        )["meta"]["file_path"]
+        self.assertTrue(path.is_file())
+        path.unlink()
+        self.assertTrue(self.store.delete_result("delmiss", r1["result_id"]))
+        self.assertIsNone(self.store.get_result("delmiss", r1["result_id"]))
+
+    def test_delete_result_failed_unlink_keeps_row_for_retry(self) -> None:
+        # unlink fails (e.g. EACCES): the row must survive so the client can
+        # retry the delete instead of 404ing with an orphaned payload file.
+        r1 = self.store.ingest(_fio_payload(batch_id="delfail", vm="vm1", cycle=1))
+        path = self.store.data_dir / self.store.get_result(
+            "delfail", r1["result_id"]
+        )["meta"]["file_path"]
+        self.assertTrue(path.is_file())
+        with mock.patch.object(Path, "unlink", side_effect=OSError("permission denied")):
+            with self.assertRaises(OSError):
+                self.store.delete_result("delfail", r1["result_id"])
+        self.assertIsNotNone(self.store.get_result("delfail", r1["result_id"]))
+        self.assertTrue(path.is_file())
+        # Retry once the filesystem issue is resolved: now it completes.
+        self.assertTrue(self.store.delete_result("delfail", r1["result_id"]))
+        self.assertIsNone(self.store.get_result("delfail", r1["result_id"]))
+        self.assertFalse(path.is_file())
 
     def test_delete_result_refuses_manifest(self) -> None:
         self.store.ingest(

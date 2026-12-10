@@ -2000,9 +2000,13 @@ class Store:
             for key, val in bag.items():
                 totals[key] = totals.get(key, 0.0) + float(val)
                 counts[key] = counts.get(key, 0) + 1
+        # Each value is finite, but a sum can still overflow to inf (e.g. two
+        # 1e308 TPMs). json.dumps would then emit the nonstandard `Infinity`,
+        # which breaks the dashboard's JSON.parse -- omit such metrics instead.
         return {
             key: {"sum": totals[key], "vms": counts[key]}
             for key in totals
+            if math.isfinite(totals[key])
         }
 
     def _batch_metrics_object(self, meta: dict[str, Any]) -> dict[str, Any]:
@@ -2827,20 +2831,18 @@ class Store:
 
             cycles = []
             identity: dict[str, Any] = {"vm_name": vm_name, "batch_id": batch_id}
+            # Rows are newest-first: keep the FIRST non-null value per identity
+            # field so a VM resize is reflected -- older rows must not overwrite
+            # the newest sizing.
             for r in rows:
-                identity.update(
-                    {
-                        "hostname": r["hostname"] or identity.get("hostname"),
-                        "cpu_count": r["cpu_count"]
-                        if r["cpu_count"] is not None
-                        else identity.get("cpu_count"),
-                        "mem_total_kb": r["mem_total_kb"]
-                        if r["mem_total_kb"] is not None
-                        else identity.get("mem_total_kb"),
-                        "boot_timestamp_unix": r["boot_timestamp_unix"]
-                        or identity.get("boot_timestamp_unix"),
-                    }
-                )
+                if not identity.get("hostname") and r["hostname"]:
+                    identity["hostname"] = r["hostname"]
+                if identity.get("cpu_count") is None and r["cpu_count"] is not None:
+                    identity["cpu_count"] = r["cpu_count"]
+                if identity.get("mem_total_kb") is None and r["mem_total_kb"] is not None:
+                    identity["mem_total_kb"] = r["mem_total_kb"]
+                if not identity.get("boot_timestamp_unix") and r["boot_timestamp_unix"]:
+                    identity["boot_timestamp_unix"] = r["boot_timestamp_unix"]
                 metrics: dict[str, float] = {}
                 raw_metrics = r["metrics_json"] if "metrics_json" in r.keys() else None
                 if raw_metrics:
@@ -3121,7 +3123,11 @@ class Store:
         """Delete one stored job/error result row and its payload file.
 
         Refuses to delete manifest/heartbeat records (those are not Jobs-table
-        entries). Refreshes denormalized batch list stats afterward.
+        entries). Deletes the payload file BEFORE the row: if unlink raises
+        (e.g. EACCES) the API returns 500 while the row still exists, so a
+        retry can re-run the cleanup instead of 404ing with an orphaned file.
+        An already-missing payload counts as cleaned up. Refreshes denormalized
+        batch list stats afterward.
         """
         with self._lock:
             row = self._conn.execute(
@@ -3137,6 +3143,15 @@ class Store:
             if rt in ("manifest", "heartbeat"):
                 raise ValueError(f"refusing to delete {rt} record")
             file_path = row["file_path"]
+            if file_path:
+                path = (self.data_dir / file_path).resolve()
+                try:
+                    path.relative_to(self.data_dir.resolve())
+                except ValueError:
+                    pass  # outside the data dir: not ours to delete
+                else:
+                    # OSError propagates: the row survives for a retry.
+                    path.unlink(missing_ok=True)
             self._conn.execute(
                 "DELETE FROM results WHERE batch_id = ? AND result_id = ?",
                 (batch_id, result_id),
@@ -3151,15 +3166,6 @@ class Store:
             self._conn.commit()
 
         self._refresh_batch_list_stats(batch_id)
-
-        if file_path:
-            path = (self.data_dir / file_path).resolve()
-            try:
-                path.relative_to(self.data_dir.resolve())
-            except ValueError:
-                return True
-            if path.is_file():
-                path.unlink()
         return True
 
 
