@@ -1,10 +1,11 @@
 #!/usr/bin/env bats
 # Unit tests for hooks/pre-push's own logic: the main-branch block, the
 # VSTORM_SKIP_REVIEW short-circuit, the no-commits / branch-deletion no-ops, the
-# missing-tooling fallbacks, base resolution, the clean-vs-blocked review verdict,
-# and the reviewed-tip marker. A stubbed `claude` on PATH records whether reviews
-# WOULD run and emits a canned stream-json report, so no real /code-review or
-# /security-review is ever launched and the tests never touch the network.
+# missing-tooling fallbacks, the glm-preferred/claude-fallback review-CLI default,
+# base resolution, the clean-vs-blocked review verdict, and the reviewed-tip
+# marker. Stubbed `claude` and `glm` on PATH record whether reviews WOULD run and
+# emit a canned stream-json report, so no real /code-review or /security-review
+# is ever launched and the tests never touch the network.
 #
 # The hook operates on the current working directory's git repo and reads pushed
 # refs from stdin ("<local_ref> <local_sha> <remote_ref> <remote_sha>"), so each
@@ -48,6 +49,9 @@ printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}
 exit 0
 STUB
 	chmod +x "$_PP_STUB/claude"
+	# The hook prefers `glm` as its review CLI: stub it with the same script so
+	# the default resolution is hermetic (a host `glm` must never run here).
+	cp "$_PP_STUB/claude" "$_PP_STUB/glm"
 
 	_REPO="$_PP_DIR/repo"
 	git init -q -b main "$_REPO"
@@ -72,14 +76,14 @@ _commit() {
 }
 
 # Build a throwaway PATH dir holding exactly the named host commands (symlinked);
-# pass `claude` to include the stub instead of a host binary. Echoes the dir so a
-# test can present a deliberately incomplete environment to the hook.
+# pass `claude` or `glm` to include the stub instead of a host binary. Echoes the
+# dir so a test can present a deliberately incomplete environment to the hook.
 _isolated_path() {
 	local d c
 	d=$(mktemp -d "$_PP_DIR/bin.XXXXXX")
 	for c in "$@"; do
-		if [[ "$c" == "claude" ]]; then
-			cp "$_PP_STUB/claude" "$d/claude"
+		if [[ "$c" == "claude" || "$c" == "glm" ]]; then
+			cp "$_PP_STUB/$c" "$d/$c"
 		else
 			ln -sf "$(command -v "$c")" "$d/$c"
 		fi
@@ -144,6 +148,43 @@ _isolated_path() {
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"claude CLI or python3 not found"* ]]
 	[[ ! -s "$CLAUDE_CALL_LOG" ]]
+}
+
+# ===================================================================
+# PP: review-CLI default resolution
+# ===================================================================
+
+# hooks/pre-push: with no CLAUDE_REVIEW_CLI, a glm binary on PATH is preferred
+# (the run_review banner names the CLI that actually ran).
+@test "PP: the review CLI defaults to glm when glm is installed" {
+	local base head
+	base=$(_commit README.md "v1")
+	head=$(_commit helpers/foo.sh "echo hi")
+	# Both stubs on PATH (a host glm is shadowed by the stub dir): glm must win.
+	run env PATH="$_PP_STUB:$PATH" \
+		bash "$HOOK" origin "file://$_REPO" <<< "refs/heads/feature $head refs/heads/feature $ZERO"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"glm /code-review"* ]]
+	[[ "$output" != *"claude /code-review"* ]]
+	[[ "$output" == *"Reviews clean"* ]]
+}
+
+# hooks/pre-push: glm absent -> the default falls back to claude instead of
+# silently skipping the review (the gate must keep working on claude-only
+# workstations).
+@test "PP: the review CLI falls back to claude when glm is absent" {
+	local base head bin
+	base=$(_commit README.md "v1")
+	head=$(_commit helpers/foo.sh "echo hi")
+	# An isolated PATH with the claude stub and deliberately no glm.
+	bin=$(_isolated_path bash git python3 mktemp rm grep tail mkdir timeout claude)
+	run env PATH="$bin" \
+		bash "$HOOK" origin "file://$_REPO" <<< "refs/heads/feature $head refs/heads/feature $ZERO"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"claude /code-review"* ]]
+	[[ "$output" != *"glm /code-review"* ]]
+	[[ "$output" == *"Reviews clean"* ]]
+	grep -q -- "/code-review" "$CLAUDE_CALL_LOG"
 }
 
 # hooks/pre-push: a requested cap (CLAUDE_REVIEW_TIMEOUT>0) with no `timeout`

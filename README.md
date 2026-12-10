@@ -403,7 +403,7 @@ cluster-tools/        # cluster observability / perf-analysis / ops (see cluster
   grafana/            # provision-grafana-dashboards.sh
   node/               # node diagnostics (check-ocp-node-nic.sh)
   cluster-config/     # ocp-patch.sh (HCO live-migration + descheduler config)
-  vm/                 # virtctl/oc VM-access wrappers (vm-ssh, log-vm, vm-export, install-virtctl)
+  vm/                 # virtctl/oc VM-access wrappers (vm-ssh, vm-scp, log-vm, vm-export, install-virtctl)
   node-drain-reboot/  # self-contained node drain/reboot watcher (+ its own tests)
 workload-hub/         # workload result collector + dashboard server (see workload-hub/docs/workload-hub.md)
   server.py           # HTTP ingest API + dashboard + per-VM policy control
