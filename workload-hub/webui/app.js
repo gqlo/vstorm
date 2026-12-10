@@ -1591,14 +1591,22 @@ async function renderVm(app, batchId, vm) {
   };
 
   if (cyclesTbody && cycles.length) {
-    const rowHtmls = cycles.map((c, i) => {
+    // Newest-first list: largest job id at the top (N … 1). Only result/cycle
+    // rows consume a number, so error/event rows (rendered "—") never shift
+    // the numbering when they appear or are deleted.
+    const jobRowCount = cycles.reduce(
+      (n, c) =>
+        n + (c.record_type !== "error" && c.record_type !== "event" ? 1 : 0),
+      0
+    );
+    let nextJobNum = jobRowCount;
+    const rowHtmls = cycles.map((c) => {
       const rc = c.rc != null ? c.rc : c.fio_rc;
       const bad =
         (c.status && c.status !== "ok") ||
         (rc != null && Number(rc) !== 0);
       const rt = c.record_type;
-      // Newest-first list: largest job id at the top (N … 1).
-      const jobLabel = rt === "error" || rt === "event" ? "—" : String(cycles.length - i);
+      const jobLabel = rt === "error" || rt === "event" ? "—" : String(nextJobNum--);
       const kindLabel = c.workload_kind || c.record_type || "result";
       const rid = c.result_id;
       return `<tr class="clickable${bad ? " row-error" : ""}" data-href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(rid)}">

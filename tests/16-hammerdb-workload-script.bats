@@ -41,8 +41,17 @@ MOCKEOF
         printf '#!/bin/bash\nexit 0\n' > "$_HDB_MOCK_BIN/$_b"
     done
     # systemctl logs each invocation so tests can assert which unit was started.
-    printf '#!/bin/bash\necho "MOCK systemctl $*"\nexit "${HDB_MOCK_SYSTEMCTL_EXIT:-0}"\n' \
-        > "$_HDB_MOCK_BIN/systemctl"
+    # HDB_MOCK_SYSTEMCTL_SILENT_LIST makes list-unit-files print nothing, so a
+    # test can simulate a guest without the mariadb unit (detection is by
+    # output, not exit code).
+    cat > "$_HDB_MOCK_BIN/systemctl" << 'MOCKEOF'
+#!/bin/bash
+if [[ -n "${HDB_MOCK_SYSTEMCTL_SILENT_LIST:-}" && "$1" == "list-unit-files" ]]; then
+    exit 0
+fi
+echo "MOCK systemctl $*"
+exit "${HDB_MOCK_SYSTEMCTL_EXIT:-0}"
+MOCKEOF
     # MySQL/MariaDB engine mocks: mysqld answers --version from a knob and logs
     # every other invocation; mysql echoes its args plus stdin SQL so tests can
     # assert the authentication statements; install-db tools log and exit.
@@ -590,6 +599,21 @@ _hdb_cleanup() {
     # MariaDB: native password is the default -- no WITH clause in the SQL.
     [[ "$output" != *"IDENTIFIED WITH"* ]]
     [[ "$output" == *"IDENTIFIED"*"BY 'maria'"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: maria falls back to the mysqld unit when mariadb is absent" {
+    _hdb_prepare
+    export HDB_DB=maria
+    export MARIADB_DATADIR="$_HDB_WORK/maria-data"
+    # No mariadb unit on the guest (list-unit-files prints nothing): the
+    # mysql-named unit must be started instead.
+    export HDB_MOCK_SYSTEMCTL_SILENT_LIST=1
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MOCK systemctl enable --now mysqld"* ]]
+    [[ "$output" != *"MOCK systemctl enable --now mariadb"* ]]
     [[ "$output" == *"HammerDB run finished"* ]]
     _hdb_cleanup
 }

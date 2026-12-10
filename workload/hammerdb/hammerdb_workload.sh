@@ -560,7 +560,9 @@ init_maria() {
 		chown -R mysql:mysql "$DB_DATADIR" 2>/dev/null || true
 	fi
 	# Unit name is mariadb on RHEL-family; fall back to mysql if needed.
-	if systemctl list-unit-files mariadb.service &>/dev/null; then
+	# list-unit-files exits 0 with "0 unit files listed" for a missing unit on
+	# older systemd (EL8/EL9), so detect by output, not exit code.
+	if systemctl list-unit-files mariadb.service 2>/dev/null | grep -q mariadb; then
 		_start_db_unit mariadb
 	else
 		_start_db_unit mysqld

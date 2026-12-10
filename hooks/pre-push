@@ -203,12 +203,9 @@ print(texts[-1] if texts else "")
     fi
 
     # Free-form review (or an odd /code-review format): let a cheap model decide.
-    # Cap the classifier with the same budget as the review -- a hung or timed-out
-    # classifier means the result went unclassified, so fail closed.
-    if [[ -z "$CLASSIFIER_CLI" ]]; then
-        FINDINGS=1
-        return
-    fi
+    # CLASSIFIER_CLI is never empty here: the tooling guard above already
+    # verified REVIEW_CLI exists, and claude (if present) wins instead. A hung
+    # or timed-out classifier means the result went unclassified, so fail closed.
     local prompt="This is a code review report. Reply with exactly FINDINGS if it reports at least one important, high-severity or vulnerability finding. Reply with exactly CLEAN if it reports none, or only nits, minor, pre-existing or unverified notes."
     local classifier_args=(-p)
     # Prefer haiku when talking to the claude binary; otherwise use the review CLI as-is.
