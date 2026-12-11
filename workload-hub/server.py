@@ -85,6 +85,44 @@ def _payload_namespaces(bp: dict[str, Any] | None) -> list[str]:
     return [str(x) for x in bp["namespaces"] if x is not None and str(x).strip()]
 
 
+def _merge_basename_subtotals(
+    existing_json: str | None,
+    basename: Any,
+    total_vms: Any,
+    namespaces: list[str],
+) -> tuple[str | None, int | None, list[str], str]:
+    """Fold one manifest's (basename, total_vms, namespaces) into the batch's
+    running per-basename subtotals.
+
+    A batch_id reused across vstorm runs with different --basename values
+    accumulates VM counts / namespaces across basenames instead of the latest
+    manifest clobbering the others. Re-posting the same basename (progress ->
+    final) only overwrites that basename's own subtotal.
+    """
+    subtotals: dict[str, dict[str, Any]] = {}
+    if existing_json:
+        try:
+            parsed = json.loads(existing_json)
+            if isinstance(parsed, dict):
+                subtotals = parsed
+        except json.JSONDecodeError:
+            subtotals = {}
+    key = str(basename) if basename else ""
+    subtotals[key] = {
+        "total_vms": int(total_vms) if total_vms is not None else None,
+        "namespaces": namespaces,
+    }
+    merged_basename = ", ".join(sorted(k for k in subtotals if k)) or (key or None)
+    vms_values = [
+        int(v["total_vms"]) for v in subtotals.values() if v.get("total_vms") is not None
+    ]
+    merged_total_vms = sum(vms_values) if vms_values else None
+    merged_namespaces = sorted(
+        {ns for v in subtotals.values() for ns in (v.get("namespaces") or [])}
+    )
+    return merged_basename, merged_total_vms, merged_namespaces, json.dumps(subtotals)
+
+
 def _payload_api_server(bp: dict[str, Any] | None) -> str | None:
     if not bp:
         return None
@@ -512,6 +550,11 @@ class Store:
             self._conn.execute("ALTER TABLE batches ADD COLUMN namespaces_json TEXT")
         if "summary_json" not in batch_cols:
             self._conn.execute("ALTER TABLE batches ADD COLUMN summary_json TEXT")
+        if "basenames_json" not in batch_cols:
+            # Per-basename {total_vms, namespaces} subtotals, so a batch_id reused
+            # across runs with different --basename values (vstorm) accumulates
+            # VM counts / namespaces instead of the latest manifest clobbering them.
+            self._conn.execute("ALTER TABLE batches ADD COLUMN basenames_json TEXT")
         list_stat_cols = {
             "cycle_count": "INTEGER",
             "event_count": "INTEGER",
@@ -726,7 +769,10 @@ class Store:
             if _is_manifest(record_type):
                 # Replace previous manifest result link if any
                 old = self._conn.execute(
-                    "SELECT batch_result_id FROM batches WHERE batch_id = ?",
+                    """
+                    SELECT batch_result_id, basenames_json, started_at, stopped_at
+                    FROM batches WHERE batch_id = ?
+                    """,
                     (batch_id,),
                 ).fetchone()
                 if old and old["batch_result_id"]:
@@ -740,13 +786,33 @@ class Store:
                 namespaces = _payload_namespaces(payload)
                 api_server = _payload_api_server(payload)
                 summary = _manifest_summary(payload)
+                merged_basename, merged_total_vms, merged_namespaces, basenames_json = (
+                    _merge_basename_subtotals(
+                        old["basenames_json"] if old else None,
+                        payload.get("basename"),
+                        payload.get("total_vms"),
+                        namespaces,
+                    )
+                )
+                merged_total_namespaces = (
+                    len(merged_namespaces) if merged_namespaces else payload.get("total_namespaces")
+                )
+                # Span the whole batch (all basenames), not just the latest manifest.
+                if old and old["started_at"] is not None:
+                    merged_started_at = min(old["started_at"], started_at)
+                else:
+                    merged_started_at = started_at
+                if old and old["stopped_at"] is not None:
+                    merged_stopped_at = max(old["stopped_at"], stopped_at)
+                else:
+                    merged_stopped_at = stopped_at
                 self._conn.execute(
                     """
                     INSERT INTO batches (
                         batch_id, basename, total_vms, total_namespaces, started_at, stopped_at,
                         cloudinit, cores, memory, batch_result_id, api_server, namespaces_json,
-                        summary_json, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        summary_json, basenames_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(batch_id) DO UPDATE SET
                         basename=excluded.basename,
                         total_vms=excluded.total_vms,
@@ -760,22 +826,24 @@ class Store:
                         api_server=excluded.api_server,
                         namespaces_json=excluded.namespaces_json,
                         summary_json=excluded.summary_json,
+                        basenames_json=excluded.basenames_json,
                         updated_at=excluded.updated_at
                     """,
                     (
                         batch_id,
-                        payload.get("basename"),
-                        payload.get("total_vms"),
-                        payload.get("total_namespaces"),
-                        started_at,
-                        stopped_at,
+                        merged_basename,
+                        merged_total_vms,
+                        merged_total_namespaces,
+                        merged_started_at,
+                        merged_stopped_at,
                         payload.get("cloudinit"),
                         payload.get("cores"),
                         payload.get("memory"),
                         result_id,
                         api_server,
-                        json.dumps(namespaces),
+                        json.dumps(merged_namespaces),
                         json.dumps(summary),
+                        basenames_json,
                         now,
                     ),
                 )
@@ -2083,8 +2151,14 @@ class Store:
         return out
 
     def _replace_batch_vms(self, batch_id: str, payload: dict[str, Any]) -> None:
-        """Replace per-VM index rows from a manifest payload (caller holds lock)."""
-        self._conn.execute("DELETE FROM batch_vms WHERE batch_id = ?", (batch_id,))
+        """Upsert this manifest's per-VM index rows (caller holds lock).
+
+        Scoped to the VM names in this payload only (INSERT OR REPLACE, keyed on
+        (batch_id, vm_name)) rather than wiping every batch_vms row for batch_id
+        first: a batch_id reused across vstorm runs with different --basename
+        values posts a separate manifest per run, and a blanket delete would
+        erase the DV/PVC/SSH timing already recorded for other basenames' VMs.
+        """
         named: dict[str, str | None] = {}
         if isinstance(payload.get("vms"), list):
             for entry in payload["vms"]:
@@ -2148,7 +2222,7 @@ class Store:
         if rows:
             self._conn.executemany(
                 """
-                INSERT INTO batch_vms (
+                INSERT OR REPLACE INTO batch_vms (
                     batch_id, vm_name, namespace,
                     dv_created_at, dv_ready_at, pvc_created_at, pvc_bound_at,
                     data_dv_created_at, data_dv_ready_at, data_pvc_created_at, data_pvc_bound_at,
@@ -2519,6 +2593,31 @@ class Store:
                     "data_dv_ready_at_unix": None,
                     "data_pvc_created_at_unix": None,
                     "data_pvc_bound_at_unix": None,
+                    "cpu_count": None,
+                    "mem_total_kb": None,
+                    "os_release": None,
+                    "kernel_version": None,
+                    "hostname": None,
+                }
+
+        # batch_vms persists across every manifest posted under this batch_id
+        # (unlike batch_payload, which only ever holds the latest one), so a
+        # batch_id reused across runs with different --basename values still
+        # lists every run's VMs here even before any of them report a result.
+        for r in self._conn.execute(
+            "SELECT vm_name, namespace FROM batch_vms WHERE batch_id = ?", (batch_id,)
+        ):
+            name = r["vm_name"]
+            if name and name not in named:
+                named[name] = {
+                    "vm_name": name,
+                    "namespace": r["namespace"],
+                    "from_metadata": False,
+                    "cycle_count": 0,
+                    "last_stopped_at": None,
+                    "latest_iops": None,
+                    "latest_bw_bytes": None,
+                    "boot_timestamp_unix": None,
                     "cpu_count": None,
                     "mem_total_kb": None,
                     "os_release": None,

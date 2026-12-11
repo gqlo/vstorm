@@ -100,7 +100,7 @@ any_line_between() {
 
 @test "PROG: ns-sequential-creation posts one progress manifest per namespace" {
   local log; log=$(mktemp)
-  MOCK_VM_LINES=$'prog010-ns-1 tvm-prog010-1 5m Running True\nprog010-ns-1 tvm-prog010-2 5m Running True\nprog010-ns-2 tvm-prog010-3 5m Running True\nprog010-ns-2 tvm-prog010-4 5m Running True\nprog010-ns-3 tvm-prog010-5 5m Running True\nprog010-ns-3 tvm-prog010-6 5m Running True' \
+  MOCK_VM_LINES=$'prog010-ns-1 prog010-tvm-1 5m Running True\nprog010-ns-1 prog010-tvm-2 5m Running True\nprog010-ns-2 prog010-tvm-3 5m Running True\nprog010-ns-2 prog010-tvm-4 5m Running True\nprog010-ns-3 prog010-tvm-5 5m Running True\nprog010-ns-3 prog010-tvm-6 5m Running True' \
     MOCK_CURL_LOG="$log" \
     run bash "$VSTORM" --batch-id=prog010 --containerdisk --basename=tvm \
     --env=RESULT_SERVER_URL=http://mock-result-server.invalid/v1/results \
@@ -122,7 +122,7 @@ any_line_between() {
 
 @test "PROG: ns-sequential-creation progress POSTs happen between namespaces, not only at the end" {
   local log; log=$(mktemp)
-  MOCK_VM_LINES=$'prog011-ns-1 tvm-prog011-1 5m Running True\nprog011-ns-1 tvm-prog011-2 5m Running True\nprog011-ns-2 tvm-prog011-3 5m Running True\nprog011-ns-2 tvm-prog011-4 5m Running True\nprog011-ns-3 tvm-prog011-5 5m Running True\nprog011-ns-3 tvm-prog011-6 5m Running True' \
+  MOCK_VM_LINES=$'prog011-ns-1 prog011-tvm-1 5m Running True\nprog011-ns-1 prog011-tvm-2 5m Running True\nprog011-ns-2 prog011-tvm-3 5m Running True\nprog011-ns-2 prog011-tvm-4 5m Running True\nprog011-ns-3 prog011-tvm-5 5m Running True\nprog011-ns-3 prog011-tvm-6 5m Running True' \
     MOCK_CURL_LOG="$log" \
     run bash "$VSTORM" --batch-id=prog011 --containerdisk --basename=tvm \
     --env=RESULT_SERVER_URL=http://mock-result-server.invalid/v1/results \
@@ -151,7 +151,7 @@ any_line_between() {
 
 @test "PROG: ns-sequential-creation with a single namespace posts one incremental progress manifest" {
   local log; log=$(mktemp)
-  MOCK_VM_LINES=$'prog012-ns-1 tvm-prog012-1 5m Running True\nprog012-ns-1 tvm-prog012-2 5m Running True\nprog012-ns-1 tvm-prog012-3 5m Running True' \
+  MOCK_VM_LINES=$'prog012-ns-1 prog012-tvm-1 5m Running True\nprog012-ns-1 prog012-tvm-2 5m Running True\nprog012-ns-1 prog012-tvm-3 5m Running True' \
     MOCK_CURL_LOG="$log" \
     run bash "$VSTORM" --batch-id=prog012 --containerdisk --basename=tvm \
     --env=RESULT_SERVER_URL=http://mock-result-server.invalid/v1/results \

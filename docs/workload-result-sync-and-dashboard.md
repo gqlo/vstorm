@@ -247,32 +247,32 @@ readability (a real POST includes every VM’s per-VM timestamps).
   "dv_created_at": "2026-07-22T05:48:45Z",
   "dv_ready_at": "2026-07-22T05:48:47Z",
   "vm_dv_created": {
-    "rhel9-8a494b-1": "2026-07-22T05:48:45Z",
-    "rhel9-8a494b-2": "2026-07-22T05:48:46Z"
+    "8a494b-rhel9-1": "2026-07-22T05:48:45Z",
+    "8a494b-rhel9-2": "2026-07-22T05:48:46Z"
   },
   "vm_dv_ready": {
-    "rhel9-8a494b-1": "2026-07-22T05:48:47Z",
-    "rhel9-8a494b-2": "2026-07-22T05:48:48Z"
+    "8a494b-rhel9-1": "2026-07-22T05:48:47Z",
+    "8a494b-rhel9-2": "2026-07-22T05:48:48Z"
   },
   "vm_ssh_ready": {
-    "rhel9-8a494b-1": "2026-07-22T05:49:10Z",
-    "rhel9-8a494b-2": "2026-07-22T05:49:11Z"
+    "8a494b-rhel9-1": "2026-07-22T05:49:10Z",
+    "8a494b-rhel9-2": "2026-07-22T05:49:11Z"
   },
   "ssh_ready_at": "2026-07-22T05:49:10Z",
   "ssh_ready_status": "ok",
   "dv_created": [
-    {"namespace": "8a494b-ns-1", "name": "rhel9-8a494b-1", "created_at": "2026-07-22T05:48:45Z", "ready_at": "2026-07-22T05:48:47Z", "role": "root", "phase": "Succeeded"}
+    {"namespace": "8a494b-ns-1", "name": "8a494b-rhel9-1", "created_at": "2026-07-22T05:48:45Z", "ready_at": "2026-07-22T05:48:47Z", "role": "root", "phase": "Succeeded"}
   ],
   "pvc_created_at": "2026-07-22T05:48:46Z",
   "vm_pvc_created": {
-    "rhel9-8a494b-1": "2026-07-22T05:48:46Z",
-    "rhel9-8a494b-2": "2026-07-22T05:48:47Z"
+    "8a494b-rhel9-1": "2026-07-22T05:48:46Z",
+    "8a494b-rhel9-2": "2026-07-22T05:48:47Z"
   },
   "vm_data_pvc_created": {
-    "rhel9-8a494b-1": "2026-07-22T05:48:48Z"
+    "8a494b-rhel9-1": "2026-07-22T05:48:48Z"
   },
   "pvc_created": [
-    {"namespace": "8a494b-ns-1", "name": "rhel9-8a494b-1", "created_at": "2026-07-22T05:48:46Z", "role": "root"}
+    {"namespace": "8a494b-ns-1", "name": "8a494b-rhel9-1", "created_at": "2026-07-22T05:48:46Z", "role": "root"}
   ],
   "batch_id": "8a494b",
   "basename": "rhel9",
@@ -280,8 +280,8 @@ readability (a real POST includes every VM’s per-VM timestamps).
   "total_namespaces": 2,
   "namespaces": ["8a494b-ns-1", "8a494b-ns-2"],
   "vms": [
-    "8a494b-ns-1/rhel9-8a494b-1",
-    "8a494b-ns-1/rhel9-8a494b-2"
+    "8a494b-ns-1/8a494b-rhel9-1",
+    "8a494b-ns-1/8a494b-rhel9-2"
   ],
   "cores": 4,
   "memory": "8Gi",

@@ -66,7 +66,7 @@ setup_file() {
 
   # basename "fedora" derived from quay.io/containerdisks/fedora:latest
   [[ "$output" == *"VM Basename: fedora"* ]]
-  [[ "$output" == *"name: fedora-cdk003-1"* ]]
+  [[ "$output" == *"name: cdk003-fedora-1"* ]]
 }
 
 # ---------------------------------------------------------------
@@ -78,7 +78,7 @@ setup_file() {
   [ "$status" -eq 0 ]
 
   [[ "$output" == *"VM Basename: myvm"* ]]
-  [[ "$output" == *"name: myvm-cdk004-1"* ]]
+  [[ "$output" == *"name: cdk004-myvm-1"* ]]
 }
 
 # ---------------------------------------------------------------

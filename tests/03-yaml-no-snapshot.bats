@@ -54,7 +54,7 @@ setup_file() {
 
   # VM metadata
   [[ "$output" == *"kind: VirtualMachine"* ]]
-  [[ "$output" == *"name: rhel9-yaml03-1"* ]]
+  [[ "$output" == *"name: yaml03-rhel9-1"* ]]
   [[ "$output" == *"namespace: yaml03-ns-1"* ]]
 
   # Spec
@@ -314,7 +314,7 @@ setup_file() {
 
   # VM metadata
   [[ "$output" == *"kind: VirtualMachine"* ]]
-  [[ "$output" == *"name: rhel9-nosn08-1"* ]]
+  [[ "$output" == *"name: nosn08-rhel9-1"* ]]
   [[ "$output" == *"namespace: nosn08-ns-1"* ]]
 
   # Spec

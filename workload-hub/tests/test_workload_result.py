@@ -705,6 +705,128 @@ class TestStoreIngest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.ingest({"record_type": "result", "source": "guest"})
 
+    def test_manifest_different_basenames_same_batch_merge_counts(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "multi1",
+                "basename": "fio-rhel9",
+                "total_vms": 2,
+                "total_namespaces": 1,
+                "namespaces": ["multi1-ns-1"],
+                "vms": ["multi1-ns-1/fio-rhel9-multi1-1", "multi1-ns-1/fio-rhel9-multi1-2"],
+                "reported_at": "2026-07-22T05:50:00Z",
+                "started_at": "2026-07-22T05:48:00Z",
+                "stopped_at": "2026-07-22T05:50:00Z",
+            }
+        )
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "multi1",
+                "basename": "stress-ng",
+                "total_vms": 3,
+                "total_namespaces": 1,
+                "namespaces": ["multi1-ns-1"],
+                "vms": [
+                    "multi1-ns-1/stress-ng-multi1-1",
+                    "multi1-ns-1/stress-ng-multi1-2",
+                    "multi1-ns-1/stress-ng-multi1-3",
+                ],
+                "reported_at": "2026-07-22T06:00:00Z",
+                "started_at": "2026-07-22T05:55:00Z",
+                "stopped_at": "2026-07-22T06:00:00Z",
+            }
+        )
+        batch = self.store.get_batch("multi1")
+        assert batch is not None
+        self.assertEqual(batch["basename"], "fio-rhel9, stress-ng")
+        self.assertEqual(batch["total_vms"], 5)
+        self.assertEqual(batch["total_namespaces"], 1)
+        namespaces_row = self.store._conn.execute(
+            "SELECT namespaces_json FROM batches WHERE batch_id = ?", ("multi1",)
+        ).fetchone()
+        self.assertCountEqual(json.loads(namespaces_row["namespaces_json"]), ["multi1-ns-1"])
+        # Batch span covers both runs, not just the latest.
+        self.assertEqual(batch["started_at"], 1784699280)  # 05:48:00
+        self.assertEqual(batch["stopped_at"], 1784700000)  # 06:00:00
+        vm_names = {v["vm_name"] for v in batch["vms"]}
+        self.assertEqual(
+            vm_names,
+            {
+                "fio-rhel9-multi1-1",
+                "fio-rhel9-multi1-2",
+                "stress-ng-multi1-1",
+                "stress-ng-multi1-2",
+                "stress-ng-multi1-3",
+            },
+        )
+
+    def test_manifest_same_basename_repost_does_not_double_count(self) -> None:
+        for total in (2, 2, 5):
+            self.store.ingest(
+                {
+                    "schema_version": 1,
+                    "record_type": "manifest",
+                    "source": "vstorm",
+                    "manifest_phase": "progress" if total == 2 else "final",
+                    "batch_id": "repost1",
+                    "basename": "rhel9",
+                    "total_vms": total,
+                    "reported_at": "2026-07-22T05:50:00Z",
+                    "started_at": "2026-07-22T05:48:00Z",
+                    "stopped_at": "2026-07-22T05:50:00Z",
+                }
+            )
+        batch = self.store.get_batch("repost1")
+        assert batch is not None
+        self.assertEqual(batch["total_vms"], 5)
+        self.assertEqual(batch["basename"], "rhel9")
+
+    def test_manifest_reused_batch_id_preserves_other_basenames_vm_timing(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "multi2",
+                "basename": "fio-rhel9",
+                "total_vms": 1,
+                "vms": ["ns1/fio-rhel9-multi2-1"],
+                "vm_dv_created": {"fio-rhel9-multi2-1": "2026-07-22T05:49:10Z"},
+                "reported_at": "2026-07-22T05:50:00Z",
+                "started_at": "2026-07-22T05:48:00Z",
+            }
+        )
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "multi2",
+                "basename": "stress-ng",
+                "total_vms": 1,
+                "vms": ["ns1/stress-ng-multi2-1"],
+                "vm_dv_created": {"stress-ng-multi2-1": "2026-07-22T05:59:10Z"},
+                "reported_at": "2026-07-22T06:00:00Z",
+                "started_at": "2026-07-22T05:55:00Z",
+            }
+        )
+        row = self.store._conn.execute(
+            "SELECT dv_created_at FROM batch_vms WHERE batch_id = ? AND vm_name = ?",
+            ("multi2", "fio-rhel9-multi2-1"),
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["dv_created_at"], 1784699350)
+        count = self.store._conn.execute(
+            "SELECT COUNT(*) AS c FROM batch_vms WHERE batch_id = ?", ("multi2",)
+        ).fetchone()["c"]
+        self.assertEqual(count, 2)
+
     def test_list_results_filter_includes_legacy_alias(self) -> None:
         self.store.ingest(_fio_payload(batch_id="f1", cycle=1))
         # Simulate a pre-rename row still labeled cycle

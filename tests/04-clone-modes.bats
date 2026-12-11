@@ -50,7 +50,7 @@ setup_file() {
 
   # --- VM basename set to match DataSource ---
   [[ "$output" == *'vm-basename: "win2k22"'* ]]
-  [[ "$output" == *"name: win2k22-dc0002-1"* ]]
+  [[ "$output" == *"name: dc0002-win2k22-1"* ]]
 
   # --- No base DV ---
   [[ "$output" == *"Skipping base DataVolume creation"* ]]
@@ -80,9 +80,9 @@ setup_file() {
   [ "$status" -eq 0 ]
 
   # --- Each VM's DV has a unique name ---
-  [[ "$output" == *"name: rhel9-dc0004-1"* ]]
-  [[ "$output" == *"name: rhel9-dc0004-2"* ]]
-  [[ "$output" == *"name: rhel9-dc0004-3"* ]]
+  [[ "$output" == *"name: dc0004-rhel9-1"* ]]
+  [[ "$output" == *"name: dc0004-rhel9-2"* ]]
+  [[ "$output" == *"name: dc0004-rhel9-3"* ]]
 
   # --- No base DV name ---
   [[ "$output" != *"name: rhel9-base"* ]]

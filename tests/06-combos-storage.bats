@@ -306,7 +306,7 @@ setup_file() {
   [[ "$output" == *"name: fedora-cloudinit"* ]]
 
   # --- Custom basename in VM name ---
-  [[ "$output" == *"name: fedora-cmb014-1"* ]]
+  [[ "$output" == *"name: cmb014-fedora-1"* ]]
 
   # --- DataSource clone ---
   [[ "$output" == *"sourceRef"* ]]
@@ -571,7 +571,7 @@ setup_file() {
   [[ "$output" == *"Data disk enabled: 20G blank volume as vdb"* ]]
   [[ "$output" == *"blank: {}"* ]]
   [[ "$output" == *"name: vdb"* ]]
-  [[ "$output" == *"name: rhel9-cmb028-1-data"* ]] || [[ "$output" == *"rhel9-cmb028-1-data"* ]]
+  [[ "$output" == *"name: cmb028-rhel9-1-data"* ]] || [[ "$output" == *"cmb028-rhel9-1-data"* ]]
   [[ "$output" == *"batch-id: \"cmb028\""* ]]
 }
 

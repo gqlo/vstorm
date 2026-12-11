@@ -30,7 +30,7 @@ teardown() {
 }
 
 @test "wet-run: --wait completes and reports all VMs ready (no unbound variable)" {
-  MOCK_VM_LINES=$'wwr001-ns-1 tvm-wwr001-1 5m Running True\nwwr001-ns-1 tvm-wwr001-2 5m Running True' \
+  MOCK_VM_LINES=$'wwr001-ns-1 wwr001-tvm-1 5m Running True\nwwr001-ns-1 wwr001-tvm-2 5m Running True' \
     run bash "$VSTORM" --batch-id=wwr001 --containerdisk --basename=tvm \
     --vms=2 --namespaces=1 --wait
   [ "$status" -eq 0 ]
@@ -39,7 +39,7 @@ teardown() {
 }
 
 @test "wet-run: --ns-sequential-creation forces an inter-namespace wait (no unbound variable)" {
-  MOCK_VM_LINES=$'wwr002-ns-1 tvm-wwr002-1 5m Running True\nwwr002-ns-2 tvm-wwr002-2 5m Running True' \
+  MOCK_VM_LINES=$'wwr002-ns-1 wwr002-tvm-1 5m Running True\nwwr002-ns-2 wwr002-tvm-2 5m Running True' \
     run bash "$VSTORM" --batch-id=wwr002 --containerdisk --basename=tvm \
     --vms=2 --namespaces=2 --ns-sequential-creation
   [ "$status" -eq 0 ]
