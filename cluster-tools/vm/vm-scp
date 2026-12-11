@@ -1,0 +1,131 @@
+#!/bin/bash
+
+# vm-scp - Quick virtctl SCP wrapper
+#
+# Copy files to (or from) a KubeVirt VM via virtctl scp.
+#
+# Usage: vm-scp [-r] <vm-name> <namespace> <local-path> [remote-path] [user]
+#   remote-path defaults to '.' (remote home / cwd)
+#   user defaults to 'root' if not specified
+#
+# To copy FROM the VM, pass a remote source with a leading colon:
+#   vm-scp <vm-name> <namespace> :<remote-path> <local-path> [user]
+
+set -eu
+
+fatal() {
+    echo "Error: $*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [-r] <vm-name> <namespace> <local-path> [remote-path] [user]
+       $(basename "$0") [-r] <vm-name> <namespace> :<remote-path> <local-path> [user]
+
+Copy files to/from a KubeVirt VM via virtctl scp.
+
+Options:
+    -r, --recursive    Recursively copy directories
+
+Arguments:
+    vm-name       Name of the virtual machine
+    namespace     Kubernetes namespace
+    local-path    Local file or directory (source when uploading)
+    remote-path   Path on the VM (default: .)
+    user          SSH user (default: root)
+
+Upload (local → VM):
+    $(basename "$0") my-vm myns ./file.txt /tmp/file.txt
+    $(basename "$0") -r my-vm myns ./mydir /tmp/mydir
+
+Download (VM → local):
+    $(basename "$0") my-vm myns :/tmp/file.txt ./file.txt
+EOF
+    exit "${1:-0}"
+}
+
+RECURSIVE=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage 0
+            ;;
+        -r|--recursive)
+            RECURSIVE=1
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            fatal "unknown option: $1"
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [[ -z "${1:-}" ]] || [[ -z "${2:-}" ]] || [[ -z "${3:-}" ]]; then
+    usage 1
+fi
+
+VM=$1
+NS=$2
+ARG3=$3
+ARG4=${4:-}
+ARG5=${5:-}
+
+if [[ -z "$(type -t virtctl)" ]]; then
+    fatal "virtctl command is not installed (see cluster-tools/vm/install-virtctl)"
+fi
+
+SCP_OPTS=(
+    --local-ssh-opts="-o PasswordAuthentication=yes"
+    --local-ssh-opts="-o PubkeyAuthentication=no"
+    -n "$NS"
+)
+
+if [[ "$RECURSIVE" -eq 1 ]]; then
+    SCP_OPTS+=(--recursive)
+fi
+
+# Download: source is :<remote-path>
+if [[ "$ARG3" == :* ]]; then
+    REMOTE_PATH=${ARG3#:}
+    LOCAL_PATH=${ARG4:-.}
+    USER=${ARG5:-root}
+    if [[ -z "$REMOTE_PATH" ]]; then
+        fatal "remote path required after ':'"
+    fi
+    if [[ "$LOCAL_PATH" == -* ]]; then
+        LOCAL_PATH="./$LOCAL_PATH"
+    fi
+    exec virtctl scp "${SCP_OPTS[@]}" \
+        "$USER@vmi/$VM:$REMOTE_PATH" \
+        "$LOCAL_PATH"
+fi
+
+# Upload: local → VM
+LOCAL_PATH=$ARG3
+REMOTE_PATH=${ARG4:-.}
+USER=${ARG5:-root}
+
+if [[ ! -e "$LOCAL_PATH" ]]; then
+    fatal "local path does not exist: $LOCAL_PATH"
+fi
+
+if [[ "$RECURSIVE" -eq 1 ]] && [[ ! -d "$LOCAL_PATH" ]]; then
+    fatal "recursive copy requires a directory: $LOCAL_PATH"
+fi
+
+if [[ "$LOCAL_PATH" == -* ]]; then
+    LOCAL_PATH="./$LOCAL_PATH"
+fi
+
+exec virtctl scp "${SCP_OPTS[@]}" \
+    "$LOCAL_PATH" \
+    "$USER@vmi/$VM:$REMOTE_PATH"

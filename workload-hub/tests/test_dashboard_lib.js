@@ -39,20 +39,46 @@ describe("fmtWorkloadStatus", () => {
   });
 });
 
-describe("cycleLabel", () => {
-  it("shows the cycle number for result records", () => {
-    assert.equal(lib.cycleLabel({ record_type: "result", cycle: 3 }), "3");
-    assert.equal(lib.cycleLabel({ record_type: "cycle", cycle: 1 }), "1");
+describe("fmtMemGiB", () => {
+  it("converts MemTotal KiB to GiB", () => {
+    assert.equal(lib.fmtMemGiB(1024 * 1024), "1.00 GiB");
+    assert.equal(lib.fmtMemGiB(647000), "0.62 GiB");
   });
 
-  it("blanks the label for error/event records", () => {
-    assert.equal(lib.cycleLabel({ record_type: "error", cycle: 1 }), "—");
-    assert.equal(lib.cycleLabel({ record_type: "event", cycle: 2 }), "—");
+  it("returns em dash for missing values", () => {
+    assert.equal(lib.fmtMemGiB(null), "—");
+    assert.equal(lib.fmtMemGiB(undefined), "—");
+  });
+});
+
+describe("jobMetricColumns", () => {
+  it("enables only columns that have at least one value", () => {
+    assert.deepEqual(
+      lib.jobMetricColumns([
+        { iops: 1000, bw_bytes: 4096, rc: 0 },
+        { tpm: 27000, nopm: 12000, error_message: "boom" },
+      ]),
+      { rc: true, iops: true, bw: true, tpm: true, nopm: true, error: true }
+    );
   });
 
-  it("blanks the label when cycle is missing", () => {
-    assert.equal(lib.cycleLabel({ record_type: "result" }), "—");
-    assert.equal(lib.cycleLabel(null), "—");
+  it("hides empty metric columns", () => {
+    assert.deepEqual(lib.jobMetricColumns([{ status: "ok" }]), {
+      rc: false,
+      iops: false,
+      bw: false,
+      tpm: false,
+      nopm: false,
+      error: false,
+    });
+    assert.deepEqual(lib.jobMetricColumns([]), {
+      rc: false,
+      iops: false,
+      bw: false,
+      tpm: false,
+      nopm: false,
+      error: false,
+    });
   });
 });
 
@@ -131,6 +157,126 @@ describe("summarizeWorkload", () => {
       [w.running, w.succeeded, w.failed, w.queued, w.waiting, w.stale, w.checkedIn],
       [0, 0, 0, 0, 0, 0, 0]
     );
+    assert.deepEqual(w.metrics, {});
+  });
+
+  it("exposes TPM/NOPM/IOPS sums when present", () => {
+    const w = lib.summarizeWorkload({
+      latest_metrics: {
+        tpm: { sum: 75135, vms: 1 },
+        nopm: { sum: 32617, vms: 1 },
+      },
+      vm_summary: { configured: 1, checked_in: 1, idle: 1 },
+    });
+    assert.deepEqual(w.metrics, { tpm: 75135, nopm: 32617 });
+  });
+});
+
+describe("workloadMetricSums", () => {
+  it("sums from latest_metrics only", () => {
+    assert.deepEqual(
+      lib.workloadMetricSums({
+        latest_metrics: {
+          tpm: { sum: 12000, vms: 2 },
+          nopm: { sum: 500, vms: 2 },
+        },
+        batch_metrics_json: '{"tpm":{"avg":999}}',
+        iops_avg: 12345,
+      }),
+      { tpm: 12000, nopm: 500 }
+    );
+  });
+
+  it("returns empty when latest_metrics is missing", () => {
+    assert.deepEqual(
+      lib.workloadMetricSums({
+        batch_metrics_json: '{"tpm":{"avg":999}}',
+        iops_avg: 12345,
+      }),
+      {}
+    );
+  });
+});
+
+describe("compareJobsNewestFirst", () => {
+  it("sorts by stopped_at descending", () => {
+    const older = { stopped_at: 200, cycle: 1 };
+    const newer = { stopped_at: 400, cycle: 2 };
+    assert.equal(lib.compareJobsNewestFirst(newer, older) < 0, true);
+    assert.equal(lib.compareJobsNewestFirst(older, newer) > 0, true);
+  });
+
+  it("falls back to started_at, then reported_at, then created_at", () => {
+    const onlyReported = { reported_at: 900, cycle: 1 };
+    const onlyCreated = { created_at: 800, cycle: 1 };
+    // No stop/start on either side: reported_at (900) beats created_at (800).
+    assert.equal(lib.compareJobsNewestFirst(onlyReported, onlyCreated) < 0, true);
+    // A stopped_at on one side still wins over a reported_at on the other.
+    const stopped = { stopped_at: 700, cycle: 1 };
+    assert.equal(lib.compareJobsNewestFirst(onlyReported, stopped) < 0, true);
+    // started_at is preferred over reported_at on the same row.
+    const withStart = { started_at: 950, reported_at: 10, cycle: 1 };
+    assert.equal(lib.compareJobsNewestFirst(withStart, onlyReported) < 0, true);
+  });
+
+  it("breaks timestamp ties by higher cycle number first", () => {
+    const a = { stopped_at: 500, cycle: 3 };
+    const b = { stopped_at: 500, cycle: 7 };
+    assert.equal(lib.compareJobsNewestFirst(b, a) < 0, true);
+    assert.equal(lib.compareJobsNewestFirst(a, b) > 0, true);
+    // Equal timestamps and cycles are a stable tie (comparator returns 0).
+    assert.equal(lib.compareJobsNewestFirst(a, { ...a }), 0);
+  });
+
+  it("treats rows without timestamps as oldest", () => {
+    const noTs = { cycle: 9 };
+    const withTs = { reported_at: 1, cycle: 1 };
+    assert.equal(lib.compareJobsNewestFirst(noTs, withTs) > 0, true);
+    assert.equal(lib.compareJobsNewestFirst(withTs, noTs) < 0, true);
+    assert.equal(lib.compareJobsNewestFirst(null, undefined), 0);
+  });
+});
+
+describe("pruneJobSelection", () => {
+  it("keeps only ids still present among the cycles' result_id", () => {
+    const cycles = [{ result_id: "a" }, { result_id: "b" }];
+    assert.deepEqual(lib.pruneJobSelection(["a", "b", "c"], cycles), ["a", "b"]);
+  });
+
+  it("drops a selected id whose job was deleted", () => {
+    const cycles = [{ result_id: "a" }];
+    assert.deepEqual(lib.pruneJobSelection(["a", "deleted"], cycles), ["a"]);
+  });
+
+  it("handles an empty selection or an empty/missing cycles list", () => {
+    assert.deepEqual(lib.pruneJobSelection([], [{ result_id: "a" }]), []);
+    assert.deepEqual(lib.pruneJobSelection(["a"], []), []);
+    assert.deepEqual(lib.pruneJobSelection(["a"], undefined), []);
+  });
+});
+
+describe("computeJobLabels", () => {
+  it("numbers result/cycle rows descending, newest first", () => {
+    const cycles = [
+      { record_type: "result" },
+      { record_type: "cycle" },
+      { record_type: "result" },
+    ];
+    assert.deepEqual(lib.computeJobLabels(cycles), ["3", "2", "1"]);
+  });
+
+  it("gives error/event rows a dash and does not consume a number", () => {
+    const cycles = [
+      { record_type: "result" },
+      { record_type: "error" },
+      { record_type: "result" },
+      { record_type: "event" },
+    ];
+    assert.deepEqual(lib.computeJobLabels(cycles), ["2", "—", "1", "—"]);
+  });
+
+  it("returns an empty array for an empty list", () => {
+    assert.deepEqual(lib.computeJobLabels([]), []);
   });
 });
 

@@ -56,16 +56,40 @@
     return fmtNum(bps, 1) + " B/s";
   }
 
-  function fmtWorkloadStatus(uiStatus) {
-    return uiStatus === "running" ? "running" : "idle";
+  /** Format MemTotal-style KiB as GiB (binary: / 1024^2). */
+  function fmtMemGiB(memTotalKb, digits = 2) {
+    if (memTotalKb == null || Number.isNaN(Number(memTotalKb))) return "—";
+    const gib = Number(memTotalKb) / (1024 * 1024);
+    if (!Number.isFinite(gib)) return "—";
+    return gib.toFixed(digits) + " GiB";
   }
 
-  /** Cycle-column label: blank for error/event records (not workload cycles). */
-  function cycleLabel(record) {
-    const rt = record && record.record_type;
-    if (rt === "error" || rt === "event") return "—";
-    const c = record && record.cycle;
-    return c == null ? "—" : String(c);
+  /**
+   * Which optional Jobs-table metric columns have at least one value.
+   * Used to hide empty rc / IOPS / BW / TPM / NOPM / Error columns.
+   */
+  function jobMetricColumns(records) {
+    const list = records || [];
+    let rc = false;
+    let iops = false;
+    let bw = false;
+    let tpm = false;
+    let nopm = false;
+    let error = false;
+    for (const c of list) {
+      if (!c) continue;
+      if (c.rc != null || c.fio_rc != null) rc = true;
+      if (c.iops != null && Number.isFinite(Number(c.iops))) iops = true;
+      if (c.bw_bytes != null && Number.isFinite(Number(c.bw_bytes))) bw = true;
+      if (c.tpm != null && Number.isFinite(Number(c.tpm))) tpm = true;
+      if (c.nopm != null && Number.isFinite(Number(c.nopm))) nopm = true;
+      if (c.error_message) error = true;
+    }
+    return { rc, iops, bw, tpm, nopm, error };
+  }
+
+  function fmtWorkloadStatus(uiStatus) {
+    return uiStatus === "running" ? "running" : "idle";
   }
 
   /** Summary-strip totals for the runs list: batch count, configured VMs, error records. */
@@ -115,7 +139,82 @@
       waiting,
       stale,
       checkedIn,
+      metrics: workloadMetricSums(b),
     };
+  }
+
+  /**
+   * Sort key for a job (cycle) row: first present of stop/start/reported/created
+   * timestamp. Rows without any timestamp (or a non-numeric value) sort as 0.
+   */
+  function jobTimeKey(c) {
+    return (
+      Number(c && (c.stopped_at ?? c.started_at ?? c.reported_at ?? c.created_at)) || 0
+    );
+  }
+
+  /**
+   * Newest-first comparator for a VM's job rows (client-side so it works even
+   * if the collector still returns ASC). Falls back to the job number when
+   * timestamps tie or are missing.
+   */
+  function compareJobsNewestFirst(a, b) {
+    const ta = jobTimeKey(a);
+    const tb = jobTimeKey(b);
+    if (tb !== ta) return tb - ta;
+    return (Number(b && b.cycle) || 0) - (Number(a && a.cycle) || 0);
+  }
+
+  /**
+   * Job-selection ids still present among `cycles` (by `result_id`) -- drops
+   * ids for jobs that were deleted or scrolled out since the selection was made.
+   */
+  function pruneJobSelection(selectedIds, cycles) {
+    const present = new Set(
+      (cycles || []).map((c) => c && c.result_id).filter(Boolean)
+    );
+    return [...(selectedIds || [])].filter((id) => present.has(id));
+  }
+
+  /**
+   * Newest-first job labels for a VM's cycles, parallel to `cycles`: result/cycle
+   * rows get a descending number (N … 1); error/event rows get "—" and consume
+   * no number, so they never shift numbering when they appear or are deleted.
+   */
+  function computeJobLabels(cycles) {
+    const rows = cycles || [];
+    let nextJobNum = rows.reduce(
+      (n, c) =>
+        n + (c && c.record_type !== "error" && c.record_type !== "event" ? 1 : 0),
+      0
+    );
+    return rows.map((c) => {
+      const rt = c && c.record_type;
+      if (rt === "error" || rt === "event") return "—";
+      return String(nextJobNum--);
+    });
+  }
+
+  /**
+   * Workload-panel totals: sum of each VM's latest result metrics.
+   * Reads only `latest_metrics` (`{metric: {sum, vms}}`) — no all-results avg fallback.
+   */
+  function workloadMetricSums(b) {
+    const latest = (b && b.latest_metrics) || {};
+    const pick = (name) => {
+      const agg = latest[name];
+      if (!agg || typeof agg !== "object") return null;
+      if (agg.sum != null && Number.isFinite(Number(agg.sum))) return Number(agg.sum);
+      return null;
+    };
+    const out = {};
+    const tpm = pick("tpm");
+    const nopm = pick("nopm");
+    const iops = pick("iops");
+    if (tpm != null) out.tpm = tpm;
+    if (nopm != null) out.nopm = nopm;
+    if (iops != null) out.iops = iops;
+    return out;
   }
 
   /** True when any record is an exportable result/cycle — what the NDJSON export returns. */
@@ -595,10 +694,15 @@
     displayTs,
     fmtNum,
     fmtBw,
+    fmtMemGiB,
+    jobMetricColumns,
     fmtWorkloadStatus,
-    cycleLabel,
     summarizeBatchList,
     summarizeWorkload,
+    compareJobsNewestFirst,
+    pruneJobSelection,
+    computeJobLabels,
+    workloadMetricSums,
     hasExportableResults,
     fmtRelativeTime,
     utcDateDaysAgo,

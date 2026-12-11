@@ -9,31 +9,34 @@
 #
 # BLOCKING gate. Two guards:
 #   1. Direct pushes to main are rejected -- open a pull request instead.
-#   2. Each pushed commit (vs origin/main) is reviewed via the `claude` CLI in
-#      headless mode -- /code-review (correctness/quality) and, for HEAD only,
-#      /security-review (security). The push is BLOCKED when either review
-#      reports an important finding, or when a review result cannot be
-#      classified (empty output, timeout). Fix the findings and push again, or
+#   2. Each pushed commit (vs origin/main) is reviewed via the review CLI
+#      (default: `glm` when installed, else `claude`) in headless mode --
+#      /code-review (correctness/quality) and, for HEAD only, /security-review
+#      (security). The push is BLOCKED when
+#      either review reports an important finding, or when a review result cannot
+#      be classified (empty output, timeout). Fix the findings and push again, or
 #      override after inspecting them with VSTORM_SKIP_REVIEW=1 git push.
 #
 # /code-review emits findings from a subagent, so they arrive in the event
 # stream (captured via --output-format stream-json), not the final result. Its
 # output has a fixed `file:line -- severity -- ...` form, classified directly;
-# /security-review is free-form, so a cheap `haiku` model decides whether it
-# reported anything important.
+# /security-review is free-form, so a cheap `haiku` model (via `claude` when
+# available, else the review CLI) decides whether it reported anything important.
 #
 # The /code-review and /security-review commands only read the repo, but they run
 # with --permission-mode bypassPermissions (CLAUDE_REVIEW_FLAGS) so they are not
-# prompted -- this grants the nested claude session unprompted tool access and is
-# NOT a sandboxed read-only boundary, so only enable this hook on a trusted dev
+# prompted -- this grants the nested session unprompted tool access and is NOT a
+# sandboxed read-only boundary, so only enable this hook on a trusted dev
 # workstation. Each review is capped by CLAUDE_REVIEW_TIMEOUT (seconds); a missing
-# `claude`/`python3` CLI is a warning (push allowed), but a timeout fails closed
+# review CLI / `python3` is a warning (push allowed), but a timeout fails closed
 # (push blocked) because the change went unreviewed.
 #
 # Env:
 #   VSTORM_SKIP_REVIEW=1       skip the AI reviews (the main-branch guard still applies)
+#   CLAUDE_REVIEW_CLI=<bin>    binary that starts the review session (default:
+#                              glm when installed, else claude)
 #   CLAUDE_REVIEW_LEVEL=<lvl>  review effort passed to /code-review (default: low)
-#   CLAUDE_REVIEW_FLAGS=...    flags for the review claude session (default: --permission-mode bypassPermissions)
+#   CLAUDE_REVIEW_FLAGS=...    flags for the review session (default: --permission-mode bypassPermissions)
 #   CLAUDE_REVIEW_TIMEOUT=<s>  per-review cap in seconds (default: 600; 0 disables)
 #
 # stdin: one line per pushed ref -- "<local_ref> <local_sha> <remote_ref> <remote_sha>"
@@ -54,6 +57,7 @@ remote="${1:-origin}"
 ZERO="0000000000000000000000000000000000000000"
 
 LEVEL="${CLAUDE_REVIEW_LEVEL:-low}"
+REVIEW_CLI="${CLAUDE_REVIEW_CLI:-}"
 CLAUDE_REVIEW_FLAGS=${CLAUDE_REVIEW_FLAGS:---permission-mode bypassPermissions}
 CLAUDE_REVIEW_TIMEOUT=${CLAUDE_REVIEW_TIMEOUT:-600}
 
@@ -91,9 +95,27 @@ fi
 
 [[ ${#REVIEW_SHAS[@]} -eq 0 ]] && exit 0
 
-if ! type -p claude &>/dev/null || ! type -p python3 &>/dev/null; then
-    echo -e "${YELLOW}⚠ claude CLI or python3 not found; skipping AI review (push not blocked)${NC}"
+# Resolve the review CLI: prefer `glm`, but fall back to `claude` when only that
+# is installed -- defaulting to glm alone would silently disable the review gate
+# on every workstation that has claude but not glm.
+if [[ -z "$REVIEW_CLI" ]]; then
+	if type -p glm &>/dev/null; then
+		REVIEW_CLI="glm"
+	else
+		REVIEW_CLI="claude"
+	fi
+fi
+
+if ! type -p "$REVIEW_CLI" &>/dev/null || ! type -p python3 &>/dev/null; then
+    echo -e "${YELLOW}⚠ ${REVIEW_CLI} CLI or python3 not found; skipping AI review (push not blocked)${NC}"
     exit 0
+fi
+# Optional classifier binary for free-form review verdicts (prefers claude+haiku).
+CLASSIFIER_CLI=""
+if type -p claude &>/dev/null; then
+    CLASSIFIER_CLI="claude"
+elif type -p "$REVIEW_CLI" &>/dev/null; then
+    CLASSIFIER_CLI="$REVIEW_CLI"
 fi
 
 if (( CLAUDE_REVIEW_TIMEOUT > 0 )) && ! type -p timeout &>/dev/null; then
@@ -120,7 +142,7 @@ fi
 # e.g. "/code-review low origin/main...<sha>" or "/security-review".
 run_review() {
     echo ""
-    echo -e "${YELLOW}━━━ Claude $1 ━━━${NC}"
+    echo -e "${YELLOW}━━━ ${REVIEW_CLI} $1 ━━━${NC}"
     local out raw rc verdict verdict_rc
     raw="$(mktemp)"
     # stdin is redirected (git feeds the ref list on it). Capture the raw event
@@ -129,11 +151,11 @@ run_review() {
     # shellcheck disable=SC2086 -- CLAUDE_REVIEW_FLAGS is an intentional flag list
     if (( CLAUDE_REVIEW_TIMEOUT > 0 )); then
         timeout "$CLAUDE_REVIEW_TIMEOUT" \
-            claude -p "$1" $CLAUDE_REVIEW_FLAGS --output-format stream-json --verbose \
+            "$REVIEW_CLI" -p "$1" $CLAUDE_REVIEW_FLAGS --output-format stream-json --verbose \
             < /dev/null > "$raw" 2>/dev/null
         rc=$?
     else
-        claude -p "$1" $CLAUDE_REVIEW_FLAGS --output-format stream-json --verbose \
+        "$REVIEW_CLI" -p "$1" $CLAUDE_REVIEW_FLAGS --output-format stream-json --verbose \
             < /dev/null > "$raw" 2>/dev/null
         rc=$?
     fi
@@ -181,15 +203,20 @@ print(texts[-1] if texts else "")
     fi
 
     # Free-form review (or an odd /code-review format): let a cheap model decide.
-    # Cap the classifier with the same budget as the review -- a hung or timed-out
-    # classifier means the result went unclassified, so fail closed.
+    # CLASSIFIER_CLI is never empty here: the tooling guard above already
+    # verified REVIEW_CLI exists, and claude (if present) wins instead. A hung
+    # or timed-out classifier means the result went unclassified, so fail closed.
     local prompt="This is a code review report. Reply with exactly FINDINGS if it reports at least one important, high-severity or vulnerability finding. Reply with exactly CLEAN if it reports none, or only nits, minor, pre-existing or unverified notes."
+    local classifier_args=(-p)
+    # Prefer haiku when talking to the claude binary; otherwise use the review CLI as-is.
+    [[ "$CLASSIFIER_CLI" == "claude" ]] && classifier_args+=(--model haiku)
+    classifier_args+=("$prompt")
     if (( CLAUDE_REVIEW_TIMEOUT > 0 )); then
         verdict="$(printf '%s' "$out" | timeout "$CLAUDE_REVIEW_TIMEOUT" \
-            claude -p --model haiku "$prompt" 2>/dev/null)"
+            "$CLASSIFIER_CLI" "${classifier_args[@]}" 2>/dev/null)"
         verdict_rc=$?
     else
-        verdict="$(printf '%s' "$out" | claude -p --model haiku "$prompt" 2>/dev/null)"
+        verdict="$(printf '%s' "$out" | "$CLASSIFIER_CLI" "${classifier_args[@]}" 2>/dev/null)"
         verdict_rc=$?
     fi
     # Trust only an exact CLEAN; a timeout (124) or any other response is
@@ -212,7 +239,7 @@ done
 echo ""
 if (( FINDINGS == 1 )); then
     echo -e "${RED}✗ Push blocked: a review reported important findings.${NC}"
-    echo "  Fix them, e.g.:  claude \"/code-review --fix ${BASE_REF}...HEAD\"  then commit and push again."
+    echo "  Fix them, e.g.:  ${REVIEW_CLI} \"/code-review --fix ${BASE_REF}...HEAD\"  then commit and push again."
     echo "  False positive? Override with:  VSTORM_SKIP_REVIEW=1 git push"
     exit 1
 fi
