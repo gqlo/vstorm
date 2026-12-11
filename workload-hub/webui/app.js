@@ -1,7 +1,6 @@
 /* Workload-result dashboard (hash router). */
 
 const state = {
-  chart: null,
   timer: null,
   downloadUrl: null,
   selectedBatches: new Set(),
@@ -243,11 +242,7 @@ function setCrumbs(items) {
     .join("");
 }
 
-function destroyChart() {
-  if (state.chart) {
-    state.chart.destroy();
-    state.chart = null;
-  }
+function releaseDownloadUrl() {
   if (state.downloadUrl) {
     URL.revokeObjectURL(state.downloadUrl);
     state.downloadUrl = null;
@@ -257,7 +252,7 @@ function destroyChart() {
 async function render() {
   const app = $("#app");
   const route = parseRoute();
-  destroyChart();
+  releaseDownloadUrl();
   try {
     if (route.name === "runs") await renderRuns(app);
     else if (route.name === "timestamps") await renderTimestamps(app);

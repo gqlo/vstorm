@@ -256,6 +256,25 @@ _hdb_cleanup() {
     _hdb_cleanup
 }
 
+@test "HDB: reads OS release and kernel version from an existing system info file" {
+    _hdb_prepare
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
+    export VSTORM_BATCH_ID="hdbsysinfo"
+    export RESULT_RETRY=1 RESULT_TIMEOUT=1
+    export RESULT_SYSTEM_INFO_FILE="$_HDB_WORK/vstorm-system-info.txt"
+    # Pre-seed as vstorm-boot-timestamp.service would at boot, with values that
+    # cannot match the real host, proving the script reads the file instead of
+    # re-deriving via /etc/os-release / uname -r.
+    printf 'OS_RELEASE=Fake Linux 9 (Test)\nKERNEL_VERSION=9.9.9-fake\n' > "$RESULT_SYSTEM_INFO_FILE"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    local payload="$HDB_RESULTS_DIR/tproc-c-payload.json"
+    [[ -f "$payload" ]]
+    grep -qF '"os_release": "Fake Linux 9 (Test)"' "$payload"
+    grep -qF '"kernel_version": "9.9.9-fake"' "$payload"
+    _hdb_cleanup
+}
+
 @test "HDB: failed rebuild clears the stale marker so the next run rebuilds" {
     _hdb_prepare
     # Marker claims the 4-warehouse schema is already built.

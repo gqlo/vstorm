@@ -1401,55 +1401,7 @@ class TestStoreQueries(unittest.TestCase):
         assert summary is not None
         self.assertEqual(summary["vms"], [])
         self.assertIsNone(summary.get("boot_stats"))
-        chart = self.store.boot_chart("ui1")
-        assert chart is not None
-        self.assertEqual(chart["count"], 2)
-        self.assertIn(chart["label"], ("DV→boot", "Boot time"))
-        boot_names = {v["vm_name"] for v in chart["samples"]}
-        self.assertIn("run-vm", boot_names)
-        self.assertIn("idle-vm", boot_names)
         self.assertEqual(summary["vm_summary"]["vmi_running"], 1)
-
-    def test_boot_chart_uses_per_vm_dv_only_when_present(self) -> None:
-        """Sequential batches: do not fall back to batch dv_created for VMs missing per-VM DV."""
-        self.store.ingest(
-            {
-                "schema_version": 1,
-                "record_type": "manifest",
-                "source": "vstorm",
-                "batch_id": "seq-partial",
-                "basename": "rhel9",
-                "total_vms": 2,
-                "vms": ["ns/vm-a", "ns/vm-b"],
-                "reported_at": "2026-07-28T12:00:00Z",
-                "started_at": "2026-07-28T11:00:00Z",
-                "dv_created_at": "2026-07-28T11:00:00Z",
-                "vm_dv_created": {
-                    "vm-a": "2026-07-28T11:10:00Z",
-                },
-            }
-        )
-        for vm_name, boot_iso in (
-            ("vm-a", "2026-07-28T11:11:00Z"),
-            ("vm-b", "2026-07-28T11:50:00Z"),
-        ):
-            self.store.ingest(
-                {
-                    "schema_version": 1,
-                    "record_type": "heartbeat",
-                    "source": "guest",
-                    "workload_kind": "boot",
-                    "batch_id": "seq-partial",
-                    "vm_name": vm_name,
-                    "boot_timestamp": boot_iso,
-                    "reported_at": boot_iso,
-                }
-            )
-        chart = self.store.boot_chart("seq-partial")
-        assert chart is not None
-        self.assertEqual(chart["count"], 1)
-        self.assertEqual(chart["max_s"], 60)
-        self.assertEqual(chart["samples"][0]["vm_name"], "vm-a")
 
     def test_list_batch_vms_unknown_and_result_only_batch(self) -> None:
         self.assertIsNone(self.store.list_batch_vms("missing-batch"))
@@ -1529,9 +1481,6 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(summary["batch_payload"], {})
         self.assertEqual(summary["vms"], [])
         self.assertIsNone(summary.get("boot_stats"))
-        chart = self.store.boot_chart("edge1")
-        assert chart is not None
-        self.assertEqual(chart.get("count") or 0, 0)
 
         self.assertIsNone(
             self.store._load_summary_payload(
@@ -2214,11 +2163,6 @@ class TestHTTPApi(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(capped["limit"], 500)
         self.assertEqual(len(capped["items"]), 120)
-
-        status, chart = self._json("GET", "/v1/batches/http-page/boot-chart")
-        self.assertEqual(status, 200)
-        self.assertEqual(chart.get("count"), 0)
-        self.assertEqual(chart.get("samples"), [])
 
         status, bad = self._json(
             "GET", "/v1/batches/http-page/vms?limit=nope&offset=0"

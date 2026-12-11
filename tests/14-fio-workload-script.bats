@@ -355,6 +355,30 @@ _fio_prepare() {
         [[ -f "$FIO_DIRECTORY/results/pending/job1-post-error.json" ]]
 }
 
+@test "FIO: reads OS release and kernel version from an existing system info file" {
+    local script_path payload
+    script_path=$(_extract_fio_script)
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED FIO_RW
+    export WORKLOAD_TYPE=randrw FIO_SIZE=16M
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
+    export VSTORM_BATCH_ID="fiosysinfo"
+    export RESULT_RETRY=1
+    export RESULT_TIMEOUT=1
+    export RESULT_SYSTEM_INFO_FILE="$FIO_DIRECTORY/vstorm-system-info-fiosysinfo.txt"
+    # Pre-seed as vstorm-boot-timestamp.service would at boot, with values that
+    # cannot match the real host, proving the script reads the file instead of
+    # re-deriving via /etc/os-release / uname -r.
+    printf 'OS_RELEASE=Fake Linux 9 (Test)\nKERNEL_VERSION=9.9.9-fake\n' > "$RESULT_SYSTEM_INFO_FILE"
+    _fio_args_reset
+    run bash "$script_path"
+    rm -f "$script_path"
+    [[ "$status" -eq 0 ]]
+    payload="$FIO_DIRECTORY/results/job1-payload.json"
+    [[ -f "$payload" ]]
+    grep -qF '"os_release": "Fake Linux 9 (Test)"' "$payload"
+    grep -qF '"kernel_version": "9.9.9-fake"' "$payload"
+}
+
 @test "FIO: refuses to run without a data disk and reports setup_error" {
     local script_path dir mockbin capture args
     script_path=$(_extract_fio_script)

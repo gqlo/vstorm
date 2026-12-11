@@ -112,6 +112,23 @@ EOF
     [[ "$output" == *"kernel_version="* ]]
 }
 
+@test "boot-ts: an unwritable system info path warns but does not abort the script" {
+    # Block the parent dir with a regular file (not a directory), so
+    # mkdir -p genuinely fails regardless of root/non-root -- exercising the
+    # best-effort guard rather than errexit aborting the whole unit before
+    # the timestamp file / heartbeat.
+    local blocker
+    blocker=$(mktemp)
+    export RESULT_SYSTEM_INFO_FILE="$blocker/vstorm-system-info.txt"
+    run bash "$SCRIPT"
+    rm -f "$blocker"
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *"WARN: failed to write"* ]]
+    # The independently-important boot timestamp file must still be written.
+    [[ -f "$RESULT_TIMESTAMP_FILE" ]]
+    grep -qE '^[0-9]+,' "$RESULT_TIMESTAMP_FILE"
+}
+
 @test "boot-ts: skips non-numeric header when resolving boot" {
     printf '%s\n' 'unix-timestamp, YYYY-MM-DDTHH:MM:SSZ' > "$RESULT_TIMESTAMP_FILE"
     run bash "$SCRIPT"

@@ -490,38 +490,6 @@
     return rows.join("\n") + "\n";
   }
 
-  function histogramBins(values, { maxBins = 12, minWidth = 5 } = {}) {
-    if (!values.length) return { labels: [], counts: [], edges: [] };
-    const sorted = [...values].sort((a, b) => a - b);
-    const lo = sorted[0];
-    const hi = sorted[sorted.length - 1];
-    if (hi === lo) {
-      const label = `${Math.round(lo)}s`;
-      return { labels: [label], counts: [values.length], edges: [lo, lo + minWidth] };
-    }
-    const n = Math.min(maxBins, Math.max(3, Math.ceil(Math.sqrt(values.length))));
-    let width = (hi - lo) / n;
-    if (width < minWidth) width = minWidth;
-    const binCount = Math.max(1, Math.ceil((hi - lo) / width));
-    const edges = [];
-    for (let i = 0; i <= binCount; i++) edges.push(lo + i * width);
-    edges[edges.length - 1] = Math.max(edges[edges.length - 1], hi);
-    const counts = new Array(binCount).fill(0);
-    for (const v of values) {
-      let idx = Math.floor((v - lo) / width);
-      if (idx >= binCount) idx = binCount - 1;
-      if (idx < 0) idx = 0;
-      counts[idx] += 1;
-    }
-    const labels = [];
-    for (let i = 0; i < binCount; i++) {
-      const a = Math.round(edges[i]);
-      const b = Math.round(edges[i + 1]);
-      labels.push(`${a}–${b}s`);
-    }
-    return { labels, counts, edges };
-  }
-
   function buildCrossBatchTimestampsCsv(items) {
     const header = [
       "batch_id",
@@ -717,7 +685,6 @@
     durationSeconds,
     buildBootTimesCsv,
     buildCrossBatchTimestampsCsv,
-    histogramBins,
     DEFAULT_PAGE_SIZE,
     pagerMeta,
     slicePage,

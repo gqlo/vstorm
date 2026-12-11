@@ -30,7 +30,7 @@ Dashboard is browse-first (batches → VMs → results → payload). No run-once
 
 - **Pass fio / workload knobs once at VM create** (`vstorm --env`); guest runs a single job with those params.
 - After the job completes, POST structured JSON (metrics + identity) to a collector **once**.
-- Dashboard home: **list of vstorm batches**, each with a **VM status summary**; drill into VMs and payloads; create→boot histogram; archive/notes/delete.
+- Dashboard home: **list of vstorm batches**, each with a **VM status summary**; drill into VMs and payloads; archive/delete (notes/label via `PATCH /v1/batches/{id}`, no in-page editor).
 - From **vstorm on the host**, once per run, POST a **manifest** (inventory + sizing + cmdline); join guest results on `batch_id`.
 - Work for **fio first**, but keep the result schema workload-agnostic (`workload_kind` on results).
 
@@ -454,7 +454,6 @@ Primary UX: **see every vstorm run**, skim **how many VMs are doing what**, dril
   Run detail
       |-- VM status + manifest / guest env (launch params)
       |-- VM table (status / mode / cycles)
-      |-- boot-time histogram (create → guest boot)
       |
       | click VM
       v
@@ -488,7 +487,6 @@ The home page is a **list of batches created by vstorm** — one row per `batch_
 Everything for one vstorm batch on one page.
 
 **Summary (top):** batch id, basename, fingerprint/cloud-init,
-**boot time avg / min / max** (create → guest boot) with
 **Download detailed object creation timestamps**, and **VMs / Namespaces / DVs / PVCs**
 counts (from manifest `total_vms` / `total_namespaces` and `dv_created` / `pvc_created`
 lists). Summary also shows **Batch started** plus VM/namespace/DV/PVC counts.
@@ -515,7 +513,7 @@ Example: `10 created · 8 contacted · 8 VMI running · 2 workload running · 4 
 
 **Batch-wide controls:** not shown in the UI. Set `WORKLOAD_RUN_MODE` at create, or call `POST /v1/batches/{id}/policy` from a script if needed.
 
-**vstorm metadata panel:** API server, worker/master node counts, `oc version`, namespaces, cmdline, **guest_env (FIO launch params)**, storage, notes/label — from `record_type: "manifest"`. Button: **View manifest**. Archive / Delete.
+**vstorm metadata panel:** API server, worker/master node counts, `oc version`, namespaces, cmdline, **guest_env (FIO launch params)**, storage — from `record_type: "manifest"`. Button: **View manifest**. Archive / Delete. (Notes/label are set via `PATCH /v1/batches/{id}`; not shown in this panel.)
 
 **VMs table:** paginated at **100 rows / page** (First / Prev / Next / Last). Same
 controls on Timestamps tables and the VM Cycles table when there are more than 100 rows.
@@ -531,15 +529,7 @@ controls on Timestamps tables and the VM Cycles table when there are more than 1
 | Boot | Boot timestamp when known |
 
 Base DV / VolumeSnapshot absolute timestamps remain in the Timestamps / CSV views
-(not on the run summary or VMs table).
-
-**Charts:** histogram of **DV create → guest boot** duration (per-VM or batch
-`dv_created_at` from the manifest, falling back to batch `started_at`) to per-VM
-`boot_timestamp`, with min / avg / max. CSV download includes absolute UTC timestamps
-(`base_dv_*`, `snapshot_*`, `dv_created_at_utc`, `dv_ready_at_utc`, `pvc_created_at_utc`,
-`pvc_bound_at_utc`, `data_dv_created_at_utc`, `data_dv_ready_at_utc`,
-`data_pvc_created_at_utc`, `data_pvc_bound_at_utc`, `boot_timestamp_utc`, etc.), not
-derived duration columns.
+(not on the run summary or VMs table; see Boot timestamp above for the full CSV column list).
 
 ### 3. VM detail
 
@@ -564,7 +554,7 @@ derived duration columns.
 
 ### Manage (non-control)
 
-- Archive / unarchive, notes, label, delete run (confirm).
+- Archive / unarchive, delete run (confirm). Notes/label are set via `PATCH /v1/batches/{id}` (no in-page editor).
 
 ### Browse UX rules
 

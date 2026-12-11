@@ -38,11 +38,17 @@ fi
 echo "vstorm-boot-timestamp: file=$BOOT_TIMESTAMP_FILE boot_unix=$BOOT_TIMESTAMP_UNIX service_unix=$_ts_unix"
 
 SYSTEM_INFO_FILE="${RESULT_SYSTEM_INFO_FILE:-/root/vstorm-system-info.txt}"
-mkdir -p "$(dirname "$SYSTEM_INFO_FILE")"
 _os_release=$(. /etc/os-release 2>/dev/null; printf '%s' "${PRETTY_NAME:-unknown}")
 _kernel_version=$(uname -r 2>/dev/null || echo unknown)
-printf 'OS_RELEASE=%s\nKERNEL_VERSION=%s\n' "$_os_release" "$_kernel_version" > "$SYSTEM_INFO_FILE"
-echo "vstorm-boot-timestamp: os_release=$_os_release kernel_version=$_kernel_version"
+# Best-effort: a write failure here (e.g. an unwritable RESULT_SYSTEM_INFO_FILE)
+# must not abort the script under errexit and skip the boot timestamp / heartbeat
+# POST below, which are independently important.
+if mkdir -p "$(dirname "$SYSTEM_INFO_FILE")" 2>/dev/null \
+    && printf 'OS_RELEASE=%s\nKERNEL_VERSION=%s\n' "$_os_release" "$_kernel_version" > "$SYSTEM_INFO_FILE" 2>/dev/null; then
+    echo "vstorm-boot-timestamp: os_release=$_os_release kernel_version=$_kernel_version"
+else
+    echo "WARN: failed to write $SYSTEM_INFO_FILE; os_release/kernel_version unavailable to workloads" >&2
+fi
 
 [[ -n "${RESULT_SERVER_URL:-}" ]] || exit 0
 if [[ -z "${VSTORM_BATCH_ID:-}" ]]; then
