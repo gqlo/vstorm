@@ -22,6 +22,10 @@ setup() {
 	# and clobbering its index. Unset them so every git command here resolves to the
 	# sandbox repo, regardless of how bats was invoked.
 	unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
+	# A developer's shell may export CLAUDE_REVIEW_CLI; unset it so the
+	# default-resolution tests (glm preferred, claude fallback) see the hook's
+	# actual default instead of inheriting the environment.
+	unset CLAUDE_REVIEW_CLI
 	_PP_DIR=$(mktemp -d)
 	_PP_STUB=$(mktemp -d)
 	export CLAUDE_CALL_LOG="$_PP_DIR/claude-calls.log"

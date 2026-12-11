@@ -237,6 +237,49 @@ describe("compareJobsNewestFirst", () => {
   });
 });
 
+describe("pruneJobSelection", () => {
+  it("keeps only ids still present among the cycles' result_id", () => {
+    const cycles = [{ result_id: "a" }, { result_id: "b" }];
+    assert.deepEqual(lib.pruneJobSelection(["a", "b", "c"], cycles), ["a", "b"]);
+  });
+
+  it("drops a selected id whose job was deleted", () => {
+    const cycles = [{ result_id: "a" }];
+    assert.deepEqual(lib.pruneJobSelection(["a", "deleted"], cycles), ["a"]);
+  });
+
+  it("handles an empty selection or an empty/missing cycles list", () => {
+    assert.deepEqual(lib.pruneJobSelection([], [{ result_id: "a" }]), []);
+    assert.deepEqual(lib.pruneJobSelection(["a"], []), []);
+    assert.deepEqual(lib.pruneJobSelection(["a"], undefined), []);
+  });
+});
+
+describe("computeJobLabels", () => {
+  it("numbers result/cycle rows descending, newest first", () => {
+    const cycles = [
+      { record_type: "result" },
+      { record_type: "cycle" },
+      { record_type: "result" },
+    ];
+    assert.deepEqual(lib.computeJobLabels(cycles), ["3", "2", "1"]);
+  });
+
+  it("gives error/event rows a dash and does not consume a number", () => {
+    const cycles = [
+      { record_type: "result" },
+      { record_type: "error" },
+      { record_type: "result" },
+      { record_type: "event" },
+    ];
+    assert.deepEqual(lib.computeJobLabels(cycles), ["2", "—", "1", "—"]);
+  });
+
+  it("returns an empty array for an empty list", () => {
+    assert.deepEqual(lib.computeJobLabels([]), []);
+  });
+});
+
 describe("hasExportableResults", () => {
   it("is true when a result or cycle record is present", () => {
     assert.equal(lib.hasExportableResults([{ record_type: "result" }]), true);

@@ -166,6 +166,36 @@
   }
 
   /**
+   * Job-selection ids still present among `cycles` (by `result_id`) -- drops
+   * ids for jobs that were deleted or scrolled out since the selection was made.
+   */
+  function pruneJobSelection(selectedIds, cycles) {
+    const present = new Set(
+      (cycles || []).map((c) => c && c.result_id).filter(Boolean)
+    );
+    return [...(selectedIds || [])].filter((id) => present.has(id));
+  }
+
+  /**
+   * Newest-first job labels for a VM's cycles, parallel to `cycles`: result/cycle
+   * rows get a descending number (N … 1); error/event rows get "—" and consume
+   * no number, so they never shift numbering when they appear or are deleted.
+   */
+  function computeJobLabels(cycles) {
+    const rows = cycles || [];
+    let nextJobNum = rows.reduce(
+      (n, c) =>
+        n + (c && c.record_type !== "error" && c.record_type !== "event" ? 1 : 0),
+      0
+    );
+    return rows.map((c) => {
+      const rt = c && c.record_type;
+      if (rt === "error" || rt === "event") return "—";
+      return String(nextJobNum--);
+    });
+  }
+
+  /**
    * Workload-panel totals: sum of each VM's latest result metrics.
    * Reads only `latest_metrics` (`{metric: {sum, vms}}`) — no all-results avg fallback.
    */
@@ -670,6 +700,8 @@
     summarizeBatchList,
     summarizeWorkload,
     compareJobsNewestFirst,
+    pruneJobSelection,
+    computeJobLabels,
     workloadMetricSums,
     hasExportableResults,
     fmtRelativeTime,

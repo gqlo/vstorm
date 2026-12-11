@@ -37,7 +37,7 @@ case "$script" in
 esac
 exit 0
 MOCKEOF
-    for _b in sudo psql; do
+    for _b in sudo psql chown; do
         printf '#!/bin/bash\nexit 0\n' > "$_HDB_MOCK_BIN/$_b"
     done
     # systemctl logs each invocation so tests can assert which unit was started.

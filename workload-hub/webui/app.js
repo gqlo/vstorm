@@ -37,6 +37,8 @@ const {
   summarizeBatchList,
   summarizeWorkload,
   compareJobsNewestFirst,
+  pruneJobSelection,
+  computeJobLabels,
   hasExportableResults,
   fmtRelativeTime,
   utcDateDaysAgo,
@@ -1493,9 +1495,13 @@ async function renderVm(app, batchId, vm) {
     { label: batchId, href: `#/runs/${encodeURIComponent(batchId)}` },
     { label: vm },
   ]);
+  const requestApiBase = currentApiBase();
   const data = await api(
     `/v1/batches/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(vm)}`
   );
+  // The user may have switched the collector (API base) while this request was
+  // in flight: a late response must not be applied under the new base's scope.
+  if (currentApiBase() !== requestApiBase) return;
   const id = data.identity || {};
   // Newest job first (client-side so it works even if the collector still returns ASC).
   const cycles = [...(data.cycles || [])].sort(compareJobsNewestFirst);
@@ -1558,12 +1564,9 @@ async function renderVm(app, batchId, vm) {
     state.jobSelection = { key: selKey, ids: new Set() };
   }
   const selectedJobs = state.jobSelection.ids;
-  const presentResultIds = new Set(
-    cycles.map((c) => c && c.result_id).filter(Boolean)
-  );
-  for (const id of [...selectedJobs]) {
-    if (!presentResultIds.has(id)) selectedJobs.delete(id);
-  }
+  const keptIds = pruneJobSelection(selectedJobs, cycles);
+  selectedJobs.clear();
+  for (const id of keptIds) selectedJobs.add(id);
   const updateJobBulkDeleteBtn = () => {
     const btn = $("#btn-delete-selected-jobs");
     const all = $("#job-check-all");
@@ -1594,19 +1597,13 @@ async function renderVm(app, batchId, vm) {
     // Newest-first list: largest job id at the top (N … 1). Only result/cycle
     // rows consume a number, so error/event rows (rendered "—") never shift
     // the numbering when they appear or are deleted.
-    const jobRowCount = cycles.reduce(
-      (n, c) =>
-        n + (c.record_type !== "error" && c.record_type !== "event" ? 1 : 0),
-      0
-    );
-    let nextJobNum = jobRowCount;
-    const rowHtmls = cycles.map((c) => {
+    const jobLabels = computeJobLabels(cycles);
+    const rowHtmls = cycles.map((c, i) => {
       const rc = c.rc != null ? c.rc : c.fio_rc;
       const bad =
         (c.status && c.status !== "ok") ||
         (rc != null && Number(rc) !== 0);
-      const rt = c.record_type;
-      const jobLabel = rt === "error" || rt === "event" ? "—" : String(nextJobNum--);
+      const jobLabel = jobLabels[i];
       const kindLabel = c.workload_kind || c.record_type || "result";
       const rid = c.result_id;
       return `<tr class="clickable${bad ? " row-error" : ""}" data-href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(rid)}">
