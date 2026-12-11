@@ -363,3 +363,73 @@ _extract_stress_script() {
 	cp "workload/stress-ng/stress_ng_random_vm.sh" "$out"
 	echo "$out"
 }
+
+# Mock fio on PATH for the fio workload script tests. Call from setup_file. Records
+# every invocation's args in $_WL_FIO_ARGS_FILE and writes a minimal JSON result.
+setup_fio_mock() {
+    _WL_MOCK_FIO_BIN=$(mktemp -d)
+    _WL_FIO_ARGS_FILE=$(mktemp)
+    export _WL_FIO_ARGS_FILE
+    cat > "$_WL_MOCK_FIO_BIN/fio" << MOCKEOF
+#!/bin/bash
+{
+    printf '%s\n' "\$@"
+    printf '\n---\n'
+} >> "$_WL_FIO_ARGS_FILE"
+out=""
+args=("\$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+    case "\${args[i]}" in
+        --output=*) out="\${args[i]#--output=}" ;;
+        --output)
+            if (( i + 1 < \${#args[@]} )); then out="\${args[i+1]}"; fi
+            ;;
+    esac
+done
+if [[ -n "\$out" ]]; then
+    mkdir -p "\$(dirname "\$out")"
+    printf '%s\n' '{"jobs":[{"jobname":"mock","read":{"iops":1,"bw_bytes":1,"lat_ns":{"mean":1}},"write":{"iops":1,"bw_bytes":1,"lat_ns":{"mean":1}}}]}' > "\$out"
+fi
+exit 0
+MOCKEOF
+    chmod +x "$_WL_MOCK_FIO_BIN/fio"
+    export PATH="$_WL_MOCK_FIO_BIN:$PATH"
+
+    _WL_FIO_DIR=$(mktemp -d)
+    export FIO_DIRECTORY="$_WL_FIO_DIR"
+    export RESULT_TIMESTAMP_FILE="$_WL_FIO_DIR/timestamp.txt"
+    # Isolate from any real /root/vstorm-system-info.txt so os_release/kernel_version
+    # assertions don't depend on stale host state.
+    export RESULT_SYSTEM_INFO_FILE="$_WL_FIO_DIR/vstorm-system-info.txt"
+    # These tests deliberately run fio in a temp dir on the host (no data disk),
+    # so opt into the root-filesystem path. Tests that exercise the refuse path
+    # unset this explicitly.
+    export FIO_ALLOW_ROOT_DISK=1
+}
+
+teardown_fio_mock() {
+    [[ -n "${_WL_MOCK_FIO_BIN:-}" ]] && rm -rf "$_WL_MOCK_FIO_BIN"
+    [[ -n "${_WL_FIO_DIR:-}" ]] && rm -rf "$_WL_FIO_DIR"
+    [[ -n "${_WL_FIO_ARGS_FILE:-}" ]] && rm -f "$_WL_FIO_ARGS_FILE"
+    return 0
+}
+
+_extract_fio_script() {
+    local out
+    out=$(mktemp)
+    cp "$SCRIPT" "$out"
+    echo "$out"
+}
+
+_fio_args_reset() {
+    : > "$_WL_FIO_ARGS_FILE"
+}
+
+_fio_args() {
+    cat "$_WL_FIO_ARGS_FILE"
+}
+
+_fio_prepare() {
+    unset RESULT_SERVER_URL
+    _fio_args_reset
+}
