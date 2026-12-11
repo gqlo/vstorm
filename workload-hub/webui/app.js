@@ -1101,17 +1101,17 @@ async function renderRun(app, batchId) {
         ${wl.stale ? `<div class="stat"><span class="stat-label">Stale</span><span class="stat-value">${escapeHtml(String(wl.stale))}</span></div>` : ""}
         ${
           wl.metrics && wl.metrics.tpm != null
-            ? `<div class="stat" title="Sum of TPM from each VM's latest job"><span class="stat-label">TPM</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.tpm, 0))}</span></div>`
+            ? `<div class="stat" title="Sum of TPM from each VM's latest job"><span class="stat-label">TPM (sum)</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.tpm, 0))}</span></div>`
             : ""
         }
         ${
           wl.metrics && wl.metrics.nopm != null
-            ? `<div class="stat" title="Sum of NOPM from each VM's latest job"><span class="stat-label">NOPM</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.nopm, 0))}</span></div>`
+            ? `<div class="stat" title="Sum of NOPM from each VM's latest job"><span class="stat-label">NOPM (sum)</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.nopm, 0))}</span></div>`
             : ""
         }
         ${
           wl.metrics && wl.metrics.iops != null
-            ? `<div class="stat" title="Sum of IOPS from each VM's latest job"><span class="stat-label">IOPS</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.iops, 0))}</span></div>`
+            ? `<div class="stat" title="Sum of IOPS from each VM's latest job"><span class="stat-label">IOPS (sum)</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.iops, 0))}</span></div>`
             : ""
         }
       </div>
@@ -1516,6 +1516,9 @@ async function renderVm(app, batchId, vm) {
             <dt>Hostname</dt><dd class="mono">${escapeHtml(id.hostname || "—")}</dd>
             <dt>CPU / RAM</dt><dd>${escapeHtml(String(id.cpu_count ?? "—"))} / ${escapeHtml(
               fmtMemGiB(id.mem_total_kb)
+            )}</dd>
+            <dt>OS / Kernel</dt><dd>${escapeHtml(id.os_release || "—")} / ${escapeHtml(
+              id.kernel_version || "—"
             )}</dd>
             <dt title="UTC when network-online.target is reached (vstorm-boot-timestamp.service)">Boot @ net-online</dt><dd class="mono" title="${escapeHtml(fmtTs(id.boot_timestamp_unix))}">${escapeHtml(fmtRelativeTime(id.boot_timestamp_unix))}</dd>
           </dl>

@@ -1,6 +1,9 @@
 #!/bin/bash
 # Shared guest boot timestamp: append /root/timestamp.txt and optionally POST a
 # heartbeat with boot_timestamp when RESULT_SERVER_URL + VSTORM_BATCH_ID are set.
+# Also records guest OS/kernel identity to /root/vstorm-system-info.txt so any
+# workload's report_result can annotate its result payload without re-deriving
+# it (see fio_workload.sh / hammerdb_workload.sh).
 #
 # Single source of truth for the guest boot agent. Cloud-init profiles carry a
 # placeholder under write_files (path /opt/vstorm-boot-timestamp.sh); vstorm
@@ -33,6 +36,13 @@ if [[ -z "$BOOT_TIMESTAMP_UNIX" ]]; then
 fi
 
 echo "vstorm-boot-timestamp: file=$BOOT_TIMESTAMP_FILE boot_unix=$BOOT_TIMESTAMP_UNIX service_unix=$_ts_unix"
+
+SYSTEM_INFO_FILE="${RESULT_SYSTEM_INFO_FILE:-/root/vstorm-system-info.txt}"
+mkdir -p "$(dirname "$SYSTEM_INFO_FILE")"
+_os_release=$(. /etc/os-release 2>/dev/null; printf '%s' "${PRETTY_NAME:-unknown}")
+_kernel_version=$(uname -r 2>/dev/null || echo unknown)
+printf 'OS_RELEASE=%s\nKERNEL_VERSION=%s\n' "$_os_release" "$_kernel_version" > "$SYSTEM_INFO_FILE"
+echo "vstorm-boot-timestamp: os_release=$_os_release kernel_version=$_kernel_version"
 
 [[ -n "${RESULT_SERVER_URL:-}" ]] || exit 0
 if [[ -z "${VSTORM_BATCH_ID:-}" ]]; then

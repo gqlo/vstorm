@@ -270,6 +270,25 @@ if [[ -z "$BOOT_TIMESTAMP_UNIX" ]]; then
     BOOT_TIMESTAMP_UNIX="$SERVICE_START_UNIX"
 fi
 
+# OS/kernel identity is written once at boot by vstorm-boot-timestamp.service
+# (/root/vstorm-system-info.txt); annotate result payloads with it (standalone
+# fallback: derive it here if missing).
+SYSTEM_INFO_FILE="${RESULT_SYSTEM_INFO_FILE:-/root/vstorm-system-info.txt}"
+if [[ ! -f "$SYSTEM_INFO_FILE" ]]; then
+    _os_release=$(. /etc/os-release 2>/dev/null; printf '%s' "${PRETTY_NAME:-unknown}")
+    _kernel_version=$(uname -r 2>/dev/null || echo unknown)
+    if ! mkdir -p "$(dirname "$SYSTEM_INFO_FILE")" 2>/dev/null \
+        || ! printf 'OS_RELEASE=%s\nKERNEL_VERSION=%s\n' "$_os_release" "$_kernel_version" > "$SYSTEM_INFO_FILE"; then
+        SYSTEM_INFO_FILE="${FIO_DIRECTORY}/vstorm-system-info.txt"
+        mkdir -p "$(dirname "$SYSTEM_INFO_FILE")"
+        printf 'OS_RELEASE=%s\nKERNEL_VERSION=%s\n' "$_os_release" "$_kernel_version" > "$SYSTEM_INFO_FILE"
+    fi
+fi
+OS_RELEASE=$(sed -n 's/^OS_RELEASE=//p' "$SYSTEM_INFO_FILE" | tail -1)
+KERNEL_VERSION=$(sed -n 's/^KERNEL_VERSION=//p' "$SYSTEM_INFO_FILE" | tail -1)
+[[ -n "$OS_RELEASE" ]] || OS_RELEASE=unknown
+[[ -n "$KERNEL_VERSION" ]] || KERNEL_VERSION=$(uname -r 2>/dev/null || echo unknown)
+
 report_result() {
     local fio_rc="$1" started_at="$2" stopped_at="$3" fio_json="$4"
     shift 4
@@ -320,7 +339,7 @@ report_result() {
         "$hostname_s" "${VSTORM_BATCH_ID:-}" "$vm_name" \
         "$cpu_count" "$mem_total_kb" "$fio_rc" \
         "$WORKLOAD_TYPE" "$FIO_SIZE" "$FIO_BS" "$FIO_IODEPTH" "$FIO_NUMJOBS" "$FIO_DIRECT" "$FIO_RW" \
-        "$JOB_NAME" "$SERVICE_START_UNIX" <<'PY'
+        "$JOB_NAME" "$SERVICE_START_UNIX" "$OS_RELEASE" "$KERNEL_VERSION" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
 
@@ -343,6 +362,7 @@ cpu_count, mem_total_kb, fio_rc = map(parse_unix, sys.argv[10:13])
 wtype, fsize, fbs, fiodepth, fnumjobs, fdirect, frw = sys.argv[13:20]
 job_name = sys.argv[20]
 service_start_unix = parse_unix(sys.argv[21])
+os_release, kernel_version = sys.argv[22], sys.argv[23]
 status = os.environ.get("RESULT_STATUS") or "ok"
 error_message = os.environ.get("RESULT_ERROR_MESSAGE") or ""
 fio = None
@@ -377,6 +397,8 @@ payload = {
     "job_name": job_name,
     "cpu_count": cpu_count,
     "mem_total_kb": mem_total_kb,
+    "os_release": os_release or None,
+    "kernel_version": kernel_version or None,
     "fio_command": cmd,
     "fio_rc": fio_rc,
     "fio_group_reporting": fio,

@@ -64,6 +64,8 @@ def _fio_payload(
         "job_name": f"job{cycle}",
         "cpu_count": 4,
         "mem_total_kb": 8000000,
+        "os_release": "Red Hat Enterprise Linux 9.9 (Plow)",
+        "kernel_version": "5.14.0-427.13.1.el9_4.x86_64",
         "fio_command": ["fio", f"--name=job{cycle}"],
         "fio_rc": fio_rc,
         "fio_group_reporting": {
@@ -123,6 +125,8 @@ def _hdb_payload(
         "cycle": cycle,
         "cpu_count": 4,
         "mem_total_kb": 8000000,
+        "os_release": "Red Hat Enterprise Linux 9.9 (Plow)",
+        "kernel_version": "5.14.0-427.13.1.el9_4.x86_64",
         "hdb_rc": hdb_rc,
         "nopm": nopm,
         "tpm": tpm,
@@ -1839,11 +1843,15 @@ class TestStoreQueries(unittest.TestCase):
         # Older job: previous sizing; newer job: the VM was resized.
         self.store._conn.execute(
             "UPDATE results SET cpu_count = 2, mem_total_kb = 4000000, "
+            "os_release = 'Red Hat Enterprise Linux 9.8 (Plow)', "
+            "kernel_version = '5.14.0-old.el9.x86_64', "
             "started_at = 100, stopped_at = 200 WHERE result_id = ?",
             (early["result_id"],),
         )
         self.store._conn.execute(
             "UPDATE results SET cpu_count = 8, mem_total_kb = 16000000, "
+            "os_release = 'Red Hat Enterprise Linux 9.9 (Plow)', "
+            "kernel_version = '5.14.0-new.el9.x86_64', "
             "started_at = 300, stopped_at = 400 WHERE result_id = ?",
             (late["result_id"],),
         )
@@ -1854,6 +1862,10 @@ class TestStoreQueries(unittest.TestCase):
         # dashboard reflects the resize, not the older sizing.
         self.assertEqual(detail["identity"]["cpu_count"], 8)
         self.assertEqual(detail["identity"]["mem_total_kb"], 16000000)
+        self.assertEqual(
+            detail["identity"]["os_release"], "Red Hat Enterprise Linux 9.9 (Plow)"
+        )
+        self.assertEqual(detail["identity"]["kernel_version"], "5.14.0-new.el9.x86_64")
 
     def test_get_vm_identity_falls_back_to_older_rows_when_newest_is_null(self) -> None:
         early = self.store.ingest(_fio_payload(batch_id="ident2", vm="vm1", cycle=1))
@@ -1865,6 +1877,7 @@ class TestStoreQueries(unittest.TestCase):
         # Newest row carries no identity fields.
         self.store._conn.execute(
             "UPDATE results SET cpu_count = NULL, mem_total_kb = NULL, "
+            "os_release = NULL, kernel_version = NULL, "
             "started_at = 300, stopped_at = 400 WHERE result_id = ?",
             (late["result_id"],),
         )
@@ -1873,6 +1886,12 @@ class TestStoreQueries(unittest.TestCase):
         assert detail is not None
         self.assertEqual(detail["identity"]["cpu_count"], 4)
         self.assertEqual(detail["identity"]["mem_total_kb"], 8000000)
+        self.assertEqual(
+            detail["identity"]["os_release"], "Red Hat Enterprise Linux 9.9 (Plow)"
+        )
+        self.assertEqual(
+            detail["identity"]["kernel_version"], "5.14.0-427.13.1.el9_4.x86_64"
+        )
 
     def test_get_vm_lists_latest_job_first(self) -> None:
         early = self.store.ingest(_fio_payload(batch_id="ord1", vm="vm1", cycle=1, iops=1000.0))

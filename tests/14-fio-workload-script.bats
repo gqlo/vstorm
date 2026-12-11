@@ -348,6 +348,8 @@ _fio_prepare() {
     [[ -f "$payload" ]]
     grep -q '"record_type": "result"' "$pending"
     grep -q '"batch_id": "fiounreachable"' "$pending"
+    grep -qF "\"kernel_version\": \"$(uname -r)\"" "$pending"
+    grep -qE '"os_release": "[^"]+"' "$pending"
     # post_error notify may also be spooled when the collector stays down
     [[ -f "$FIO_DIRECTORY/results/job1-post-error.json" ]] || \
         [[ -f "$FIO_DIRECTORY/results/pending/job1-post-error.json" ]]

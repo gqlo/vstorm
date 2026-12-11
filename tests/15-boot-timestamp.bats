@@ -18,6 +18,7 @@ setup() {
     setup_oc_mock
     _BT_DIR=$(mktemp -d)
     export RESULT_TIMESTAMP_FILE="$_BT_DIR/timestamp.txt"
+    export RESULT_SYSTEM_INFO_FILE="$_BT_DIR/vstorm-system-info.txt"
     unset RESULT_SERVER_URL VSTORM_BATCH_ID RESULT_SERVER_TOKEN VSTORM_VM_NAME
     unset RESULT_RETRY RESULT_TIMEOUT
 }
@@ -98,6 +99,17 @@ EOF
     [[ "$lines" -ge 2 ]]
     again=$(grep -E '^[0-9]+,' "$RESULT_TIMESTAMP_FILE" | head -1 | cut -d, -f1 | tr -d ' ')
     [[ "$first" == "$again" ]]
+}
+
+@test "boot-ts: writes OS release and kernel version to the system info file" {
+    run bash "$SCRIPT"
+    [[ "$status" -eq 0 ]]
+    [[ -f "$RESULT_SYSTEM_INFO_FILE" ]]
+    grep -qE '^OS_RELEASE=' "$RESULT_SYSTEM_INFO_FILE"
+    grep -qE '^KERNEL_VERSION=' "$RESULT_SYSTEM_INFO_FILE"
+    grep -qF "KERNEL_VERSION=$(uname -r)" "$RESULT_SYSTEM_INFO_FILE"
+    [[ "$output" == *"os_release="* ]]
+    [[ "$output" == *"kernel_version="* ]]
 }
 
 @test "boot-ts: skips non-numeric header when resolving boot" {

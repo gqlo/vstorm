@@ -139,8 +139,8 @@ _hdb_cleanup() {
 
 @test "HDB: vstorm splices scripts, tcl, and unit into userdata byte-for-byte" {
     assert_spliced_matches "$YAML" "path: /opt/hammerdb_workload.sh" "$SCRIPT"
-    assert_spliced_matches "$YAML" "path: /opt/hammerdb/build.tcl" "$BUILD_TCL"
-    assert_spliced_matches "$YAML" "path: /opt/hammerdb/run.tcl" "$RUN_TCL"
+    assert_spliced_matches "$YAML" "path: /opt/cloudinit-hammerdb/build.tcl" "$BUILD_TCL"
+    assert_spliced_matches "$YAML" "path: /opt/cloudinit-hammerdb/run.tcl" "$RUN_TCL"
     assert_spliced_matches "$YAML" "path: /etc/systemd/system/hammerdb-workload.service" "$SERVICE"
 }
 
@@ -245,6 +245,8 @@ _hdb_cleanup() {
     grep -q '"batch_id": "hdbtest"' "$payload"
     grep -q '"nopm": 12345' "$payload"
     grep -q '"tpm": 67890' "$payload"
+    grep -qF "\"kernel_version\": \"$(uname -r)\"" "$payload"
+    grep -qE '"os_release": "[^"]+"' "$payload"
     # The generated hdb_*.json report is embedded as a non-null object.
     grep -q '"hammerdb_report": {' "$payload"
     grep -q '"jobid": "ABC123DEF"' "$payload"

@@ -184,6 +184,7 @@ Shared across **all** workload cloud-inits via `vstorm-boot-timestamp.service` (
 - **File:** `/root/timestamp.txt` (override with `RESULT_TIMESTAMP_FILE`). Append on each oneshot run / reboot. **First numeric unix field** = boot (non-numeric header lines are skipped). Data lines: `unix_utc, YYYY-MM-DDTHH:MM:SSZ` (UTC).
 - **Collector:** when `RESULT_SERVER_URL` and `VSTORM_BATCH_ID` are set, the unit POSTs a `record_type: "heartbeat"` / `workload_kind: "boot"` payload with `boot_timestamp`. The dashboard indexes that for create→boot charts/CSV even when no fio (or other) **result** has arrived yet.
 - **Fio:** still embeds `boot_timestamp` on its result POST (reads the same file; does not own the write). Other profiles (stress-ng, dirty-mem, default) rely on the boot heartbeat for collector boot times.
+- **System info:** the same unit also writes `/root/vstorm-system-info.txt` (override with `RESULT_SYSTEM_INFO_FILE`) once at boot: `OS_RELEASE=<PRETTY_NAME>` / `KERNEL_VERSION=<uname -r>`. Every workload's `report_result` reads it and embeds `os_release` / `kernel_version` in its result payload (standalone fallback: derive it locally if the file is missing).
 - **DV created:** vstorm lists DataVolumes in batch namespaces (and any with `batch-id`) and adds `dv_created_at` (earliest), `dv_created` (list with `role`, `ready_at`, `phase`), and `vm_dv_created` / `vm_data_dv_created` (per-VM root / data DV create times) to the host **manifest**.
 - **Base DV (import):** when the create path uses `{basename}-base`, the manifest also includes batch-level `base_dv_created_at` / `base_dv_ready_at` / `base_dv_bound_at` (and a `base_dv` list). These are distinct from per-VM clone `dv_*`.
 - **VolumeSnapshot:** with snapshot cloning, `snapshot_created_at` / `snapshot_ready_at` (and a `snapshots` list) are posted from VolumeSnapshot `creationTimestamp` and Ready condition.
@@ -341,6 +342,8 @@ One completed workload invocation (one fio job). Timing: UTC ISO-8601 with expli
   "job_name": "job1",
   "cpu_count": 4,
   "mem_total_kb": 8165432,
+  "os_release": "Red Hat Enterprise Linux 9.9 (Plow)",
+  "kernel_version": "5.14.0-427.13.1.el9_4.x86_64",
   "fio_command": ["fio", "--name=job1", "..."],
   "fio_rc": 0,
   "fio_group_reporting": { "fio version": "...", "jobs": [] },
@@ -362,6 +365,7 @@ One completed workload invocation (one fio job). Timing: UTC ISO-8601 with expli
 | `reported_at` | payload build time for POST (UTC) |
 | `boot_timestamp` / `service_start` | guest boot / service start (UTC) |
 | `cycle` | Sequence number of this invocation on the guest (`jobN`) — not the record type |
+| `os_release` / `kernel_version` | Guest OS `PRETTY_NAME` (`/etc/os-release`) / `uname -r`, read from the shared boot-time system-info file (see Boot timestamp) |
 
 Failed fio jobs still POST as `result` (with `status` / `fio_rc`). Unreachable collector → spool under `$FIO_DIRECTORY/results/pending/` (default `/root/data/results/pending/`); optional `record_type: "error"` / `status: "post_error"`.
 
@@ -539,7 +543,7 @@ derived duration columns.
 
 ### 3. VM detail
 
-- Identity: hostname, CPU/RAM, boot timestamp when known.
+- Identity: hostname, CPU/RAM, OS/kernel, boot timestamp when known.
 - **Cycles table:** cycle number, timing, fio_rc, IOPS/BW, status; click → payload view. Error/event records (e.g. a `setup_error`) appear here too but are **not** labelled "cycle N". **Download results (JSON)** saves this VM's result payloads as NDJSON (`GET …/results?export=1&record_type=result&vm=`).
 
 ### 4. Cycle / payload view

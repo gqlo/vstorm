@@ -431,6 +431,8 @@ class Store:
                     boot_timestamp_unix INTEGER,
                     cpu_count INTEGER,
                     mem_total_kb INTEGER,
+                    os_release TEXT,
+                    kernel_version TEXT,
                     fio_rc INTEGER,
                     status TEXT,
                     error_message TEXT,
@@ -498,6 +500,10 @@ class Store:
         if "metrics_json" not in cols:
             self._conn.execute("ALTER TABLE results ADD COLUMN metrics_json TEXT")
             self._backfill_results_metrics_json()
+        if "os_release" not in cols:
+            self._conn.execute("ALTER TABLE results ADD COLUMN os_release TEXT")
+        if "kernel_version" not in cols:
+            self._conn.execute("ALTER TABLE results ADD COLUMN kernel_version TEXT")
         batch_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(batches)")}
         # List-view metadata (avoid loading full manifest JSON on GET /v1/batches).
         if "api_server" not in batch_cols:
@@ -679,9 +685,10 @@ class Store:
                 INSERT INTO results (
                     result_id, batch_id, source, workload_kind, record_type, hostname, vm_name,
                     cycle, started_at, stopped_at, reported_at, boot_timestamp_unix,
-                    cpu_count, mem_total_kb, fio_rc, status, error_message, iops, bw_bytes, lat_ns,
+                    cpu_count, mem_total_kb, os_release, kernel_version,
+                    fio_rc, status, error_message, iops, bw_bytes, lat_ns,
                     rc, metrics_json, fingerprint, file_path, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     result_id,
@@ -700,6 +707,8 @@ class Store:
                     int(payload["mem_total_kb"])
                     if payload.get("mem_total_kb") is not None
                     else None,
+                    payload.get("os_release"),
+                    payload.get("kernel_version"),
                     int(payload["fio_rc"]) if payload.get("fio_rc") is not None else None,
                     status,
                     error_message,
@@ -2578,6 +2587,8 @@ class Store:
                     "data_pvc_bound_at_unix": None,
                     "cpu_count": None,
                     "mem_total_kb": None,
+                    "os_release": None,
+                    "kernel_version": None,
                     "hostname": None,
                 }
 
@@ -2597,6 +2608,8 @@ class Store:
                     "boot_timestamp_unix": None,
                     "cpu_count": None,
                     "mem_total_kb": None,
+                    "os_release": None,
+                    "kernel_version": None,
                     "hostname": None,
                 }
 
@@ -2622,6 +2635,8 @@ class Store:
                 "boot_timestamp_unix": None,
                 "cpu_count": None,
                 "mem_total_kb": None,
+                "os_release": None,
+                "kernel_version": None,
                 "hostname": None,
             }
             cur["cycle_count"] = int(cur["cycle_count"]) + 1
@@ -2632,6 +2647,10 @@ class Store:
             cur["cpu_count"] = r["cpu_count"] if r["cpu_count"] is not None else cur.get("cpu_count")
             cur["mem_total_kb"] = (
                 r["mem_total_kb"] if r["mem_total_kb"] is not None else cur.get("mem_total_kb")
+            )
+            cur["os_release"] = r["os_release"] if r["os_release"] is not None else cur.get("os_release")
+            cur["kernel_version"] = (
+                r["kernel_version"] if r["kernel_version"] is not None else cur.get("kernel_version")
             )
             cur["last_stopped_at"] = r["stopped_at"] or r["started_at"] or cur.get(
                 "last_stopped_at"
@@ -2666,6 +2685,8 @@ class Store:
                 "boot_timestamp_unix": None,
                 "cpu_count": None,
                 "mem_total_kb": None,
+                "os_release": None,
+                "kernel_version": None,
                 "hostname": None,
             }
             cur["hostname"] = r["hostname"] or cur.get("hostname")
@@ -2841,6 +2862,10 @@ class Store:
                     identity["cpu_count"] = r["cpu_count"]
                 if identity.get("mem_total_kb") is None and r["mem_total_kb"] is not None:
                     identity["mem_total_kb"] = r["mem_total_kb"]
+                if not identity.get("os_release") and r["os_release"]:
+                    identity["os_release"] = r["os_release"]
+                if not identity.get("kernel_version") and r["kernel_version"]:
+                    identity["kernel_version"] = r["kernel_version"]
                 if not identity.get("boot_timestamp_unix") and r["boot_timestamp_unix"]:
                     identity["boot_timestamp_unix"] = r["boot_timestamp_unix"]
                 metrics: dict[str, float] = {}

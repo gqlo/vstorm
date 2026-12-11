@@ -287,7 +287,7 @@ time, reusing the existing indent/substitution machinery:
 
 ```yaml
 write_files:
-  - path: /opt/hammerdb/build.tcl
+  - path: /opt/cloudinit-hammerdb/build.tcl
     permissions: '0644'
     content: |
       {HAMMERDB_BUILD_TCL}
