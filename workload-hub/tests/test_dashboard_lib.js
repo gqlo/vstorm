@@ -629,31 +629,6 @@ describe("boot durations and CSV", () => {
   });
 });
 
-describe("histogramBins", () => {
-  it("returns empty for no values", () => {
-    assert.deepEqual(lib.histogramBins([]), {
-      labels: [],
-      counts: [],
-      edges: [],
-    });
-  });
-
-  it("bins identical values into one bar", () => {
-    const { labels, counts } = lib.histogramBins([10, 10, 10]);
-    assert.equal(labels.length, 1);
-    assert.deepEqual(counts, [3]);
-  });
-
-  it("places values into multiple bins", () => {
-    const { counts, edges } = lib.histogramBins([10, 20, 30, 40], {
-      maxBins: 4,
-      minWidth: 5,
-    });
-    assert.ok(counts.reduce((a, b) => a + b, 0) === 4);
-    assert.ok(edges.length === counts.length + 1);
-  });
-});
-
 describe("pagination", () => {
   it("defaults to 100 rows per page", () => {
     assert.equal(lib.DEFAULT_PAGE_SIZE, 100);

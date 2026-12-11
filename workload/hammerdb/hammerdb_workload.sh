@@ -45,8 +45,8 @@ PGDATA="${PGDATA:-/var/lib/pgsql/data}"
 MYSQL_DATADIR="${MYSQL_DATADIR:-/var/lib/mysql}"
 MARIADB_DATADIR="${MARIADB_DATADIR:-/var/lib/mysql}"
 HDB_MYSQL_CNF_DIR="${HDB_MYSQL_CNF_DIR:-/etc/my.cnf.d}"
-HDB_BUILD_TCL="${HDB_BUILD_TCL:-/opt/hammerdb/build.tcl}"
-HDB_RUN_TCL="${HDB_RUN_TCL:-/opt/hammerdb/run.tcl}"
+HDB_BUILD_TCL="${HDB_BUILD_TCL:-/opt/cloudinit-hammerdb/build.tcl}"
+HDB_RUN_TCL="${HDB_RUN_TCL:-/opt/cloudinit-hammerdb/run.tcl}"
 BUILD_MARKER="${HDB_BUILD_MARKER:-/var/lib/vstorm-hammerdb-build.done}"
 HDB_BUILD_LOG="${HDB_BUILD_LOG:-/root/hammerdb-build.log}"
 HDB_RESULT_TXT="${HDB_RESULT_TXT:-/root/hammerdb-result.txt}"
@@ -125,6 +125,25 @@ while IFS=',' read -r _bu _bt || [[ -n "${_bu:-}" ]]; do
     fi
 done < "$BOOT_TIMESTAMP_FILE"
 [[ -n "$BOOT_TIMESTAMP_UNIX" ]] || BOOT_TIMESTAMP_UNIX="$SERVICE_START_UNIX"
+
+# OS/kernel identity is written once at boot by vstorm-boot-timestamp.service
+# (/root/vstorm-system-info.txt); annotate result payloads with it (standalone
+# fallback: derive it here if missing).
+SYSTEM_INFO_FILE="${RESULT_SYSTEM_INFO_FILE:-/root/vstorm-system-info.txt}"
+if [[ ! -f "$SYSTEM_INFO_FILE" ]]; then
+    _os_release=$(. /etc/os-release 2>/dev/null; printf '%s' "${PRETTY_NAME:-unknown}")
+    _kernel_version=$(uname -r 2>/dev/null || echo unknown)
+    if ! mkdir -p "$(dirname "$SYSTEM_INFO_FILE")" 2>/dev/null \
+        || ! printf 'OS_RELEASE=%s\nKERNEL_VERSION=%s\n' "$_os_release" "$_kernel_version" > "$SYSTEM_INFO_FILE"; then
+        SYSTEM_INFO_FILE="${HDB_RESULTS_DIR}/vstorm-system-info.txt"
+        mkdir -p "$(dirname "$SYSTEM_INFO_FILE")"
+        printf 'OS_RELEASE=%s\nKERNEL_VERSION=%s\n' "$_os_release" "$_kernel_version" > "$SYSTEM_INFO_FILE"
+    fi
+fi
+OS_RELEASE=$(sed -n 's/^OS_RELEASE=//p' "$SYSTEM_INFO_FILE" | tail -1)
+KERNEL_VERSION=$(sed -n 's/^KERNEL_VERSION=//p' "$SYSTEM_INFO_FILE" | tail -1)
+[[ -n "$OS_RELEASE" ]] || OS_RELEASE=unknown
+[[ -n "$KERNEL_VERSION" ]] || KERNEL_VERSION=$(uname -r 2>/dev/null || echo unknown)
 
 # POST a payload file to the collector with retry. Mirrors workload/fio/fio_workload.sh.
 _post_payload_file() {
@@ -251,7 +270,7 @@ report_result() {
         "$cpu_count" "$mem_total_kb" "$run_rc" \
         "$nopm" "$tpm" \
         "$HDB_DB" "$HDB_WAREHOUSES" "$HDB_VU" "$HDB_RAMPUP" "$HDB_DURATION" \
-        "$JOB_NAME" <<'PY'
+        "$JOB_NAME" "$OS_RELEASE" "$KERNEL_VERSION" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
 
@@ -281,6 +300,7 @@ cpu_count, mem_total_kb, run_rc = map(parse_unix, sys.argv[11:14])
 nopm, tpm = parse_int(sys.argv[14]), parse_int(sys.argv[15])
 db, warehouses, vu, rampup, duration = sys.argv[16:21]
 job_name = sys.argv[21]
+os_release, kernel_version = sys.argv[22], sys.argv[23]
 status = os.environ.get("RESULT_STATUS") or "ok"
 error_message = os.environ.get("RESULT_ERROR_MESSAGE") or ""
 
@@ -315,6 +335,8 @@ payload = {
     "job_name": job_name,
     "cpu_count": cpu_count,
     "mem_total_kb": mem_total_kb,
+    "os_release": os_release or None,
+    "kernel_version": kernel_version or None,
     "hdb_rc": run_rc,
     "nopm": nopm,
     "tpm": tpm,

@@ -109,6 +109,9 @@ _hdb_prepare() {
     export HDB_RESULT_TXT="$_HDB_WORK/result.txt"
     export HDB_RESULTS_DIR="$_HDB_WORK/results"
     export RESULT_TIMESTAMP_FILE="$_HDB_WORK/timestamp.txt"
+    # Isolate from any real /root/vstorm-system-info.txt so os_release/kernel_version
+    # assertions don't depend on stale host state.
+    export RESULT_SYSTEM_INFO_FILE="$_HDB_WORK/vstorm-system-info.txt"
     export HDB_RAMPUP=0 HDB_DURATION=0 HDB_WAREHOUSES=1 HDB_VU=1
     # Clean slate: a test opts into the data-disk path by exporting these itself.
     unset RESULT_SERVER_URL HDB_DATA_DISK VSTORM_DATA_DISK
@@ -139,8 +142,8 @@ _hdb_cleanup() {
 
 @test "HDB: vstorm splices scripts, tcl, and unit into userdata byte-for-byte" {
     assert_spliced_matches "$YAML" "path: /opt/hammerdb_workload.sh" "$SCRIPT"
-    assert_spliced_matches "$YAML" "path: /opt/hammerdb/build.tcl" "$BUILD_TCL"
-    assert_spliced_matches "$YAML" "path: /opt/hammerdb/run.tcl" "$RUN_TCL"
+    assert_spliced_matches "$YAML" "path: /opt/cloudinit-hammerdb/build.tcl" "$BUILD_TCL"
+    assert_spliced_matches "$YAML" "path: /opt/cloudinit-hammerdb/run.tcl" "$RUN_TCL"
     assert_spliced_matches "$YAML" "path: /etc/systemd/system/hammerdb-workload.service" "$SERVICE"
 }
 
@@ -245,12 +248,33 @@ _hdb_cleanup() {
     grep -q '"batch_id": "hdbtest"' "$payload"
     grep -q '"nopm": 12345' "$payload"
     grep -q '"tpm": 67890' "$payload"
+    grep -qF "\"kernel_version\": \"$(uname -r)\"" "$payload"
+    grep -qE '"os_release": "[^"]+"' "$payload"
     # The generated hdb_*.json report is embedded as a non-null object.
     grep -q '"hammerdb_report": {' "$payload"
     grep -q '"jobid": "ABC123DEF"' "$payload"
     # Spooled under a unique per-run name, not the shared JOB_NAME path.
     [[ -n "$(ls "$HDB_RESULTS_DIR"/pending/*.json 2>/dev/null)" ]]
     [[ ! -f "$HDB_RESULTS_DIR/pending/tproc-c-payload.json" ]]
+    _hdb_cleanup
+}
+
+@test "HDB: reads OS release and kernel version from an existing system info file" {
+    _hdb_prepare
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
+    export VSTORM_BATCH_ID="hdbsysinfo"
+    export RESULT_RETRY=1 RESULT_TIMEOUT=1
+    export RESULT_SYSTEM_INFO_FILE="$_HDB_WORK/vstorm-system-info.txt"
+    # Pre-seed as vstorm-boot-timestamp.service would at boot, with values that
+    # cannot match the real host, proving the script reads the file instead of
+    # re-deriving via /etc/os-release / uname -r.
+    printf 'OS_RELEASE=Fake Linux 9 (Test)\nKERNEL_VERSION=9.9.9-fake\n' > "$RESULT_SYSTEM_INFO_FILE"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    local payload="$HDB_RESULTS_DIR/tproc-c-payload.json"
+    [[ -f "$payload" ]]
+    grep -qF '"os_release": "Fake Linux 9 (Test)"' "$payload"
+    grep -qF '"kernel_version": "9.9.9-fake"' "$payload"
     _hdb_cleanup
 }
 

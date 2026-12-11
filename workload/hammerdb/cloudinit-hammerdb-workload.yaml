@@ -11,13 +11,13 @@ chpasswd:
 
 write_files:
   # TPROC-C schema build script — vstorm splices in workload/hammerdb/build.tcl
-  - path: /opt/hammerdb/build.tcl
+  - path: /opt/cloudinit-hammerdb/build.tcl
     permissions: '0644'
     content: |
       {HAMMERDB_BUILD_TCL}
 
   # TPROC-C timed run script — vstorm splices in workload/hammerdb/run.tcl
-  - path: /opt/hammerdb/run.tcl
+  - path: /opt/cloudinit-hammerdb/run.tcl
     permissions: '0644'
     content: |
       {HAMMERDB_RUN_TCL}

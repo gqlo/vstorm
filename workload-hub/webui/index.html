@@ -3,19 +3,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>vstorm workload results</title>
-  <link rel="stylesheet" href="style.css?v=12" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"
-          integrity="sha384-9nhczxUqK87bcKHh20fSQcTGD4qq5GhayNYSYWqwBkINBhOfQLg/P5HG5lF1urn4"
-          crossorigin="anonymous"
-          defer></script>
+  <title>vstorm workload hub</title>
+  <link rel="stylesheet" href="style.css?v=13" />
   <script src="dashboard-lib.js?v=18" defer></script>
-  <script src="app.js?v=48" defer></script>
+  <script src="app.js?v=49" defer></script>
 </head>
 <body>
   <header class="top">
     <div class="top-row">
-      <a class="brand-title" href="#/runs">vstorm workload results</a>
+      <a class="brand-title" href="#/runs">vstorm workload hub</a>
       <div class="top-actions">
         <label class="api-base" title="Collector API origin. Empty = same origin as this page. Default is the PerfScale lab collector.">
           <span>API</span>
@@ -32,7 +28,7 @@
         </label>
       </div>
     </div>
-    <p class="brand-desc">Collect and browse batch VM create / boot / workload timings from <a href="https://github.com/gqlo/vstorm" target="_blank" rel="noopener noreferrer">vstorm</a> (spawn VMs in a batch on OpenShift Virtualization). All timestamps are UTC.</p>
+    <p class="brand-desc">Collector and dashboard for VM batches launched by <a href="https://github.com/gqlo/vstorm" target="_blank" rel="noopener noreferrer">vstorm</a> on OpenShift Virtualization — browse create → boot → workload timings and benchmark results (fio, HammerDB, …) per batch and VM. All timestamps are UTC.</p>
   </header>
   <nav id="crumbs" class="crumbs" aria-label="Breadcrumb"></nav>
   <main id="app" class="app">Loading…</main>

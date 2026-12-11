@@ -30,7 +30,7 @@ Dashboard is browse-first (batches → VMs → results → payload). No run-once
 
 - **Pass fio / workload knobs once at VM create** (`vstorm --env`); guest runs a single job with those params.
 - After the job completes, POST structured JSON (metrics + identity) to a collector **once**.
-- Dashboard home: **list of vstorm batches**, each with a **VM status summary**; drill into VMs and payloads; create→boot histogram; archive/notes/delete.
+- Dashboard home: **list of vstorm batches**, each with a **VM status summary**; drill into VMs and payloads; archive/delete (notes/label via `PATCH /v1/batches/{id}`, no in-page editor).
 - From **vstorm on the host**, once per run, POST a **manifest** (inventory + sizing + cmdline); join guest results on `batch_id`.
 - Work for **fio first**, but keep the result schema workload-agnostic (`workload_kind` on results).
 
@@ -184,6 +184,7 @@ Shared across **all** workload cloud-inits via `vstorm-boot-timestamp.service` (
 - **File:** `/root/timestamp.txt` (override with `RESULT_TIMESTAMP_FILE`). Append on each oneshot run / reboot. **First numeric unix field** = boot (non-numeric header lines are skipped). Data lines: `unix_utc, YYYY-MM-DDTHH:MM:SSZ` (UTC).
 - **Collector:** when `RESULT_SERVER_URL` and `VSTORM_BATCH_ID` are set, the unit POSTs a `record_type: "heartbeat"` / `workload_kind: "boot"` payload with `boot_timestamp`. The dashboard indexes that for create→boot charts/CSV even when no fio (or other) **result** has arrived yet.
 - **Fio:** still embeds `boot_timestamp` on its result POST (reads the same file; does not own the write). Other profiles (stress-ng, dirty-mem, default) rely on the boot heartbeat for collector boot times.
+- **System info:** the same unit also writes `/root/vstorm-system-info.txt` (override with `RESULT_SYSTEM_INFO_FILE`) once at boot: `OS_RELEASE=<PRETTY_NAME>` / `KERNEL_VERSION=<uname -r>`. Every workload's `report_result` reads it and embeds `os_release` / `kernel_version` in its result payload (standalone fallback: derive it locally if the file is missing).
 - **DV created:** vstorm lists DataVolumes in batch namespaces (and any with `batch-id`) and adds `dv_created_at` (earliest), `dv_created` (list with `role`, `ready_at`, `phase`), and `vm_dv_created` / `vm_data_dv_created` (per-VM root / data DV create times) to the host **manifest**.
 - **Base DV (import):** when the create path uses `{basename}-base`, the manifest also includes batch-level `base_dv_created_at` / `base_dv_ready_at` / `base_dv_bound_at` (and a `base_dv` list). These are distinct from per-VM clone `dv_*`.
 - **VolumeSnapshot:** with snapshot cloning, `snapshot_created_at` / `snapshot_ready_at` (and a `snapshots` list) are posted from VolumeSnapshot `creationTimestamp` and Ready condition.
@@ -341,6 +342,8 @@ One completed workload invocation (one fio job). Timing: UTC ISO-8601 with expli
   "job_name": "job1",
   "cpu_count": 4,
   "mem_total_kb": 8165432,
+  "os_release": "Red Hat Enterprise Linux 9.9 (Plow)",
+  "kernel_version": "5.14.0-427.13.1.el9_4.x86_64",
   "fio_command": ["fio", "--name=job1", "..."],
   "fio_rc": 0,
   "fio_group_reporting": { "fio version": "...", "jobs": [] },
@@ -362,6 +365,7 @@ One completed workload invocation (one fio job). Timing: UTC ISO-8601 with expli
 | `reported_at` | payload build time for POST (UTC) |
 | `boot_timestamp` / `service_start` | guest boot / service start (UTC) |
 | `cycle` | Sequence number of this invocation on the guest (`jobN`) — not the record type |
+| `os_release` / `kernel_version` | Guest OS `PRETTY_NAME` (`/etc/os-release`) / `uname -r`, read from the shared boot-time system-info file (see Boot timestamp) |
 
 Failed fio jobs still POST as `result` (with `status` / `fio_rc`). Unreachable collector → spool under `$FIO_DIRECTORY/results/pending/` (default `/root/data/results/pending/`); optional `record_type: "error"` / `status: "post_error"`.
 
@@ -450,7 +454,6 @@ Primary UX: **see every vstorm run**, skim **how many VMs are doing what**, dril
   Run detail
       |-- VM status + manifest / guest env (launch params)
       |-- VM table (status / mode / cycles)
-      |-- boot-time histogram (create → guest boot)
       |
       | click VM
       v
@@ -484,7 +487,6 @@ The home page is a **list of batches created by vstorm** — one row per `batch_
 Everything for one vstorm batch on one page.
 
 **Summary (top):** batch id, basename, fingerprint/cloud-init,
-**boot time avg / min / max** (create → guest boot) with
 **Download detailed object creation timestamps**, and **VMs / Namespaces / DVs / PVCs**
 counts (from manifest `total_vms` / `total_namespaces` and `dv_created` / `pvc_created`
 lists). Summary also shows **Batch started** plus VM/namespace/DV/PVC counts.
@@ -511,7 +513,7 @@ Example: `10 created · 8 contacted · 8 VMI running · 2 workload running · 4 
 
 **Batch-wide controls:** not shown in the UI. Set `WORKLOAD_RUN_MODE` at create, or call `POST /v1/batches/{id}/policy` from a script if needed.
 
-**vstorm metadata panel:** API server, worker/master node counts, `oc version`, namespaces, cmdline, **guest_env (FIO launch params)**, storage, notes/label — from `record_type: "manifest"`. Button: **View manifest**. Archive / Delete.
+**vstorm metadata panel:** API server, worker/master node counts, `oc version`, namespaces, cmdline, **guest_env (FIO launch params)**, storage — from `record_type: "manifest"`. Button: **View manifest**. Archive / Delete. (Notes/label are set via `PATCH /v1/batches/{id}`; not shown in this panel.)
 
 **VMs table:** paginated at **100 rows / page** (First / Prev / Next / Last). Same
 controls on Timestamps tables and the VM Cycles table when there are more than 100 rows.
@@ -527,19 +529,11 @@ controls on Timestamps tables and the VM Cycles table when there are more than 1
 | Boot | Boot timestamp when known |
 
 Base DV / VolumeSnapshot absolute timestamps remain in the Timestamps / CSV views
-(not on the run summary or VMs table).
-
-**Charts:** histogram of **DV create → guest boot** duration (per-VM or batch
-`dv_created_at` from the manifest, falling back to batch `started_at`) to per-VM
-`boot_timestamp`, with min / avg / max. CSV download includes absolute UTC timestamps
-(`base_dv_*`, `snapshot_*`, `dv_created_at_utc`, `dv_ready_at_utc`, `pvc_created_at_utc`,
-`pvc_bound_at_utc`, `data_dv_created_at_utc`, `data_dv_ready_at_utc`,
-`data_pvc_created_at_utc`, `data_pvc_bound_at_utc`, `boot_timestamp_utc`, etc.), not
-derived duration columns.
+(not on the run summary or VMs table; see Boot timestamp above for the full CSV column list).
 
 ### 3. VM detail
 
-- Identity: hostname, CPU/RAM, boot timestamp when known.
+- Identity: hostname, CPU/RAM, OS/kernel, boot timestamp when known.
 - **Cycles table:** cycle number, timing, fio_rc, IOPS/BW, status; click → payload view. Error/event records (e.g. a `setup_error`) appear here too but are **not** labelled "cycle N". **Download results (JSON)** saves this VM's result payloads as NDJSON (`GET …/results?export=1&record_type=result&vm=`).
 
 ### 4. Cycle / payload view
@@ -560,7 +554,7 @@ derived duration columns.
 
 ### Manage (non-control)
 
-- Archive / unarchive, notes, label, delete run (confirm).
+- Archive / unarchive, delete run (confirm). Notes/label are set via `PATCH /v1/batches/{id}` (no in-page editor).
 
 ### Browse UX rules
 

@@ -431,6 +431,8 @@ class Store:
                     boot_timestamp_unix INTEGER,
                     cpu_count INTEGER,
                     mem_total_kb INTEGER,
+                    os_release TEXT,
+                    kernel_version TEXT,
                     fio_rc INTEGER,
                     status TEXT,
                     error_message TEXT,
@@ -498,6 +500,10 @@ class Store:
         if "metrics_json" not in cols:
             self._conn.execute("ALTER TABLE results ADD COLUMN metrics_json TEXT")
             self._backfill_results_metrics_json()
+        if "os_release" not in cols:
+            self._conn.execute("ALTER TABLE results ADD COLUMN os_release TEXT")
+        if "kernel_version" not in cols:
+            self._conn.execute("ALTER TABLE results ADD COLUMN kernel_version TEXT")
         batch_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(batches)")}
         # List-view metadata (avoid loading full manifest JSON on GET /v1/batches).
         if "api_server" not in batch_cols:
@@ -679,9 +685,10 @@ class Store:
                 INSERT INTO results (
                     result_id, batch_id, source, workload_kind, record_type, hostname, vm_name,
                     cycle, started_at, stopped_at, reported_at, boot_timestamp_unix,
-                    cpu_count, mem_total_kb, fio_rc, status, error_message, iops, bw_bytes, lat_ns,
+                    cpu_count, mem_total_kb, os_release, kernel_version,
+                    fio_rc, status, error_message, iops, bw_bytes, lat_ns,
                     rc, metrics_json, fingerprint, file_path, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     result_id,
@@ -700,6 +707,8 @@ class Store:
                     int(payload["mem_total_kb"])
                     if payload.get("mem_total_kb") is not None
                     else None,
+                    payload.get("os_release"),
+                    payload.get("kernel_version"),
                     int(payload["fio_rc"]) if payload.get("fio_rc") is not None else None,
                     status,
                     error_message,
@@ -2066,7 +2075,7 @@ class Store:
         api = meta.get("api_server") or _payload_api_server(summary_payload)
         if isinstance(api, str):
             api = api.strip() or None
-        # Keep summary tiny: no per-VM boot stubs. Chart + stats load via /boot-chart.
+        # Keep summary tiny: no per-VM boot stubs (those load via the paginated VMs list).
         out = {
             **meta,
             **stats,
@@ -2086,146 +2095,6 @@ class Store:
         out.pop("namespaces_json", None)
         out.pop("summary_json", None)
         return out
-
-    def boot_chart(
-        self, batch_id: str, *, include_samples: bool = True
-    ) -> dict[str, Any] | None:
-        """Boot-duration samples/stats for the batch detail chart."""
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM batches WHERE batch_id = ?", (batch_id,)
-            ).fetchone()
-            if not row:
-                any_res = self._conn.execute(
-                    "SELECT 1 FROM results WHERE batch_id = ? LIMIT 1", (batch_id,)
-                ).fetchone()
-                if not any_res:
-                    return None
-                meta: dict[str, Any] = {
-                    "batch_id": batch_id,
-                    "started_at": None,
-                    "summary_json": None,
-                    "batch_result_id": None,
-                }
-            else:
-                meta = dict(row)
-            summary_payload = self._load_summary_payload(meta)
-            timing = self._batch_timing_fields(summary_payload)
-            return self._boot_chart_data(
-                batch_id,
-                timing.get("dv_created_at"),
-                meta.get("started_at"),
-                include_samples=include_samples,
-            )
-
-    def _boot_chart_data(
-        self,
-        batch_id: str,
-        batch_dv_created_at: int | None,
-        batch_started_at: int | None,
-        *,
-        include_samples: bool,
-    ) -> dict[str, Any]:
-        stubs = self._boot_vm_stubs(batch_id, batch_dv_created_at)
-        has_per_vm_dv = any(v.get("dv_created_at_unix") is not None for v in stubs)
-        samples: list[dict[str, Any]] = []
-        for v in stubs:
-            boot = v.get("boot_timestamp_unix")
-            if boot is None:
-                continue
-            anchor = v.get("dv_created_at_unix")
-            if anchor is None:
-                if has_per_vm_dv:
-                    continue
-                anchor = batch_dv_created_at
-            if anchor is None:
-                anchor = batch_started_at
-            if anchor is None:
-                continue
-            seconds = int(boot) - int(anchor)
-            if seconds < 0:
-                continue
-            samples.append({"vm_name": v["vm_name"], "seconds": seconds})
-        if not samples:
-            return {
-                "count": 0,
-                "min_s": None,
-                "avg_s": None,
-                "max_s": None,
-                "label": "Boot time",
-                "samples": [] if include_samples else None,
-            }
-        secs = [s["seconds"] for s in samples]
-        label = (
-            "DV→boot"
-            if batch_dv_created_at is not None
-            or any(v.get("dv_created_at_unix") is not None for v in stubs)
-            else "Boot time"
-        )
-        return {
-            "count": len(secs),
-            "min_s": min(secs),
-            "avg_s": statistics.mean(secs),
-            "max_s": max(secs),
-            "label": label,
-            "samples": samples if include_samples else None,
-        }
-
-    def _boot_vm_stubs(
-        self, batch_id: str, batch_dv_created_at: int | None
-    ) -> list[dict[str, Any]]:
-        """Minimal VM dicts for boot histogram / summary (no full inventory)."""
-        self._ensure_batch_vm_index(batch_id)
-        boots: dict[str, int] = {}
-        for r in self._conn.execute(
-            """
-            SELECT COALESCE(vm_name, hostname) AS name, boot_timestamp_unix
-            FROM results
-            WHERE batch_id = ?
-              AND boot_timestamp_unix IS NOT NULL
-              AND COALESCE(vm_name, hostname) IS NOT NULL
-            ORDER BY reported_at ASC, created_at ASC
-            """,
-            (batch_id,),
-        ):
-            name = r["name"]
-            if name and name not in boots:
-                boots[name] = int(r["boot_timestamp_unix"])
-
-        stubs: list[dict[str, Any]] = []
-        for row in self._conn.execute(
-            """
-            SELECT vm_name, dv_created_at
-            FROM batch_vms
-            WHERE batch_id = ?
-            ORDER BY vm_name
-            """,
-            (batch_id,),
-        ):
-            name = row["vm_name"]
-            boot = boots.get(name)
-            if boot is None:
-                continue
-            stubs.append(
-                {
-                    "vm_name": name,
-                    "boot_timestamp_unix": boot,
-                    "dv_created_at_unix": row["dv_created_at"],
-                }
-            )
-        # Boots for VMs not in index yet
-        indexed = {s["vm_name"] for s in stubs}
-        for name, boot in boots.items():
-            if name in indexed:
-                continue
-            stubs.append(
-                {
-                    "vm_name": name,
-                    "boot_timestamp_unix": boot,
-                    "dv_created_at_unix": None,
-                }
-            )
-        return stubs
 
     def _replace_batch_vms(self, batch_id: str, payload: dict[str, Any]) -> None:
         """Replace per-VM index rows from a manifest payload (caller holds lock)."""
@@ -2578,6 +2447,8 @@ class Store:
                     "data_pvc_bound_at_unix": None,
                     "cpu_count": None,
                     "mem_total_kb": None,
+                    "os_release": None,
+                    "kernel_version": None,
                     "hostname": None,
                 }
 
@@ -2597,6 +2468,8 @@ class Store:
                     "boot_timestamp_unix": None,
                     "cpu_count": None,
                     "mem_total_kb": None,
+                    "os_release": None,
+                    "kernel_version": None,
                     "hostname": None,
                 }
 
@@ -2622,6 +2495,8 @@ class Store:
                 "boot_timestamp_unix": None,
                 "cpu_count": None,
                 "mem_total_kb": None,
+                "os_release": None,
+                "kernel_version": None,
                 "hostname": None,
             }
             cur["cycle_count"] = int(cur["cycle_count"]) + 1
@@ -2632,6 +2507,10 @@ class Store:
             cur["cpu_count"] = r["cpu_count"] if r["cpu_count"] is not None else cur.get("cpu_count")
             cur["mem_total_kb"] = (
                 r["mem_total_kb"] if r["mem_total_kb"] is not None else cur.get("mem_total_kb")
+            )
+            cur["os_release"] = r["os_release"] if r["os_release"] is not None else cur.get("os_release")
+            cur["kernel_version"] = (
+                r["kernel_version"] if r["kernel_version"] is not None else cur.get("kernel_version")
             )
             cur["last_stopped_at"] = r["stopped_at"] or r["started_at"] or cur.get(
                 "last_stopped_at"
@@ -2666,6 +2545,8 @@ class Store:
                 "boot_timestamp_unix": None,
                 "cpu_count": None,
                 "mem_total_kb": None,
+                "os_release": None,
+                "kernel_version": None,
                 "hostname": None,
             }
             cur["hostname"] = r["hostname"] or cur.get("hostname")
@@ -2841,6 +2722,10 @@ class Store:
                     identity["cpu_count"] = r["cpu_count"]
                 if identity.get("mem_total_kb") is None and r["mem_total_kb"] is not None:
                     identity["mem_total_kb"] = r["mem_total_kb"]
+                if not identity.get("os_release") and r["os_release"]:
+                    identity["os_release"] = r["os_release"]
+                if not identity.get("kernel_version") and r["kernel_version"]:
+                    identity["kernel_version"] = r["kernel_version"]
                 if not identity.get("boot_timestamp_unix") and r["boot_timestamp_unix"]:
                     identity["boot_timestamp_unix"] = r["boot_timestamp_unix"]
                 metrics: dict[str, float] = {}
@@ -3468,15 +3353,6 @@ def make_handler(app: App):
             if m:
                 view = (qs.get("view") or ["full"])[0] or "full"
                 detail = app.store.get_batch(m.group(1), view=str(view))
-                if detail is None:
-                    self._json(404, {"error": "batch not found"})
-                    return
-                self._json(200, detail)
-                return
-
-            m = re.fullmatch(r"/v1/batches/([^/]+)/boot-chart", path)
-            if m:
-                detail = app.store.boot_chart(m.group(1), include_samples=True)
                 if detail is None:
                     self._json(404, {"error": "batch not found"})
                     return
