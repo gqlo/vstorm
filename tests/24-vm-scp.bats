@@ -109,6 +109,15 @@ teardown() {
     [[ "$(wc -l < "$MOCK_SCP_LOG")" -eq 1 ]]
 }
 
+@test "SCP: upload prefixes a dash-leading local filename with ./" {
+    printf 'hi\n' > "$SCP_WORK/-file.txt"
+    local abs_script
+    abs_script=$(cd "$(dirname "$SCRIPT")" && pwd)/$(basename "$SCRIPT")
+    run bash -c "cd '$SCP_WORK' && bash '$abs_script' my-vm myns -file.txt /tmp/file.txt"
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$MOCK_SCP_LOG")" == *" ./-file.txt root@vmi/my-vm:/tmp/file.txt"* ]]
+}
+
 @test "SCP: upload of a missing local path fails before virtctl runs" {
     run bash "$SCRIPT" my-vm myns "$SCP_WORK/nope.txt" /tmp/nope.txt
     [ "$status" -eq 1 ]
@@ -134,6 +143,14 @@ teardown() {
     run bash "$SCRIPT" my-vm myns :/tmp/file.txt
     [ "$status" -eq 0 ]
     [[ "$(cat "$MOCK_SCP_LOG")" == *"root@vmi/my-vm:/tmp/file.txt ."* ]]
+}
+
+@test "SCP: download prefixes a dash-leading local filename with ./" {
+    local abs_script
+    abs_script=$(cd "$(dirname "$SCRIPT")" && pwd)/$(basename "$SCRIPT")
+    run bash -c "cd '$SCP_WORK' && bash '$abs_script' my-vm myns :/tmp/file.txt -out.txt"
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$MOCK_SCP_LOG")" == *"root@vmi/my-vm:/tmp/file.txt ./-out.txt"* ]]
 }
 
 @test "SCP: a bare ':' remote path fails" {

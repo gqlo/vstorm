@@ -101,6 +101,9 @@ if [[ "$ARG3" == :* ]]; then
     if [[ -z "$REMOTE_PATH" ]]; then
         fatal "remote path required after ':'"
     fi
+    if [[ "$LOCAL_PATH" == -* ]]; then
+        LOCAL_PATH="./$LOCAL_PATH"
+    fi
     exec virtctl scp "${SCP_OPTS[@]}" \
         "$USER@vmi/$VM:$REMOTE_PATH" \
         "$LOCAL_PATH"
@@ -117,6 +120,10 @@ fi
 
 if [[ "$RECURSIVE" -eq 1 ]] && [[ ! -d "$LOCAL_PATH" ]]; then
     fatal "recursive copy requires a directory: $LOCAL_PATH"
+fi
+
+if [[ "$LOCAL_PATH" == -* ]]; then
+    LOCAL_PATH="./$LOCAL_PATH"
 fi
 
 exec virtctl scp "${SCP_OPTS[@]}" \
