@@ -140,6 +140,13 @@ def _hdb_payload(
 
 
 class TestHelpers(unittest.TestCase):
+    def test_merge_bound_ignores_none(self) -> None:
+        self.assertEqual(wr._merge_bound(min, 5, 3), 3)
+        self.assertEqual(wr._merge_bound(max, 5, 9), 9)
+        self.assertEqual(wr._merge_bound(max, 5, None), 5)
+        self.assertEqual(wr._merge_bound(min, None, 4), 4)
+        self.assertIsNone(wr._merge_bound(max, None, None))
+
     def test_normalize_record_type_aliases(self) -> None:
         self.assertEqual(wr._normalize_record_type("batch"), "manifest")
         self.assertEqual(wr._normalize_record_type("cycle"), "result")
@@ -826,6 +833,27 @@ class TestStoreIngest(unittest.TestCase):
             "SELECT COUNT(*) AS c FROM batch_vms WHERE batch_id = ?", ("multi2",)
         ).fetchone()["c"]
         self.assertEqual(count, 2)
+
+    def test_manifest_repost_without_stopped_at_keeps_stored_bounds(self) -> None:
+        base = {
+            "schema_version": 1,
+            "record_type": "manifest",
+            "source": "vstorm",
+            "batch_id": "bound1",
+            "basename": "fio-rhel9",
+            "total_vms": 1,
+            "vms": ["ns1/fio-rhel9-bound1-1"],
+            "reported_at": "2026-07-22T05:50:00Z",
+        }
+        self.store.ingest(
+            {**base, "started_at": "2026-07-22T05:48:00Z", "stopped_at": "2026-07-22T05:58:00Z"}
+        )
+        # Progress manifest: no stopped_at yet; must not raise TypeError.
+        self.store.ingest({**base, "started_at": "2026-07-22T05:49:00Z"})
+        batch = self.store.get_batch("bound1")
+        assert batch is not None
+        self.assertEqual(batch["started_at"], wr._payload_unix(base | {"s": "2026-07-22T05:48:00Z"}, "s"))
+        self.assertEqual(batch["stopped_at"], wr._payload_unix(base | {"s": "2026-07-22T05:58:00Z"}, "s"))
 
     def test_list_results_filter_includes_legacy_alias(self) -> None:
         self.store.ingest(_fio_payload(batch_id="f1", cycle=1))

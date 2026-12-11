@@ -85,6 +85,12 @@ def _payload_namespaces(bp: dict[str, Any] | None) -> list[str]:
     return [str(x) for x in bp["namespaces"] if x is not None and str(x).strip()]
 
 
+def _merge_bound(pick: Any, old: float | None, new: float | None) -> float | None:
+    """Combine a stored and incoming batch time bound, ignoring ``None`` on either side."""
+    vals = [v for v in (old, new) if v is not None]
+    return pick(vals) if vals else None
+
+
 def _merge_basename_subtotals(
     existing_json: str | None,
     basename: Any,
@@ -798,14 +804,12 @@ class Store:
                     len(merged_namespaces) if merged_namespaces else payload.get("total_namespaces")
                 )
                 # Span the whole batch (all basenames), not just the latest manifest.
-                if old and old["started_at"] is not None:
-                    merged_started_at = min(old["started_at"], started_at)
-                else:
-                    merged_started_at = started_at
-                if old and old["stopped_at"] is not None:
-                    merged_stopped_at = max(old["stopped_at"], stopped_at)
-                else:
-                    merged_stopped_at = stopped_at
+                merged_started_at = _merge_bound(
+                    min, old["started_at"] if old else None, started_at
+                )
+                merged_stopped_at = _merge_bound(
+                    max, old["stopped_at"] if old else None, stopped_at
+                )
                 self._conn.execute(
                     """
                     INSERT INTO batches (
