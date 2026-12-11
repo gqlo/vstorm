@@ -7,6 +7,9 @@ const state = {
   // Job-checkbox selection for the VM detail page, scoped by API + batch + VM
   // so it survives auto-refresh re-renders (renderVm runs every 5s with Auto on).
   jobSelection: { key: "", ids: new Set() },
+  // "Hide failed" checkbox on the run-detail VMs table, scoped by API + batch
+  // so it survives renderRun re-renders (Refresh/auto-refresh rebuild the DOM).
+  vmsHideFailed: { key: "", value: false },
   bypassCacheOnce: false,
   filters: {
     q: "",
@@ -1038,6 +1041,11 @@ async function renderRun(app, batchId) {
   const totalVms = Number(b.total_vms != null ? b.total_vms : vs.configured) || 0;
   const wl = summarizeWorkload(b);
 
+  const hfKey = `${currentApiBase()}|${batchId}`;
+  if (state.vmsHideFailed.key !== hfKey) {
+    state.vmsHideFailed = { key: hfKey, value: false };
+  }
+
   app.innerHTML = `
     <div class="panel">
       <div class="row" style="justify-content:space-between">
@@ -1119,7 +1127,7 @@ async function renderRun(app, batchId) {
         </div>
         <div class="row" style="gap:1rem;margin:0;align-items:center">
           <label class="row" style="gap:0.4rem;margin:0;align-items:center;font-weight:normal">
-            <input type="checkbox" id="chk-hide-failed-vms" /> Hide failed
+            <input type="checkbox" id="chk-hide-failed-vms" ${state.vmsHideFailed.value ? "checked" : ""} /> Hide failed
           </label>
           <button type="button" class="btn" id="btn-download-batch-results">Download results (JSON)</button>
         </div>
@@ -1236,6 +1244,10 @@ async function bindServerVmPager(batchId) {
     const req = ++inflight;
     const limit = DEFAULT_PAGE_SIZE;
     const offset = (page - 1) * limit;
+    // Undo a previous empty-filtered-result hide so the loading row (and any
+    // error the catch block below writes into tbody) is actually visible.
+    if (tableWrap) tableWrap.style.display = "";
+    if (empty) empty.style.display = "none";
     tbody.innerHTML = `<tr><td colspan="${colspan}" class="muted">Loading…</td></tr>`;
     try {
       const hideFailedQs = hideFailedChk && hideFailedChk.checked ? "&hide_failed=1" : "";
@@ -1279,7 +1291,10 @@ async function bindServerVmPager(batchId) {
 
   if (hideFailedChk && !hideFailedChk.dataset.bound) {
     hideFailedChk.dataset.bound = "1";
-    hideFailedChk.onchange = () => paint(1);
+    hideFailedChk.onchange = () => {
+      state.vmsHideFailed.value = hideFailedChk.checked;
+      paint(1);
+    };
   }
 
   await paint(1);

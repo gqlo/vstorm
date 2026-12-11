@@ -2202,7 +2202,7 @@ class Store:
                              cycle DESC, created_at DESC
                 ) AS rn
             FROM results
-            WHERE batch_id = ? AND record_type IN ('result', 'cycle')
+            WHERE batch_id = ? AND record_type IN ('result', 'cycle', 'error', 'event')
         )
     """
     _LATEST_JOB_FAILED_CLAUSE = """
@@ -2239,17 +2239,26 @@ class Store:
             self._sync_extra_vm_names(batch_id)
 
             failed_clause = self._LATEST_JOB_FAILED_CLAUSE if hide_failed else ""
-            total = self._conn.execute(
-                f"""
-                {self._LATEST_JOB_CTE}
-                SELECT COUNT(*) AS c
-                FROM batch_vms b
-                LEFT JOIN latest_job lj ON lj.vm_key = b.vm_name AND lj.rn = 1
-                WHERE b.batch_id = ?
-                {failed_clause}
-                """,
-                (batch_id, batch_id),
-            ).fetchone()["c"]
+            if hide_failed:
+                total = self._conn.execute(
+                    f"""
+                    {self._LATEST_JOB_CTE}
+                    SELECT COUNT(*) AS c
+                    FROM batch_vms b
+                    LEFT JOIN latest_job lj ON lj.vm_key = b.vm_name AND lj.rn = 1
+                    WHERE b.batch_id = ?
+                    {failed_clause}
+                    """,
+                    (batch_id, batch_id),
+                ).fetchone()["c"]
+            else:
+                # Unfiltered: the join can only narrow matches (hide_failed), never
+                # widen them (lj.rn = 1 is at most one row per vm_key), so the total
+                # is just the inventory count -- skip ranking/joining job history for it.
+                total = self._conn.execute(
+                    "SELECT COUNT(*) AS c FROM batch_vms WHERE batch_id = ?",
+                    (batch_id,),
+                ).fetchone()["c"]
 
             lim = max(1, min(int(limit), VM_LIST_PAGE_MAX))
             off = max(0, int(offset))
@@ -2850,8 +2859,11 @@ class Store:
                 identity.get(k) for k in ("cpu_count", "mem_total_kb", "os_release", "kernel_version")
             ) or identity.get("boot_timestamp_unix") is None:
                 # Fallback only: a workload result reporting these (collected above)
-                # stays authoritative over the boot heartbeat's earlier snapshot.
-                hb = self._conn.execute(
+                # stays authoritative over the boot heartbeat's earlier snapshot. Scan
+                # every heartbeat row (not just the first) since the host-heartbeat
+                # interface allows sparse records -- the earliest one received may
+                # lack fields a later one reports.
+                for hb in self._conn.execute(
                     """
                     SELECT boot_timestamp_unix, hostname,
                            cpu_count, mem_total_kb, os_release, kernel_version
@@ -2860,14 +2872,13 @@ class Store:
                       AND record_type IN ('heartbeat', 'status')
                       AND (vm_name = ? OR hostname = ?)
                     ORDER BY reported_at ASC, created_at ASC
-                    LIMIT 1
                     """,
                     (batch_id, vm_name, vm_name),
-                ).fetchone()
-                if hb:
-                    if identity.get("boot_timestamp_unix") is None:
+                ):
+                    if identity.get("boot_timestamp_unix") is None and hb["boot_timestamp_unix"] is not None:
                         identity["boot_timestamp_unix"] = hb["boot_timestamp_unix"]
-                    identity["hostname"] = hb["hostname"] or identity.get("hostname")
+                    if not identity.get("hostname") and hb["hostname"]:
+                        identity["hostname"] = hb["hostname"]
                     if identity.get("cpu_count") is None and hb["cpu_count"] is not None:
                         identity["cpu_count"] = hb["cpu_count"]
                     if identity.get("mem_total_kb") is None and hb["mem_total_kb"] is not None:

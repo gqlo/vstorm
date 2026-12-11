@@ -358,6 +358,8 @@ _fio_prepare() {
         [[ -f "$FIO_DIRECTORY/results/pending/job1-post-error.json" ]]
 }
 
+# Verifies `bash "$script_path"` prefers RESULT_SYSTEM_INFO_FILE over re-deriving
+# OS/kernel info itself.
 @test "FIO: reads OS release and kernel version from an existing system info file" {
     local script_path payload
     script_path=$(_extract_fio_script)
