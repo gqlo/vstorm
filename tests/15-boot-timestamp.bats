@@ -161,6 +161,10 @@ assert p.get("batch_id") == "btpost01"
 assert p.get("vm_name") == "vm-btpost01-1"
 assert p.get("boot_timestamp")
 assert p.get("agent_state") == "booted"
+assert isinstance(p.get("cpu_count"), int)
+assert isinstance(p.get("mem_total_kb"), int)
+assert p.get("os_release")
+assert p.get("kernel_version")
 PY
 }
 

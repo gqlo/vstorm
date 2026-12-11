@@ -522,14 +522,19 @@ controls on Timestamps tables and the VM Cycles table when there are more than 1
 | Column | Meaning |
 |--------|---------|
 | VM | Link to VM detail |
-| Workload status | `running` (mid-fio) or `idle` (everything else) |
-| `dv_creation_s` | Root PVC bound − DV created (seconds) |
-| `data_dv_creation_s` | Data PVC bound − data DV created (seconds); blank when no data disk |
-| `vm_ready_s` | Boot − DV created (seconds) |
-| Boot | Boot timestamp when known |
+| Type | `workload_kind` of the VM's latest job (fio / hammerdb / …); `—` before any job reports |
+| Status | Latest job's status badge (ok / error); `—` before any job reports |
+| job start / job stop | Latest job's start/stop timestamps |
+| Duration | Latest job's stop − start (seconds) |
+| rc | Latest job's return code |
+| TPM / NOPM | Latest job's HammerDB throughput metrics (blank for non-HammerDB workloads) |
 
-Base DV / VolumeSnapshot absolute timestamps remain in the Timestamps / CSV views
-(not on the run summary or VMs table; see Boot timestamp above for the full CSV column list).
+A **Hide failed** checkbox filters out VMs whose latest job reported a non-ok
+status or non-zero rc (`GET …/vms?hide_failed=1`); VMs with no job yet are kept.
+
+DV/PVC/boot provisioning timings moved to the dedicated **View object creation
+timestamps** page (not on the VMs table; see Boot timestamp above for the full
+CSV column list).
 
 ### 3. VM detail
 
@@ -559,7 +564,7 @@ Base DV / VolumeSnapshot absolute timestamps remain in the Timestamps / CSV view
 ### Browse UX rules
 
 - Home = **vstorm batches first**, not a flat dump of cycle files.
-- VM status chips on run detail and the VMs table Workload status column show only `running` or `idle`.
+- VM status chips on run detail show only `running` or `idle`; the VMs table Status column reflects the latest job's actual ok/error outcome.
 - Every stored result is one click from its **full JSON**.
 - Deep links: `/#/runs/{batch_id}`, `/#/runs/{batch_id}/vms/{vm}`, payload routes.
 - Prefer skim-friendly tables; large JSON behind “View payload”.

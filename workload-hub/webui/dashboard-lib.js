@@ -88,10 +88,6 @@
     return { rc, iops, bw, tpm, nopm, error };
   }
 
-  function fmtWorkloadStatus(uiStatus) {
-    return uiStatus === "running" ? "running" : "idle";
-  }
-
   /** Summary-strip totals for the runs list: batch count, configured VMs, error records. */
   function summarizeBatchList(items) {
     const list = items || [];
@@ -664,7 +660,6 @@
     fmtBw,
     fmtMemGiB,
     jobMetricColumns,
-    fmtWorkloadStatus,
     summarizeBatchList,
     summarizeWorkload,
     compareJobsNewestFirst,

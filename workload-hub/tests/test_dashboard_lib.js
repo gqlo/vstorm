@@ -30,15 +30,6 @@ describe("fmtTs", () => {
   });
 });
 
-describe("fmtWorkloadStatus", () => {
-  it("maps only running to running", () => {
-    assert.equal(lib.fmtWorkloadStatus("running"), "running");
-    assert.equal(lib.fmtWorkloadStatus("idle"), "idle");
-    assert.equal(lib.fmtWorkloadStatus("waiting"), "idle");
-    assert.equal(lib.fmtWorkloadStatus("queued"), "idle");
-  });
-});
-
 describe("fmtMemGiB", () => {
   it("converts MemTotal KiB to GiB", () => {
     assert.equal(lib.fmtMemGiB(1024 * 1024), "1.00 GiB");

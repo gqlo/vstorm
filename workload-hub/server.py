@@ -1933,7 +1933,9 @@ class Store:
 
         Reads from result records (workload_kind is guest-workload only, never on
         the manifest). Returns a single kind, or "/"-joined kinds when a batch
-        ran more than one; None when no guest workload has reported.
+        ran more than one; None when no guest workload has reported. "boot" is
+        every VM's baseline heartbeat, so it is dropped once another kind is
+        present and only shown on its own for boot-only batches.
         """
         kinds = [
             row["workload_kind"]
@@ -1947,7 +1949,10 @@ class Store:
                 (batch_id,),
             )
         ]
-        return "/".join(kinds) if kinds else None
+        non_boot_kinds = [k for k in kinds if k != "boot"]
+        if non_boot_kinds:
+            return "/".join(non_boot_kinds)
+        return kinds[0] if kinds else None
 
     def _parse_metrics_bag(self, raw: Any) -> dict[str, float]:
         """Parse a metrics_json / batch_metrics_json blob into a float bag."""
@@ -2202,6 +2207,29 @@ class Store:
         {"vm_name", "dv_creation_s", "vm_ready_s", "vm_provision_s", "boot_timestamp"}
     )
 
+    # One row per VM: its most recent fio/hammerdb result (the "latest job"),
+    # newest-first by the same ordering get_vm() uses for a VM's cycles.
+    _LATEST_JOB_CTE = """
+        WITH latest_job AS (
+            SELECT
+                COALESCE(vm_name, hostname) AS vm_key,
+                workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
+                ROW_NUMBER() OVER (
+                    PARTITION BY COALESCE(vm_name, hostname)
+                    ORDER BY COALESCE(stopped_at, started_at, created_at) DESC,
+                             cycle DESC, created_at DESC
+                ) AS rn
+            FROM results
+            WHERE batch_id = ? AND record_type IN ('result', 'cycle')
+        )
+    """
+    _LATEST_JOB_FAILED_CLAUSE = """
+        AND NOT (
+            (lj.status IS NOT NULL AND lj.status != 'ok')
+            OR (COALESCE(lj.rc, lj.fio_rc) IS NOT NULL AND COALESCE(lj.rc, lj.fio_rc) != 0)
+        )
+    """
+
     def list_batch_vms(
         self,
         batch_id: str,
@@ -2210,6 +2238,7 @@ class Store:
         offset: int = 0,
         sort: str = "vm_name",
         order: str = "asc",
+        hide_failed: bool = False,
     ) -> dict[str, Any] | None:
         """Paginated VM rows for a batch (from batch_vms index + live policy/status)."""
         with self._lock:
@@ -2227,8 +2256,17 @@ class Store:
             # Merge policy-only / result-only names into the index for complete paging.
             self._sync_extra_vm_names(batch_id)
 
+            failed_clause = self._LATEST_JOB_FAILED_CLAUSE if hide_failed else ""
             total = self._conn.execute(
-                "SELECT COUNT(*) AS c FROM batch_vms WHERE batch_id = ?", (batch_id,)
+                f"""
+                {self._LATEST_JOB_CTE}
+                SELECT COUNT(*) AS c
+                FROM batch_vms b
+                LEFT JOIN latest_job lj ON lj.vm_key = b.vm_name AND lj.rn = 1
+                WHERE b.batch_id = ?
+                {failed_clause}
+                """,
+                (batch_id, batch_id),
             ).fetchone()["c"]
 
             lim = max(1, min(int(limit), VM_LIST_PAGE_MAX))
@@ -2267,16 +2305,27 @@ class Store:
                     "(boot.boot_ts IS NULL OR b.pvc_bound_at IS NULL), "
                     f"(boot.boot_ts - b.pvc_bound_at) {sort_dir}, b.vm_name ASC"
                 )
-            query_params: list[Any] = []
+            query_params: list[Any] = [batch_id]
             if needs_boot:
                 query_params.append(batch_id)
-            query_params.extend([batch_id, lim, off])
+            query_params.append(batch_id)
+            query_params.extend([lim, off])
             rows = self._conn.execute(
                 f"""
-                SELECT b.*
+                {self._LATEST_JOB_CTE}
+                SELECT b.*,
+                       lj.workload_kind AS lj_workload_kind,
+                       lj.status AS lj_status,
+                       lj.rc AS lj_rc,
+                       lj.fio_rc AS lj_fio_rc,
+                       lj.started_at AS lj_started_at,
+                       lj.stopped_at AS lj_stopped_at,
+                       lj.metrics_json AS lj_metrics_json
                 FROM batch_vms b
                 {boot_join}
+                LEFT JOIN latest_job lj ON lj.vm_key = b.vm_name AND lj.rn = 1
                 WHERE b.batch_id = ?
+                {failed_clause}
                 ORDER BY {order_sql}
                 LIMIT ? OFFSET ?
                 """,
@@ -2289,6 +2338,10 @@ class Store:
             now = int(time.time())
             for r in rows:
                 name = r["vm_name"]
+                lj_rc = r["lj_rc"] if r["lj_rc"] is not None else r["lj_fio_rc"]
+                metrics = self._parse_metrics_bag(r["lj_metrics_json"])
+                started_at = r["lj_started_at"]
+                stopped_at = r["lj_stopped_at"]
                 item: dict[str, Any] = {
                     "vm_name": name,
                     "namespace": r["namespace"],
@@ -2303,6 +2356,18 @@ class Store:
                     "data_pvc_bound_at_unix": r["data_pvc_bound_at"],
                     "ssh_ready_at_unix": r["ssh_ready_at"],
                     "boot_timestamp_unix": boots.get(name),
+                    "latest_job_type": r["lj_workload_kind"],
+                    "latest_job_status": r["lj_status"],
+                    "latest_job_rc": lj_rc,
+                    "latest_job_started_at": started_at,
+                    "latest_job_stopped_at": stopped_at,
+                    "latest_job_duration_s": (
+                        (stopped_at - started_at)
+                        if started_at is not None and stopped_at is not None
+                        else None
+                    ),
+                    "latest_job_tpm": metrics.get("tpm"),
+                    "latest_job_nopm": metrics.get("nopm"),
                 }
                 pol = self._conn.execute(
                     "SELECT * FROM vm_policies WHERE batch_id = ? AND vm_name = ?",
@@ -2524,11 +2589,11 @@ class Store:
         # Boot heartbeats (shared across workloads) fill boot_timestamp when no result yet.
         for r in self._conn.execute(
             """
-            SELECT vm_name, hostname, boot_timestamp_unix
+            SELECT vm_name, hostname, boot_timestamp_unix,
+                   cpu_count, mem_total_kb, os_release, kernel_version
             FROM results
             WHERE batch_id = ?
               AND record_type IN ('heartbeat', 'status')
-              AND boot_timestamp_unix IS NOT NULL
             ORDER BY reported_at ASC, created_at ASC
             """,
             (batch_id,),
@@ -2550,8 +2615,18 @@ class Store:
                 "hostname": None,
             }
             cur["hostname"] = r["hostname"] or cur.get("hostname")
-            if cur.get("boot_timestamp_unix") is None:
+            if cur.get("boot_timestamp_unix") is None and r["boot_timestamp_unix"] is not None:
                 cur["boot_timestamp_unix"] = r["boot_timestamp_unix"]
+            # Fallback only: a workload result reporting these (set above) stays
+            # authoritative over the boot heartbeat's earlier snapshot.
+            if cur.get("cpu_count") is None and r["cpu_count"] is not None:
+                cur["cpu_count"] = r["cpu_count"]
+            if cur.get("mem_total_kb") is None and r["mem_total_kb"] is not None:
+                cur["mem_total_kb"] = r["mem_total_kb"]
+            if not cur.get("os_release") and r["os_release"]:
+                cur["os_release"] = r["os_release"]
+            if not cur.get("kernel_version") and r["kernel_version"]:
+                cur["kernel_version"] = r["kernel_version"]
             named[name] = cur
 
         batch_dv_unix = (
@@ -2782,14 +2857,18 @@ class Store:
                     }
                 )
 
-            if identity.get("boot_timestamp_unix") is None:
+            if not all(
+                identity.get(k) for k in ("cpu_count", "mem_total_kb", "os_release", "kernel_version")
+            ) or identity.get("boot_timestamp_unix") is None:
+                # Fallback only: a workload result reporting these (collected above)
+                # stays authoritative over the boot heartbeat's earlier snapshot.
                 hb = self._conn.execute(
                     """
-                    SELECT boot_timestamp_unix, hostname
+                    SELECT boot_timestamp_unix, hostname,
+                           cpu_count, mem_total_kb, os_release, kernel_version
                     FROM results
                     WHERE batch_id = ?
                       AND record_type IN ('heartbeat', 'status')
-                      AND boot_timestamp_unix IS NOT NULL
                       AND (vm_name = ? OR hostname = ?)
                     ORDER BY reported_at ASC, created_at ASC
                     LIMIT 1
@@ -2797,8 +2876,17 @@ class Store:
                     (batch_id, vm_name, vm_name),
                 ).fetchone()
                 if hb:
-                    identity["boot_timestamp_unix"] = hb["boot_timestamp_unix"]
+                    if identity.get("boot_timestamp_unix") is None:
+                        identity["boot_timestamp_unix"] = hb["boot_timestamp_unix"]
                     identity["hostname"] = hb["hostname"] or identity.get("hostname")
+                    if identity.get("cpu_count") is None and hb["cpu_count"] is not None:
+                        identity["cpu_count"] = hb["cpu_count"]
+                    if identity.get("mem_total_kb") is None and hb["mem_total_kb"] is not None:
+                        identity["mem_total_kb"] = hb["mem_total_kb"]
+                    if not identity.get("os_release") and hb["os_release"]:
+                        identity["os_release"] = hb["os_release"]
+                    if not identity.get("kernel_version") and hb["kernel_version"]:
+                        identity["kernel_version"] = hb["kernel_version"]
 
             first_report = min((c["reported_at"] for c in cycles if c.get("reported_at")), default=None)
             boot = identity.get("boot_timestamp_unix")
@@ -3367,12 +3455,14 @@ def make_handler(app: App):
                 except ValueError:
                     self._json(400, {"error": "invalid limit/offset"})
                     return
+                hide_failed_param = (qs.get("hide_failed") or [""])[0].strip().lower()
                 detail = app.store.list_batch_vms(
                     m.group(1),
                     limit=max(1, min(limit, VM_LIST_PAGE_MAX)),
                     offset=max(0, offset),
                     sort=(qs.get("sort") or ["vm_name"])[0],
                     order=(qs.get("order") or ["asc"])[0],
+                    hide_failed=hide_failed_param in ("1", "true", "yes"),
                 )
                 if detail is None:
                     self._json(404, {"error": "batch not found"})
