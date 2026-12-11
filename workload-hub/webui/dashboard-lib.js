@@ -88,11 +88,10 @@
     return { rc, iops, bw, tpm, nopm, error };
   }
 
-  /** Which optional latest-job columns (rc/IOPS/BW/TPM/NOPM/Error) have data on this page. */
+  /** Which optional latest-job columns (IOPS/BW/TPM/NOPM/Error) have data on this page. */
   function vmsJobColumns(items) {
-    return jobMetricColumns(
+    const { rc: _rc, ...cols } = jobMetricColumns(
       (items || []).map((v) => ({
-        rc: v && v.latest_job_rc,
         iops: v && v.latest_job_iops,
         bw_bytes: v && v.latest_job_bw_bytes,
         tpm: v && v.latest_job_tpm,
@@ -100,15 +99,16 @@
         error_message: v && v.latest_job_error_message,
       }))
     );
+    return cols;
   }
 
   /** Header row for the run-detail VMs table, with optional columns per `cols`. */
   function vmsTheadHtml(cols) {
     return `<tr><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th>${
-      cols.rc ? "<th>rc</th>" : ""
-    }${cols.iops ? "<th>IOPS avg</th>" : ""}${cols.bw ? "<th>BW avg</th>" : ""}${
-      cols.tpm ? "<th>TPM</th>" : ""
-    }${cols.nopm ? "<th>NOPM</th>" : ""}${cols.error ? "<th>Error</th>" : ""}</tr>`;
+      cols.iops ? "<th>IOPS avg</th>" : ""
+    }${cols.bw ? "<th>BW avg</th>" : ""}${cols.tpm ? "<th>TPM</th>" : ""}${
+      cols.nopm ? "<th>NOPM</th>" : ""
+    }${cols.error ? "<th>Error</th>" : ""}</tr>`;
   }
 
   /** Total column count for the run-detail VMs table (6 fixed + optional ones). */

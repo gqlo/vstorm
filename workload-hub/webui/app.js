@@ -1205,7 +1205,6 @@ function vmRowHtml(batchId, v, cols) {
               <td class="mono">${escapeHtml(fmtTs(v.latest_job_started_at))}</td>
               <td class="mono" title="${escapeHtml(fmtTs(v.latest_job_stopped_at))}">${escapeHtml(fmtRelativeTime(v.latest_job_stopped_at))}</td>
               <td>${escapeHtml(v.latest_job_duration_s != null ? v.latest_job_duration_s + "s" : "—")}</td>
-              ${cols.rc ? `<td>${escapeHtml(String(rc ?? "—"))}</td>` : ""}
               ${cols.iops ? `<td>${escapeHtml(fmtNum(v.latest_job_iops, 0))}</td>` : ""}
               ${cols.bw ? `<td>${escapeHtml(fmtBw(v.latest_job_bw_bytes))}</td>` : ""}
               ${cols.tpm ? `<td>${escapeHtml(fmtNum(v.latest_job_tpm, 0))}</td>` : ""}

@@ -75,26 +75,25 @@ describe("jobMetricColumns", () => {
 
 describe("vmsJobColumns", () => {
   it("enables only the columns the batch's latest jobs actually have", () => {
-    // A hammerdb-only batch: TPM/NOPM/rc show, IOPS/BW/Error stay hidden.
+    // A hammerdb-only batch: TPM/NOPM show, IOPS/BW/Error stay hidden; rc is never a column.
     assert.deepEqual(
       lib.vmsJobColumns([
-        { latest_job_rc: 0, latest_job_tpm: 27000, latest_job_nopm: 12000 },
-        { latest_job_rc: 1, latest_job_error_message: "boom" },
+        { latest_job_tpm: 27000, latest_job_nopm: 12000 },
+        { latest_job_error_message: "boom" },
       ]),
-      { rc: true, iops: false, bw: false, tpm: true, nopm: true, error: true }
+      { iops: false, bw: false, tpm: true, nopm: true, error: true }
     );
   });
 
   it("enables fio-flavored columns instead of hammerdb ones", () => {
     assert.deepEqual(
       lib.vmsJobColumns([{ latest_job_iops: 1000, latest_job_bw_bytes: 4096 }]),
-      { rc: false, iops: true, bw: true, tpm: false, nopm: false, error: false }
+      { iops: true, bw: true, tpm: false, nopm: false, error: false }
     );
   });
 
   it("hides every optional column with no jobs yet", () => {
     assert.deepEqual(lib.vmsJobColumns([]), {
-      rc: false,
       iops: false,
       bw: false,
       tpm: false,
@@ -106,19 +105,19 @@ describe("vmsJobColumns", () => {
 
 describe("vmsTheadHtml / vmsColumnCount", () => {
   it("includes only the headers for enabled columns, after the 6 fixed ones", () => {
-    const cols = { rc: true, iops: false, bw: false, tpm: true, nopm: true, error: false };
+    const cols = { iops: false, bw: false, tpm: true, nopm: true, error: false };
     const html = lib.vmsTheadHtml(cols);
-    assert.match(html, /<th>rc<\/th>/);
+    assert.doesNotMatch(html, /<th>rc<\/th>/);
     assert.match(html, /<th>TPM<\/th>/);
     assert.match(html, /<th>NOPM<\/th>/);
     assert.doesNotMatch(html, /IOPS avg/);
     assert.doesNotMatch(html, /BW avg/);
     assert.doesNotMatch(html, /Error/);
-    assert.equal(lib.vmsColumnCount(cols), 9);
+    assert.equal(lib.vmsColumnCount(cols), 8);
   });
 
   it("counts 6 when no optional columns are enabled", () => {
-    const cols = { rc: false, iops: false, bw: false, tpm: false, nopm: false, error: false };
+    const cols = { iops: false, bw: false, tpm: false, nopm: false, error: false };
     assert.equal(lib.vmsColumnCount(cols), 6);
   });
 });
