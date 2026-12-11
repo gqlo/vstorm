@@ -340,3 +340,26 @@ assert_spliced_matches() {
     rm -f "$tmp" "$got_file"
     return "$rc"
 }
+
+# Mock a no-op stress-ng on PATH for the stress-ng workload script tests. Call from
+# setup_file; the embedded script installs stress-ng when missing, and CI/minimal
+# runners often have no stress-ng and no working package install.
+setup_stress_ng_mock() {
+	_WL_MOCK_STRESS_BIN=$(mktemp -d)
+	printf '#!/bin/bash\nexit 0\n' > "$_WL_MOCK_STRESS_BIN/stress-ng"
+	chmod +x "$_WL_MOCK_STRESS_BIN/stress-ng"
+	export PATH="$_WL_MOCK_STRESS_BIN:$PATH"
+}
+
+teardown_stress_ng_mock() {
+	[[ -n "${_WL_MOCK_STRESS_BIN:-}" ]] && rm -rf "$_WL_MOCK_STRESS_BIN"
+	return 0
+}
+
+# Copy the standalone stress-ng script to a temp file (callers run and rm it).
+_extract_stress_script() {
+	local out
+	out=$(mktemp)
+	cp "workload/stress-ng/stress_ng_random_vm.sh" "$out"
+	echo "$out"
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Test the stress-ng workload script (syntax, startup output, branch coverage).
+# Test the stress-ng workload script (source of truth, splice, syntax, startup output).
 # The standalone workload/stress-ng/stress_ng_random_vm.sh is the source of truth; vstorm
 # splices it into the cloud-init YAML at runtime via {STRESS_NG_WORKLOAD_SCRIPT}.
 
@@ -8,32 +8,15 @@ load 'helpers'
 YAML="workload/stress-ng/cloudinit-stress-ng-workload.yaml"
 SCRIPT="workload/stress-ng/stress_ng_random_vm.sh"
 
-# The embedded script installs stress-ng when missing, then prints startup.
-# CI/minimal runners often have no stress-ng and no working package install;
-# prepend a no-op stress-ng so runtime tests see the banner and branch lines.
 setup_file() {
     # The splice test runs `vstorm -n`, which queries oc during access-mode
     # detection -- mock it so tests never touch a real cluster.
     setup_oc_mock
-    _WL_MOCK_STRESS_BIN=$(mktemp -d)
-    cat > "$_WL_MOCK_STRESS_BIN/stress-ng" << 'MOCKEOF'
-#!/bin/bash
-exit 0
-MOCKEOF
-    chmod +x "$_WL_MOCK_STRESS_BIN/stress-ng"
-    export PATH="$_WL_MOCK_STRESS_BIN:$PATH"
+    setup_stress_ng_mock
 }
 
 teardown_file() {
-    [[ -n "${_WL_MOCK_STRESS_BIN:-}" ]] && rm -rf "$_WL_MOCK_STRESS_BIN"
-}
-
-# Copy the standalone source of truth to a temp file (callers run and rm it).
-_extract_stress_script() {
-    local out
-    out=$(mktemp)
-    cp "$SCRIPT" "$out"
-    echo "$out"
+    teardown_stress_ng_mock
 }
 
 # ---------------------------------------------------------------
@@ -87,72 +70,10 @@ _extract_stress_script() {
 }
 
 # ---------------------------------------------------------------
-# Branch coverage: force each if/else path via env (CPU/MEM_ACTIVE_PROBABILITY, STRESS_TOGETHER).
-# Use short duration so first cycle completes within timeout.
+# Branch coverage lives in 13-workload-script-branches-{a,b}.bats and
+# 13-workload-script-custom-opts.bats (split so the sleep-bound runs parallelise).
+# CUSTOM-OPTS startup banner: when STRESS_NG_CUSTOM_OPTS is set
 # ---------------------------------------------------------------
-@test "WL: branch IDLE - neither CPU nor memory active" {
-    local script_path
-    script_path=$(_extract_stress_script)
-    export CPU_ACTIVE_PROBABILITY=0 MEM_ACTIVE_PROBABILITY=0 DURATION_MIN=1 DURATION_MAX=1
-    run timeout 4 bash "$script_path" 2>/dev/null || true
-    rm -f "$script_path"
-    [[ "$output" == *"IDLE - Sleeping"* ]]
-}
-
-@test "WL: branch CPU only - CPU active, memory not" {
-    local script_path
-    script_path=$(_extract_stress_script)
-    export CPU_ACTIVE_PROBABILITY=100 MEM_ACTIVE_PROBABILITY=0 DURATION_MIN=1 DURATION_MAX=1
-    run timeout 5 bash "$script_path" 2>/dev/null || true
-    rm -f "$script_path"
-    [[ "$output" == *"CPU only"* ]]
-    [[ "$output" == *"Running CPU stress"* ]]
-}
-
-@test "WL: branch MEM only - memory active, CPU not" {
-    local script_path
-    script_path=$(_extract_stress_script)
-    export CPU_ACTIVE_PROBABILITY=0 MEM_ACTIVE_PROBABILITY=100 DURATION_MIN=1 DURATION_MAX=1
-    run timeout 5 bash "$script_path" 2>/dev/null || true
-    rm -f "$script_path"
-    [[ "$output" == *"MEM only"* ]]
-    [[ "$output" == *"Running memory stress"* ]]
-}
-
-@test "WL: branch both together - STRESS_TOGETHER=true" {
-    local script_path
-    script_path=$(_extract_stress_script)
-    export CPU_ACTIVE_PROBABILITY=100 MEM_ACTIVE_PROBABILITY=100 STRESS_TOGETHER=true DURATION_MIN=1 DURATION_MAX=1
-    run timeout 5 bash "$script_path" 2>/dev/null || true
-    rm -f "$script_path"
-    [[ "$output" == *"ACTIVE (together)"* ]]
-    [[ "$output" == *"Running stress test"* ]]
-}
-
-@test "WL: branch both separate - STRESS_TOGETHER=false" {
-    local script_path
-    script_path=$(_extract_stress_script)
-    export CPU_ACTIVE_PROBABILITY=100 MEM_ACTIVE_PROBABILITY=100 STRESS_TOGETHER=false DURATION_MIN=1 DURATION_MAX=1
-    run timeout 5 bash "$script_path" 2>/dev/null || true
-    rm -f "$script_path"
-    [[ "$output" == *"ACTIVE (separate)"* ]]
-    [[ "$output" == *"CPU "*"s, Memory "*"s"* ]]
-}
-
-# ---------------------------------------------------------------
-# CUSTOM-OPTS: when STRESS_NG_CUSTOM_OPTS is set, active cycles use it
-# ---------------------------------------------------------------
-@test "WL: branch CUSTOM-OPTS when STRESS_NG_CUSTOM_OPTS is set" {
-    local script_path
-    script_path=$(_extract_stress_script)
-    export STRESS_NG_CUSTOM_OPTS="--vm 1 --vm-bytes 10M --vm-hang 0"
-    export CPU_ACTIVE_PROBABILITY=100 MEM_ACTIVE_PROBABILITY=100 DURATION_MIN=1 DURATION_MAX=1
-    run timeout 5 bash "$script_path" 2>/dev/null || true
-    rm -f "$script_path"
-    [[ "$output" == *"CUSTOM-OPTS"* ]]
-    [[ "$output" == *"Running stress-ng for"* ]]
-}
-
 @test "WL: CUSTOM-OPTS startup banner when STRESS_NG_CUSTOM_OPTS is set" {
     local script_path
     script_path=$(_extract_stress_script)
@@ -161,27 +82,4 @@ _extract_stress_script() {
     rm -f "$script_path"
     [[ "$output" == *"STRESS_NG_CUSTOM_OPTS is set"* ]]
     [[ "$output" == *"CUSTOM-OPTS branch"* ]]
-}
-
-@test "WL: CUSTOM-OPTS set but IDLE cycle still sleeps (no custom run)" {
-    local script_path
-    script_path=$(_extract_stress_script)
-    export STRESS_NG_CUSTOM_OPTS="--vm 1 --vm-bytes 10M --vm-hang 0"
-    export CPU_ACTIVE_PROBABILITY=0 MEM_ACTIVE_PROBABILITY=0 DURATION_MIN=1 DURATION_MAX=1
-    run timeout 4 bash "$script_path" 2>/dev/null || true
-    rm -f "$script_path"
-    [[ "$output" == *"IDLE - Sleeping"* ]]
-    # When IDLE we never run the custom stress-ng; cycle line is IDLE not CUSTOM-OPTS
-    [[ "$output" != *"Cycle 1: CUSTOM-OPTS"* ]]
-}
-
-@test "WL: CUSTOM-OPTS unset uses normal CPU-only branch" {
-    local script_path
-    script_path=$(_extract_stress_script)
-    unset STRESS_NG_CUSTOM_OPTS
-    export CPU_ACTIVE_PROBABILITY=100 MEM_ACTIVE_PROBABILITY=0 DURATION_MIN=1 DURATION_MAX=1
-    run timeout 5 bash "$script_path" 2>/dev/null || true
-    rm -f "$script_path"
-    [[ "$output" == *"CPU only"* ]]
-    [[ "$output" != *"CUSTOM-OPTS"* ]]
 }
