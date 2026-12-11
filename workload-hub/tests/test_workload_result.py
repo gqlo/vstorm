@@ -1430,7 +1430,8 @@ class TestStoreQueries(unittest.TestCase):
                 "reported_at": "2026-07-28T11:07:00Z",
             }
         )
-        # Stale: old last_poll_at
+        # Done (idle, no more work expected) despite an ancient last_poll_at --
+        # a one-shot guest that finished long ago must not read as "stale".
         self.store._conn.execute(
             """
             UPDATE vm_policies
@@ -1448,7 +1449,7 @@ class TestStoreQueries(unittest.TestCase):
         by_name = {x["vm_name"]: x for x in page["items"]}
         self.assertEqual(by_name["run-vm"]["ui_status"], "running")
         self.assertEqual(by_name["err-vm"]["ui_status"], "error")
-        self.assertEqual(by_name["idle-vm"]["ui_status"], "stale")
+        self.assertEqual(by_name["idle-vm"]["ui_status"], "idle")
         self.assertEqual(by_name["wait-vm"]["ui_status"], "waiting")
 
         self.store.set_policy("ui1", "idle-vm", mode="count", remaining=3)
@@ -1471,6 +1472,40 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(summary["vms"], [])
         self.assertIsNone(summary.get("boot_stats"))
         self.assertEqual(summary["vm_summary"]["vmi_running"], 1)
+
+    def test_policy_stale_only_when_more_work_is_expected(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "stale1",
+                "basename": "rhel9",
+                "total_vms": 2,
+                "vms": ["ns/soak-vm", "ns/done-vm"],
+                "reported_at": "2026-07-28T12:00:00Z",
+            }
+        )
+        # soak-vm: forever mode but no contact in a long time -> genuinely stale.
+        self.store.set_policy("stale1", "soak-vm", mode="forever")
+        self.store._conn.execute(
+            "UPDATE vm_policies SET last_poll_at = 1 WHERE batch_id = ? AND vm_name = ?",
+            ("stale1", "soak-vm"),
+        )
+        # done-vm: a one-shot that finished long ago -> idle, not stale, no
+        # matter how old last_poll_at is (no more contact is ever expected).
+        self.store.set_policy("stale1", "done-vm", mode="idle", remaining=0)
+        self.store._conn.execute(
+            "UPDATE vm_policies SET last_poll_at = 1, agent_state = 'idle' "
+            "WHERE batch_id = ? AND vm_name = ?",
+            ("stale1", "done-vm"),
+        )
+        self.store._conn.commit()
+        page = self.store.list_batch_vms("stale1", limit=10, offset=0)
+        assert page is not None
+        by_name = {x["vm_name"]: x for x in page["items"]}
+        self.assertEqual(by_name["soak-vm"]["ui_status"], "stale")
+        self.assertEqual(by_name["done-vm"]["ui_status"], "idle")
 
     def test_list_batch_vms_unknown_and_result_only_batch(self) -> None:
         self.assertIsNone(self.store.list_batch_vms("missing-batch"))

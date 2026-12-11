@@ -507,7 +507,7 @@ aggregates VM timing rows across batches matching the current filters (`GET /v1/
 | Idle | Policy idle (or remaining 0), not workload-running |
 | Queued | Policy `once`/`count`/`forever` but not currently in a cycle |
 | Not contacted | Listed in the manifest VM list (or seen empty), never contacted collector (`ui_status` / summary key: `waiting`) |
-| Error / stale | Last status error, or no poll within ~120s |
+| Error / stale | Last status error, or no contact within ~120s **while more cycles are still expected** (policy `forever`, or `count` with remaining > 0). A one-shot guest that already finished reads `idle`, however long ago that was — not `stale`. |
 
 Example: `10 created · 8 contacted · 8 VMI running · 2 workload running · 4 idle · 2 not contacted`.
 

@@ -1574,7 +1574,6 @@ class Store:
     ) -> dict[str, Any]:
         """Workload status counts for the batch list without loading the manifest."""
         now = int(time.time())
-        stale_after = 120
         known: dict[str, str] = {}
         vmi_known = 0
         vmi_running = 0
@@ -1591,18 +1590,7 @@ class Store:
                 vmi_known += 1
                 if str(phase).strip().lower() == "running":
                     vmi_running += 1
-            last = p.get("last_poll_at") or p.get("last_status_at")
-            if p.get("agent_state") == "running":
-                st = "running"
-            elif p.get("agent_state") == "error":
-                st = "error"
-            elif last and (now - int(last)) > stale_after:
-                st = "stale"
-            elif p["mode"] == "forever" or (p["mode"] == "count" and p["remaining"] > 0):
-                st = "queued"
-            else:
-                st = "idle"
-            known[name] = st
+            known[name] = self._policy_ui_status(p, now)
 
         for r in self._conn.execute(
             """
@@ -2452,6 +2440,27 @@ class Store:
                 boots[name] = int(r["boot_timestamp_unix"])
         return boots
 
+    # fio/hammerdb guests POST once and exit -- they do not poll GET /v1/policy
+    # (legacy; see docs) -- so last_poll_at/last_status_at only ever advance at
+    # ingest time. "stale" must therefore only fire while the policy still
+    # expects further contact (forever / count-with-remaining); otherwise every
+    # VM that finished more than _STALE_AFTER_S ago would wrongly read "stale"
+    # forever instead of "idle".
+    _STALE_AFTER_S = 120
+
+    def _policy_ui_status(self, p: dict[str, Any], now: int) -> str:
+        if p.get("agent_state") == "running":
+            return "running"
+        if p.get("agent_state") == "error":
+            return "error"
+        expects_more = p["mode"] == "forever" or (p["mode"] == "count" and p["remaining"] > 0)
+        if expects_more:
+            last = p.get("last_poll_at") or p.get("last_status_at")
+            if last and (now - int(last)) > self._STALE_AFTER_S:
+                return "stale"
+            return "queued"
+        return "idle"
+
     def _vm_policy_ui_fields(
         self,
         pol: sqlite3.Row | None,
@@ -2459,20 +2468,9 @@ class Store:
         name: str,
         now: int,
     ) -> dict[str, Any]:
-        stale_after = 120
         if pol:
             p = self._policy_row_to_dict(pol, batch_id, name)
-            last = p.get("last_poll_at") or p.get("last_status_at")
-            if p.get("agent_state") == "running":
-                ui_status = "running"
-            elif p.get("agent_state") == "error":
-                ui_status = "error"
-            elif last and (now - int(last)) > stale_after:
-                ui_status = "stale"
-            elif p["mode"] == "forever" or (p["mode"] == "count" and p["remaining"] > 0):
-                ui_status = "queued"
-            else:
-                ui_status = "idle"
+            ui_status = self._policy_ui_status(p, now)
             return {
                 "policy_mode": p["mode"],
                 "policy_remaining": p["remaining"],
@@ -2708,7 +2706,6 @@ class Store:
 
         # Attach policy / agent status for each VM
         now = int(time.time())
-        stale_after = 120
         for name, cur in named.items():
             pol = self._conn.execute(
                 "SELECT * FROM vm_policies WHERE batch_id = ? AND vm_name = ?",
@@ -2721,17 +2718,7 @@ class Store:
                 cur["agent_state"] = p.get("agent_state")
                 cur["last_poll_at"] = p.get("last_poll_at")
                 cur["vmi_phase"] = p.get("vmi_phase")
-                last = p.get("last_poll_at") or p.get("last_status_at")
-                if p.get("agent_state") == "running":
-                    cur["ui_status"] = "running"
-                elif p.get("agent_state") == "error":
-                    cur["ui_status"] = "error"
-                elif last and (now - int(last)) > stale_after:
-                    cur["ui_status"] = "stale"
-                elif p["mode"] == "forever" or (p["mode"] == "count" and p["remaining"] > 0):
-                    cur["ui_status"] = "queued"
-                else:
-                    cur["ui_status"] = "idle"
+                cur["ui_status"] = self._policy_ui_status(p, now)
             else:
                 cur["policy_mode"] = None
                 cur["policy_remaining"] = None
