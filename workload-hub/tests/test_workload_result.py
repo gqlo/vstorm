@@ -1497,6 +1497,24 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(item["latest_job_duration_s"], 70)
         self.assertEqual(item["latest_job_tpm"], 5000.0)
         self.assertEqual(item["latest_job_nopm"], 2000.0)
+        self.assertIsNone(item["latest_job_iops"])
+        self.assertIsNone(item["latest_job_bw_bytes"])
+
+    def test_list_batch_vms_exposes_fio_metrics_and_error_message(self) -> None:
+        self.store.ingest(
+            _fio_payload(batch_id="lj4", vm="vm1", iops=2000.0, bw=8192000.0, fio_rc=1, status="fio_error")
+        )
+        page = self.store.list_batch_vms("lj4", limit=10, offset=0)
+        assert page is not None
+        item = page["items"][0]
+        self.assertEqual(item["latest_job_type"], "fio")
+        self.assertEqual(item["latest_job_status"], "fio_error")
+        self.assertEqual(item["latest_job_rc"], 1)
+        self.assertEqual(item["latest_job_iops"], 2000.0)
+        self.assertEqual(item["latest_job_bw_bytes"], 8192000.0)
+        self.assertEqual(item["latest_job_error_message"], "fio failed")
+        self.assertIsNone(item["latest_job_tpm"])
+        self.assertIsNone(item["latest_job_nopm"])
 
     def test_list_batch_vms_hide_failed_filters_and_recomputes_total(self) -> None:
         self.store.ingest(_fio_payload(batch_id="lj2", vm="vm-ok", fio_rc=0, status="ok"))

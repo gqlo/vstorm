@@ -88,6 +88,34 @@
     return { rc, iops, bw, tpm, nopm, error };
   }
 
+  /** Which optional latest-job columns (rc/IOPS/BW/TPM/NOPM/Error) have data on this page. */
+  function vmsJobColumns(items) {
+    return jobMetricColumns(
+      (items || []).map((v) => ({
+        rc: v && v.latest_job_rc,
+        iops: v && v.latest_job_iops,
+        bw_bytes: v && v.latest_job_bw_bytes,
+        tpm: v && v.latest_job_tpm,
+        nopm: v && v.latest_job_nopm,
+        error_message: v && v.latest_job_error_message,
+      }))
+    );
+  }
+
+  /** Header row for the run-detail VMs table, with optional columns per `cols`. */
+  function vmsTheadHtml(cols) {
+    return `<tr><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th>${
+      cols.rc ? "<th>rc</th>" : ""
+    }${cols.iops ? "<th>IOPS avg</th>" : ""}${cols.bw ? "<th>BW avg</th>" : ""}${
+      cols.tpm ? "<th>TPM</th>" : ""
+    }${cols.nopm ? "<th>NOPM</th>" : ""}${cols.error ? "<th>Error</th>" : ""}</tr>`;
+  }
+
+  /** Total column count for the run-detail VMs table (6 fixed + optional ones). */
+  function vmsColumnCount(cols) {
+    return 6 + Object.values(cols).filter(Boolean).length;
+  }
+
   /** Summary-strip totals for the runs list: batch count, configured VMs, error records. */
   function summarizeBatchList(items) {
     const list = items || [];
@@ -660,6 +688,9 @@
     fmtBw,
     fmtMemGiB,
     jobMetricColumns,
+    vmsJobColumns,
+    vmsTheadHtml,
+    vmsColumnCount,
     summarizeBatchList,
     summarizeWorkload,
     compareJobsNewestFirst,

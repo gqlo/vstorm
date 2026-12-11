@@ -32,6 +32,9 @@ const {
   fmtBw,
   fmtMemGiB,
   jobMetricColumns,
+  vmsJobColumns,
+  vmsTheadHtml,
+  vmsColumnCount,
   summarizeBatchList,
   summarizeWorkload,
   compareJobsNewestFirst,
@@ -1123,8 +1126,8 @@ async function renderRun(app, batchId) {
       </div>
       <div class="pager" id="vms-pager-top" hidden></div>
       <div class="table-wrap"><table>
-        <thead><tr><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th><th>rc</th><th>TPM</th><th>NOPM</th></tr></thead>
-        <tbody id="vms-tbody"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody>
+        <thead id="vms-thead"><tr><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th></tr></thead>
+        <tbody id="vms-tbody"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
       </table></div>
       <div class="pager" id="vms-pager-bottom" hidden></div>
       <div class="empty" id="vms-empty" style="display:none">No VMs listed yet.</div>
@@ -1192,7 +1195,7 @@ async function renderRun(app, batchId) {
   await bindServerVmPager(batchId);
 }
 
-function vmRowHtml(batchId, v) {
+function vmRowHtml(batchId, v, cols) {
   const rc = v.latest_job_rc;
   const hasJob = v.latest_job_type != null;
   return `<tr class="clickable" data-href="#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(v.vm_name)}">
@@ -1202,15 +1205,23 @@ function vmRowHtml(batchId, v) {
               <td class="mono">${escapeHtml(fmtTs(v.latest_job_started_at))}</td>
               <td class="mono" title="${escapeHtml(fmtTs(v.latest_job_stopped_at))}">${escapeHtml(fmtRelativeTime(v.latest_job_stopped_at))}</td>
               <td>${escapeHtml(v.latest_job_duration_s != null ? v.latest_job_duration_s + "s" : "—")}</td>
-              <td>${escapeHtml(String(rc ?? "—"))}</td>
-              <td>${escapeHtml(fmtNum(v.latest_job_tpm, 0))}</td>
-              <td>${escapeHtml(fmtNum(v.latest_job_nopm, 0))}</td>
+              ${cols.rc ? `<td>${escapeHtml(String(rc ?? "—"))}</td>` : ""}
+              ${cols.iops ? `<td>${escapeHtml(fmtNum(v.latest_job_iops, 0))}</td>` : ""}
+              ${cols.bw ? `<td>${escapeHtml(fmtBw(v.latest_job_bw_bytes))}</td>` : ""}
+              ${cols.tpm ? `<td>${escapeHtml(fmtNum(v.latest_job_tpm, 0))}</td>` : ""}
+              ${cols.nopm ? `<td>${escapeHtml(fmtNum(v.latest_job_nopm, 0))}</td>` : ""}
+              ${
+                cols.error
+                  ? `<td class="muted">${escapeHtml(v.latest_job_error_message || "—")}</td>`
+                  : ""
+              }
             </tr>`;
 }
 
 /** Server-side VM table pages (GET /v1/batches/:id/vms?limit&offset&hide_failed). */
 async function bindServerVmPager(batchId) {
   const tbody = $("#vms-tbody");
+  const thead = $("#vms-thead");
   const empty = $("#vms-empty");
   const tableWrap = tbody && tbody.closest(".table-wrap");
   const pagers = [$("#vms-pager-top"), $("#vms-pager-bottom")].filter(Boolean);
@@ -1219,13 +1230,14 @@ async function bindServerVmPager(batchId) {
 
   let current = 1;
   let inflight = 0;
+  let colspan = 6;
 
   const paint = async (nextPage, { scroll } = {}) => {
     const page = Math.max(1, nextPage || 1);
     const req = ++inflight;
     const limit = DEFAULT_PAGE_SIZE;
     const offset = (page - 1) * limit;
-    tbody.innerHTML = `<tr><td colspan="9" class="muted">Loading…</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${colspan}" class="muted">Loading…</td></tr>`;
     try {
       const hideFailedQs = hideFailedChk && hideFailedChk.checked ? "&hide_failed=1" : "";
       const data = await api(
@@ -1235,6 +1247,9 @@ async function bindServerVmPager(batchId) {
       const items = data.items || [];
       const total = Number(data.total || 0);
       current = page;
+      const cols = vmsJobColumns(items);
+      colspan = vmsColumnCount(cols);
+      if (thead) thead.innerHTML = vmsTheadHtml(cols);
       if (!total && !items.length) {
         if (tableWrap) tableWrap.style.display = "none";
         pagers.forEach((p) => {
@@ -1247,7 +1262,7 @@ async function bindServerVmPager(batchId) {
       if (tableWrap) tableWrap.style.display = "";
       const meta = pagerMeta(total, page, limit);
       current = meta.page;
-      tbody.innerHTML = items.map((v) => vmRowHtml(batchId, v)).join("");
+      tbody.innerHTML = items.map((v) => vmRowHtml(batchId, v, cols)).join("");
       for (const pager of pagers) {
         renderPagerControls(pager, meta, (p) => paint(p, { scroll: true }));
       }
@@ -1257,7 +1272,7 @@ async function bindServerVmPager(batchId) {
       }
     } catch (err) {
       if (req !== inflight) return;
-      tbody.innerHTML = `<tr><td colspan="9" class="muted">Failed to load VMs: ${escapeHtml(
+      tbody.innerHTML = `<tr><td colspan="${colspan}" class="muted">Failed to load VMs: ${escapeHtml(
         err && err.message ? err.message : String(err)
       )}</td></tr>`;
     }

@@ -2214,6 +2214,7 @@ class Store:
             SELECT
                 COALESCE(vm_name, hostname) AS vm_key,
                 workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
+                iops, bw_bytes, error_message,
                 ROW_NUMBER() OVER (
                     PARTITION BY COALESCE(vm_name, hostname)
                     ORDER BY COALESCE(stopped_at, started_at, created_at) DESC,
@@ -2320,7 +2321,10 @@ class Store:
                        lj.fio_rc AS lj_fio_rc,
                        lj.started_at AS lj_started_at,
                        lj.stopped_at AS lj_stopped_at,
-                       lj.metrics_json AS lj_metrics_json
+                       lj.metrics_json AS lj_metrics_json,
+                       lj.iops AS lj_iops,
+                       lj.bw_bytes AS lj_bw_bytes,
+                       lj.error_message AS lj_error_message
                 FROM batch_vms b
                 {boot_join}
                 LEFT JOIN latest_job lj ON lj.vm_key = b.vm_name AND lj.rn = 1
@@ -2366,8 +2370,13 @@ class Store:
                         if started_at is not None and stopped_at is not None
                         else None
                     ),
+                    "latest_job_iops": r["lj_iops"] if r["lj_iops"] is not None else metrics.get("iops"),
+                    "latest_job_bw_bytes": (
+                        r["lj_bw_bytes"] if r["lj_bw_bytes"] is not None else metrics.get("bw_bytes")
+                    ),
                     "latest_job_tpm": metrics.get("tpm"),
                     "latest_job_nopm": metrics.get("nopm"),
+                    "latest_job_error_message": r["lj_error_message"],
                 }
                 pol = self._conn.execute(
                     "SELECT * FROM vm_policies WHERE batch_id = ? AND vm_name = ?",
