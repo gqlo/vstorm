@@ -46,11 +46,9 @@ const {
   resultsExportFilename,
   parseRoute,
   statusBadge,
-  bootDurationsSeconds,
   durationSeconds,
   csvEscape,
   buildCrossBatchTimestampsCsv,
-  histogramBins,
   DEFAULT_PAGE_SIZE,
   pagerMeta,
   slicePage,
@@ -1082,10 +1080,7 @@ async function renderRun(app, batchId) {
           <dt>Storage</dt><dd>${escapeHtml(bp.storage_class || "—")} / ${escapeHtml(bp.volume_mode || "—")}</dd>
           <dt>Cmdline</dt><dd class="mono">${escapeHtml((bp.cmdline || []).join(" ") || "—")}</dd>
           <dt>guest env</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml(guestEnvLines)}</dd>
-          <dt>Notes</dt><dd><input type="text" id="notes" style="width:100%" value="${escapeHtml(b.notes || "")}" placeholder="Notes…" /></dd>
-          <dt>Label</dt><dd><input type="text" id="label" style="width:100%" value="${escapeHtml(b.label || "")}" placeholder="Label…" /></dd>
         </dl>
-        <button type="button" class="btn primary" id="btn-save-meta">Save notes/label</button>
       </div>
     </div>
 
@@ -1134,20 +1129,7 @@ async function renderRun(app, batchId) {
       </table></div>
       <div class="pager" id="vms-pager-bottom" hidden></div>
       <div class="empty" id="vms-empty" style="display:none">No VMs listed yet.</div>
-    </div>
-
-    <div class="panel">
-      <h3 style="margin-top:0">DV create → guest boot</h3>
-      <p class="muted" style="margin-top:0">
-        Seconds from DataVolume <span class="mono">creationTimestamp</span> (per-VM when known, else earliest in batch; falls back to vstorm start) to the guest boot timestamp (UTC).
-      </p>
-      <div id="boot-chart-stats" class="muted mono" style="margin-bottom:0.5rem;text-align:center"></div>
-      <div class="chart-wrap"><canvas id="boot-chart"></canvas></div>
-      <div id="boot-chart-empty" class="empty" style="display:none">No boot timestamps yet.</div>
     </div>`;
-
-  drawBootHistogram([]); // placeholder until async chart loads
-  loadBootChart(batchId);
 
   // closeActionsMenu removes the document listener; menu-item handlers below
   // call it before they re-render/navigate so the listener never outlives the
@@ -1202,16 +1184,6 @@ async function renderRun(app, batchId) {
     } catch (err) {
       alert("Delete failed: " + (err && err.message ? err.message : err));
     }
-  };
-  $("#btn-save-meta").onclick = async () => {
-    await api("/v1/batches/" + encodeURIComponent(batchId), {
-      method: "PATCH",
-      body: JSON.stringify({
-        notes: $("#notes").value,
-        label: $("#label").value,
-      }),
-    });
-    render();
   };
   const batchDlBtn = $("#btn-download-batch-results");
   if (batchDlBtn) {
@@ -1378,115 +1350,6 @@ async function downloadResultsNdjson(batchId, vm, btn) {
       if (label) btn.textContent = label;
     }
   }
-}
-
-/** Fetch boot-duration samples after the page shell is up (avoids O(n) summary payload). */
-async function loadBootChart(batchId) {
-  const statsEl = $("#boot-chart-stats");
-  try {
-    const data = await api(
-      `/v1/batches/${encodeURIComponent(batchId)}/boot-chart`
-    );
-    // drawBootHistogramFromSamples writes the "N VMs · min · avg · max" line
-    // into #boot-chart-stats above the chart on success.
-    drawBootHistogramFromSamples(data.samples || [], data);
-  } catch (err) {
-    if (statsEl) {
-      statsEl.textContent =
-        "Boot chart unavailable: " + (err && err.message ? err.message : err);
-    }
-  }
-}
-
-function drawBootHistogram(vms, startedAt, dvCreatedAt) {
-  drawBootHistogramFromSamples(bootDurationsSeconds(vms, startedAt, dvCreatedAt));
-}
-
-function drawBootHistogramFromSamples(samples, stats) {
-  const canvas = $("#boot-chart");
-  const emptyEl = $("#boot-chart-empty");
-  const statsEl = $("#boot-chart-stats");
-  if (!canvas || typeof Chart === "undefined") return;
-
-  if (!samples.length) {
-    canvas.style.display = "none";
-    if (emptyEl) emptyEl.style.display = "";
-    if (statsEl) statsEl.textContent = "";
-    return;
-  }
-  canvas.style.display = "";
-  if (emptyEl) emptyEl.style.display = "none";
-
-  const seconds = samples.map((s) => s.seconds);
-  const { labels, counts, edges } = histogramBins(seconds);
-  const sorted = [...seconds].sort((a, b) => a - b);
-  const avg =
-    stats && stats.avg_s != null
-      ? Number(stats.avg_s)
-      : seconds.reduce((a, b) => a + b, 0) / seconds.length;
-  const minS = stats && stats.min_s != null ? Number(stats.min_s) : sorted[0];
-  const maxS =
-    stats && stats.max_s != null ? Number(stats.max_s) : sorted[sorted.length - 1];
-  if (statsEl) {
-    statsEl.textContent =
-      `${samples.length} VMs · min ${Math.round(minS)}s · ` +
-      `avg ${Math.round(avg)}s · max ${Math.round(maxS)}s`;
-  }
-
-  if (state.chart) {
-    try {
-      state.chart.destroy();
-    } catch {
-      /* ignore */
-    }
-    state.chart = null;
-  }
-
-  state.chart = new Chart(canvas, {
-    type: "bar",
-    data: {
-      labels,
-      datasets: [
-        {
-          label: "VMs",
-          data: counts,
-          backgroundColor: "rgba(9, 105, 218, 0.65)",
-          borderColor: "#0969da",
-          borderWidth: 1,
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          callbacks: {
-            afterBody(items) {
-              if (!items.length) return "";
-              const idx = items[0].dataIndex;
-              const a = edges[idx];
-              const b = edges[idx + 1];
-              const last = idx === counts.length - 1;
-              const names = samples
-                .filter((s) => s.seconds >= a && (last ? s.seconds <= b : s.seconds < b))
-                .map((s) => s.vm_name);
-              return names.length ? names.slice(0, 8).join("\n") + (names.length > 8 ? "\n…" : "") : "";
-            },
-          },
-        },
-      },
-      scales: {
-        x: { title: { display: true, text: "Create → guest boot (seconds)" } },
-        y: {
-          beginAtZero: true,
-          ticks: { stepSize: 1, precision: 0 },
-          title: { display: true, text: "VM count" },
-        },
-      },
-    },
-  });
 }
 
 async function renderVm(app, batchId, vm) {

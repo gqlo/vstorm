@@ -439,8 +439,6 @@ pre.payload {
   font-size: 0.8rem;
 }
 
-.chart-wrap { position: relative; height: min(42vh, 420px); min-height: 260px; }
-
 .empty {
   padding: 1.5rem;
   text-align: center;
