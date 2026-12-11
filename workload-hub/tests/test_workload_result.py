@@ -1507,6 +1507,35 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(by_name["soak-vm"]["ui_status"], "stale")
         self.assertEqual(by_name["done-vm"]["ui_status"], "idle")
 
+        # The batch-summary view must not trust a cached vm_summary_json either:
+        # "stale" is time-based, so a cache baked in earlier (e.g. before this
+        # fix, or simply because no new ingest/policy call has happened since)
+        # would otherwise show "stale" forever for a VM that's done for good.
+        self.store._conn.execute(
+            "UPDATE batches SET vm_summary_json = ? WHERE batch_id = ?",
+            (
+                json.dumps(
+                    {
+                        "configured": 2,
+                        "checked_in": 2,
+                        "idle": 0,
+                        "running": 0,
+                        "queued": 0,
+                        "waiting": 0,
+                        "error": 0,
+                        "stale": 2,
+                        "vmi_running": None,
+                    }
+                ),
+                "stale1",
+            ),
+        )
+        self.store._conn.commit()
+        summary = self.store.get_batch("stale1", view="summary")
+        assert summary is not None
+        self.assertEqual(summary["vm_summary"]["stale"], 1)
+        self.assertEqual(summary["vm_summary"]["idle"], 1)
+
     def test_list_batch_vms_unknown_and_result_only_batch(self) -> None:
         self.assertIsNone(self.store.list_batch_vms("missing-batch"))
         self.store.ingest(_fio_payload(batch_id="res-only", vm="solo"))

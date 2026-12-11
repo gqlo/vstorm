@@ -2039,19 +2039,12 @@ class Store:
             timing_src = None
         if meta.get("list_sort_at") is not None:
             stats = self._stats_from_batch_row(meta)
-            raw_vs = meta.get("vm_summary_json")
-            if isinstance(raw_vs, str) and raw_vs.strip():
-                try:
-                    vm_summary = json.loads(raw_vs)
-                    if not isinstance(vm_summary, dict):
-                        vm_summary = self._list_vm_summary(batch_id, meta.get("total_vms"))
-                except json.JSONDecodeError:
-                    vm_summary = self._list_vm_summary(batch_id, meta.get("total_vms"))
-            else:
-                vm_summary = self._list_vm_summary(batch_id, meta.get("total_vms"))
         else:
             stats = self._cycle_stats(batch_id)
-            vm_summary = self._list_vm_summary(batch_id, meta.get("total_vms"))
+        # Always computed live (not from the write-triggered vm_summary_json cache):
+        # per-VM status like "stale" depends on elapsed time since last contact, which
+        # can change with no new ingest/policy call to trigger a cache refresh.
+        vm_summary = self._list_vm_summary(batch_id, meta.get("total_vms"))
         timing = self._batch_timing_fields(timing_src)
         namespaces = _payload_namespaces(summary_payload)
         if not namespaces:
