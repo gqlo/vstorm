@@ -109,6 +109,9 @@ _hdb_prepare() {
     export HDB_RESULT_TXT="$_HDB_WORK/result.txt"
     export HDB_RESULTS_DIR="$_HDB_WORK/results"
     export RESULT_TIMESTAMP_FILE="$_HDB_WORK/timestamp.txt"
+    # Isolate from any real /root/vstorm-system-info.txt so os_release/kernel_version
+    # assertions don't depend on stale host state.
+    export RESULT_SYSTEM_INFO_FILE="$_HDB_WORK/vstorm-system-info.txt"
     export HDB_RAMPUP=0 HDB_DURATION=0 HDB_WAREHOUSES=1 HDB_VU=1
     # Clean slate: a test opts into the data-disk path by exporting these itself.
     unset RESULT_SERVER_URL HDB_DATA_DISK VSTORM_DATA_DISK

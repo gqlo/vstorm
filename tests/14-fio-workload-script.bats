@@ -44,6 +44,9 @@ MOCKEOF
     _WL_FIO_DIR=$(mktemp -d)
     export FIO_DIRECTORY="$_WL_FIO_DIR"
     export RESULT_TIMESTAMP_FILE="$_WL_FIO_DIR/timestamp.txt"
+    # Isolate from any real /root/vstorm-system-info.txt so os_release/kernel_version
+    # assertions don't depend on stale host state.
+    export RESULT_SYSTEM_INFO_FILE="$_WL_FIO_DIR/vstorm-system-info.txt"
     # These tests deliberately run fio in a temp dir on the host (no data disk),
     # so opt into the root-filesystem path. Tests that exercise the refuse path
     # unset this explicitly.

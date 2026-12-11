@@ -253,7 +253,10 @@ input[type="search"] {
 
 .btn.primary {
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: #fff;
+  /* Dark text: white on this gradient falls to ~2.8:1 contrast at the
+     violet end, below WCAG AA for button labels. */
+  color: var(--bg);
+  font-weight: 600;
   border-color: transparent;
   box-shadow: 0 2px 10px -2px rgba(79, 156, 255, 0.55);
 }

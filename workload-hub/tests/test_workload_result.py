@@ -1842,6 +1842,69 @@ class TestStoreQueries(unittest.TestCase):
             detail["identity"]["kernel_version"], "5.14.0-427.13.1.el9_4.x86_64"
         )
 
+    def test_vms_for_batch_os_identity_newest_wins_with_fallback_and_defaults(
+        self,
+    ) -> None:
+        # vm-b never reports a result (only listed in the manifest): its
+        # os_release/kernel_version must stay the nullable defaults.
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "osbatch1",
+                "basename": "rhel9",
+                "total_vms": 3,
+                "vms": ["ns/vm-a", "ns/vm-b", "ns/vm-c"],
+                "reported_at": "2026-07-22T05:50:00Z",
+                "started_at": "2026-07-22T05:48:20Z",
+                "stopped_at": "2026-07-22T05:50:00Z",
+            }
+        )
+        # vm-a: newest row reports a newer, non-null identity -> newest wins.
+        a_early = self.store.ingest(_fio_payload(batch_id="osbatch1", vm="vm-a", cycle=1))
+        a_late = self.store.ingest(_fio_payload(batch_id="osbatch1", vm="vm-a", cycle=2))
+        self.store._conn.execute(
+            "UPDATE results SET stopped_at = 200 WHERE result_id = ?",
+            (a_early["result_id"],),
+        )
+        self.store._conn.execute(
+            "UPDATE results SET os_release = 'Red Hat Enterprise Linux 9.9 (Plow)', "
+            "kernel_version = '5.14.0-new.el9.x86_64', "
+            "stopped_at = 400 WHERE result_id = ?",
+            (a_late["result_id"],),
+        )
+        # vm-c: newest row reports no identity -> keep the older non-null
+        # values rather than clobbering them with NULL.
+        c_early = self.store.ingest(_fio_payload(batch_id="osbatch1", vm="vm-c", cycle=1))
+        c_late = self.store.ingest(_fio_payload(batch_id="osbatch1", vm="vm-c", cycle=2))
+        self.store._conn.execute(
+            "UPDATE results SET os_release = 'Red Hat Enterprise Linux 9.8 (Plow)', "
+            "kernel_version = '5.14.0-old.el9.x86_64', "
+            "stopped_at = 200 WHERE result_id = ?",
+            (c_early["result_id"],),
+        )
+        self.store._conn.execute(
+            "UPDATE results SET os_release = NULL, kernel_version = NULL, "
+            "stopped_at = 400 WHERE result_id = ?",
+            (c_late["result_id"],),
+        )
+        self.store._conn.commit()
+        detail = self.store.get_batch("osbatch1")
+        vms = {v["vm_name"]: v for v in detail["vms"]}
+        self.assertEqual(
+            vms["vm-a"]["os_release"], "Red Hat Enterprise Linux 9.9 (Plow)"
+        )
+        self.assertEqual(vms["vm-a"]["kernel_version"], "5.14.0-new.el9.x86_64")
+        self.assertEqual(
+            vms["vm-c"]["os_release"], "Red Hat Enterprise Linux 9.8 (Plow)"
+        )
+        self.assertEqual(vms["vm-c"]["kernel_version"], "5.14.0-old.el9.x86_64")
+        # vm-b never reports a result (only listed in the manifest): its
+        # os_release/kernel_version must stay the nullable defaults.
+        self.assertIsNone(vms["vm-b"]["os_release"])
+        self.assertIsNone(vms["vm-b"]["kernel_version"])
+
     def test_get_vm_lists_latest_job_first(self) -> None:
         early = self.store.ingest(_fio_payload(batch_id="ord1", vm="vm1", cycle=1, iops=1000.0))
         late = self.store.ingest(_fio_payload(batch_id="ord1", vm="vm1", cycle=2, iops=2000.0))
@@ -2489,6 +2552,39 @@ class TestGenericMetrics(unittest.TestCase):
             self.assertEqual(
                 int(store2._conn.execute("PRAGMA user_version").fetchone()[0]), 1
             )
+        finally:
+            store2.close()
+
+    def test_migration_adds_os_release_and_kernel_version_columns(self) -> None:
+        # Ingest a row on the current schema, then simulate an older DB that
+        # predates the os_release/kernel_version columns by dropping them.
+        self.store.ingest(_hdb_payload(batch_id="osmig1", vm="vm1", cycle=1))
+        self.store._conn.execute("ALTER TABLE results DROP COLUMN os_release")
+        self.store._conn.execute("ALTER TABLE results DROP COLUMN kernel_version")
+        self.store._conn.commit()
+        self.store.close()
+        # Reopen: _ensure_columns must re-add both columns without losing the
+        # pre-existing row.
+        store2 = wr.Store(Path(self._td.name))
+        try:
+            cols = {r[1] for r in store2._conn.execute("PRAGMA table_info(results)")}
+            self.assertIn("os_release", cols)
+            self.assertIn("kernel_version", cols)
+            old_row = store2._conn.execute(
+                "SELECT vm_name, os_release, kernel_version FROM results"
+                " WHERE batch_id = 'osmig1'"
+            ).fetchone()
+            self.assertEqual(old_row["vm_name"], "vm1")
+            self.assertIsNone(old_row["os_release"])
+            self.assertIsNone(old_row["kernel_version"])
+            # New identity values can be ingested after the migration.
+            store2.ingest(_hdb_payload(batch_id="osmig1", vm="vm2", cycle=1))
+            new_row = store2._conn.execute(
+                "SELECT os_release, kernel_version FROM results"
+                " WHERE batch_id = 'osmig1' AND vm_name = 'vm2'"
+            ).fetchone()
+            self.assertEqual(new_row["os_release"], "Red Hat Enterprise Linux 9.9 (Plow)")
+            self.assertEqual(new_row["kernel_version"], "5.14.0-427.13.1.el9_4.x86_64")
         finally:
             store2.close()
 
