@@ -438,8 +438,8 @@ setup_file() {
   [[ "$content" == *"name: dry002-ns-2"* ]]
 
   # --- VM names ---
-  [[ "$content" == *"name: rhel9-dry002-1"* ]]
-  [[ "$content" == *"name: rhel9-dry002-2"* ]]
+  [[ "$content" == *"name: dry002-rhel9-1"* ]]
+  [[ "$content" == *"name: dry002-rhel9-2"* ]]
 
   # cleanup
   rm -f logs/dry002-dryrun.yaml

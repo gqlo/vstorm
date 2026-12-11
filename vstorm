@@ -1257,7 +1257,7 @@ create_vm_service() {
 	    next_service_nodeport
 	    SSH_NODEPORT_LINE="    nodePort: $SSH_NODEPORT"
 	    node_port_info=$SSH_NODEPORT
-	    svc_name="svc-nodeport-$(join_name "$VM_BASENAME" "$BATCH_ID")"
+	    svc_name="svc-nodeport-$(join_name "$BATCH_ID" "$VM_BASENAME")"
 	    if (( VM_SERVICE_TARGET_PORT != VM_SERVICE_PORT )); then
 		log_message "Creating NodePort Service ${C_VAL}$svc_name${C_RST} on nodePort ${C_VAL}$SSH_NODEPORT${C_RST} (port ${C_VAL}$VM_SERVICE_PORT${C_RST} -> targetPort ${C_VAL}$VM_SERVICE_TARGET_PORT${C_RST}) for VMs in namespace: ${C_VAL}$namespace${C_RST}"
 	    else
@@ -1268,7 +1268,7 @@ create_vm_service() {
 	    SVC_NAME_SUFFIX=clusterip
 	    SSH_NODEPORT_LINE=
 	    node_port_info=
-	    svc_name="svc-clusterip-$(join_name "$VM_BASENAME" "$BATCH_ID")"
+	    svc_name="svc-clusterip-$(join_name "$BATCH_ID" "$VM_BASENAME")"
 	    if (( VM_SERVICE_TARGET_PORT != VM_SERVICE_PORT )); then
 		log_message "Creating ClusterIP Service ${C_VAL}$svc_name${C_RST} (port ${C_VAL}$VM_SERVICE_PORT${C_RST} -> targetPort ${C_VAL}$VM_SERVICE_TARGET_PORT${C_RST}) for VMs in namespace: ${C_VAL}$namespace${C_RST}"
 	    else
@@ -2253,11 +2253,11 @@ create_virtualmachines() {
 
         # Create VMs for this namespace
         for ((vm=1; vm<=vms_in_this_namespace; vm++)); do
-	    local vm_name="${namespace}/$(join_name "$VM_BASENAME" "$BATCH_ID" "$VM_ID")"
+	    local vm_name="${namespace}/$(join_name "$BATCH_ID" "$VM_BASENAME" "$VM_ID")"
 	    if [[ -z "${existing_vms[$vm_name]:-}" ]] ; then
 		log_message "Creating VirtualMachine ${C_VAL}$VM_ID${C_RST} for namespace: ${C_VAL}$namespace${C_RST}"
 		local data_dv_name
-		data_dv_name="$(join_name "$VM_BASENAME" "$BATCH_ID" "$VM_ID" "data")"
+		data_dv_name="$(join_name "$BATCH_ID" "$VM_BASENAME" "$VM_ID" "data")"
 		local data_dv_templates_vm="" data_dv_template_vm="" data_volume_vm=""
 		if [[ -n "$DATA_DISK_SIZE" ]] ; then
 		    data_dv_template_vm=${data_dv_template//__DATA_DV_NAME__/$data_dv_name}
@@ -3640,7 +3640,7 @@ main() {
 	    for entry in "${VM_SERVICE_INFO[@]}"; do
 		IFS=: read -r ns_name svc_type node_port svc_port target_port <<< "$entry"
 		if [[ "$svc_type" == clusterip ]]; then
-		    svc_host="svc-clusterip-$(join_name "$VM_BASENAME" "$BATCH_ID").${ns_name}.svc.cluster.local"
+		    svc_host="svc-clusterip-$(join_name "$BATCH_ID" "$VM_BASENAME").${ns_name}.svc.cluster.local"
 		    if (( svc_port == 22 )); then
 			echo "  ${ns_name}: ssh -o PubkeyAuthentication=no root@${svc_host}"
 		    else

@@ -1,7 +1,7 @@
 apiVersion: kubevirt.io/v1
 kind: VirtualMachine
 metadata:
-  name: {VM_BASENAME}-{BATCH_ID}-{vm-id}
+  name: {BATCH_ID}-{VM_BASENAME}-{vm-id}
   namespace: {vm-ns}
   labels:
     batch-id: "{BATCH_ID}"
@@ -13,7 +13,7 @@ spec:
     metadata:
       annotations:
         cdi.kubevirt.io/smartCloneFromExistingSnapshot: {vm-ns}/{VM_BASENAME}-{vm-ns}
-      name: {VM_BASENAME}-{BATCH_ID}-{vm-id}
+      name: {BATCH_ID}-{VM_BASENAME}-{vm-id}
     spec:
       storage:
         accessModes:
@@ -62,7 +62,7 @@ spec:
         pod: {}
       volumes:
       - dataVolume:
-          name: {VM_BASENAME}-{BATCH_ID}-{vm-id}
+          name: {BATCH_ID}-{VM_BASENAME}-{vm-id}
         name: vda
       {DATA_VOLUME}
       {CLOUDINIT_VOLUME}

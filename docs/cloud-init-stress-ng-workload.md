@@ -99,7 +99,7 @@ From the host, use **cluster-tools/vm/log-vm** (uses `virtctl ssh`; set `STRESS_
 ```bash
 cluster-tools/vm/log-vm <vm-name> <namespace> [lines]
 cluster-tools/vm/log-vm -u <unit> <vm-name> <namespace> [lines]
-# Example: cluster-tools/vm/log-vm rhel9-abc123-1 abc123-ns-1 30
+# Example: cluster-tools/vm/log-vm abc123-rhel9-1 abc123-ns-1 30
 # Set password: STRESS_WORKLOAD_PASSWORD=<your-vm-root-password> cluster-tools/vm/log-vm <vm> <ns>
 ```
 

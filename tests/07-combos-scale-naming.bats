@@ -144,7 +144,7 @@ setup_file() {
   [ "$status" -eq 0 ]
 
   # --- VM name uses basename ---
-  [[ "$output" == *"name: myvm-cmb030-1"* ]]
+  [[ "$output" == *"name: cmb030-myvm-1"* ]]
 
   # --- VolumeSnapshot references pvc-base-name ---
   [[ "$output" == *"persistentVolumeClaimName: myvm-base"* ]]
@@ -165,7 +165,7 @@ setup_file() {
   [ "$status" -eq 0 ]
 
   # --- VM name uses custom basename ---
-  [[ "$output" == *"name: myvm-cmb031-1"* ]]
+  [[ "$output" == *"name: cmb031-myvm-1"* ]]
 
   # --- VolumeSnapshot PVC references the auto-derived pvc-base-name (myvm-base) ---
   [[ "$output" == *"persistentVolumeClaimName: myvm-base"* ]]
@@ -191,8 +191,8 @@ setup_file() {
   [[ "$output" == *"kind: DataSource"* ]]
 
   # --- VM uses custom basename ---
-  [[ "$output" == *"name: custom-vm-cmb032-1"* ]]
-  [[ "$output" == *"name: custom-vm-cmb032-2"* ]]
+  [[ "$output" == *"name: cmb032-custom-vm-1"* ]]
+  [[ "$output" == *"name: cmb032-custom-vm-2"* ]]
 
   # --- Labels use custom basename ---
   [[ "$output" == *'vm-basename: "custom-vm"'* ]]
@@ -207,10 +207,10 @@ setup_file() {
   [ "$status" -eq 0 ]
 
   # --- VM names use custom basename ---
-  [[ "$output" == *"name: myvm-cmb033-1"* ]]
-  [[ "$output" == *"name: myvm-cmb033-2"* ]]
-  [[ "$output" == *"name: myvm-cmb033-3"* ]]
-  [[ "$output" == *"name: myvm-cmb033-4"* ]]
+  [[ "$output" == *"name: cmb033-myvm-1"* ]]
+  [[ "$output" == *"name: cmb033-myvm-2"* ]]
+  [[ "$output" == *"name: cmb033-myvm-3"* ]]
+  [[ "$output" == *"name: cmb033-myvm-4"* ]]
 
   # --- 2 namespaces ---
   [[ "$output" == *"name: cmb033-ns-1"* ]]
@@ -230,7 +230,7 @@ setup_file() {
   [ "$status" -eq 0 ]
 
   # --- VM name uses custom basename ---
-  [[ "$output" == *"name: myvm-cmb034-1"* ]]
+  [[ "$output" == *"name: cmb034-myvm-1"* ]]
 
   # --- Base DV uses custom basename ---
   [[ "$output" == *"name: myvm-base"* ]]
@@ -270,8 +270,8 @@ setup_file() {
   [[ "$output" == *"http://example.com/disk.qcow2"* ]]
 
   # --- Two VMs ---
-  [[ "$output" == *"name: myvm-cmb034a-1"* ]]
-  [[ "$output" == *"name: myvm-cmb034a-2"* ]]
+  [[ "$output" == *"name: cmb034a-myvm-1"* ]]
+  [[ "$output" == *"name: cmb034a-myvm-2"* ]]
 }
 
 # ---------------------------------------------------------------
@@ -329,15 +329,29 @@ setup_file() {
   vm_count=$(echo "$output" | grep -c "kind: VirtualMachine")
   [ "$vm_count" -eq 4 ]
 
-  # --- VM names use myvm- prefix ---
-  [[ "$output" == *"name: myvm-cmb034c-1"* ]]
-  [[ "$output" == *"name: myvm-cmb034c-2"* ]]
-  [[ "$output" == *"name: myvm-cmb034c-3"* ]]
-  [[ "$output" == *"name: myvm-cmb034c-4"* ]]
+  # --- VM names include myvm basename ---
+  [[ "$output" == *"name: cmb034c-myvm-1"* ]]
+  [[ "$output" == *"name: cmb034c-myvm-2"* ]]
+  [[ "$output" == *"name: cmb034c-myvm-3"* ]]
+  [[ "$output" == *"name: cmb034c-myvm-4"* ]]
 
   # --- The old broken default must NOT appear ---
   [[ "$output" != *"persistentVolumeClaimName: base"* ]]
   [[ "$output" != *"persistentVolumeClaimName: vm-base"* ]]
+}
+
+# ---------------------------------------------------------------
+# COMBO-34d: --basename=myvm + --service uses batch-id-first naming
+#   Service names are batch-id-first like VM/DV names (join_name
+#   order), e.g. svc-nodeport-{BATCH_ID}-{VM_BASENAME}.
+# ---------------------------------------------------------------
+@test "combo: basename + service uses batch-id-first naming" {
+  run bash "$VSTORM" -n --batch-id=cmb034d --datasource=rhel9 --basename=myvm \
+    --service --vms=1 --namespaces=1
+  [ "$status" -eq 0 ]
+
+  [[ "$output" == *"name: svc-nodeport-cmb034d-myvm"* ]]
+  [[ "$output" != *"name: svc-nodeport-myvm-cmb034d"* ]]
 }
 
 # ===============================================================

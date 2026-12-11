@@ -140,6 +140,13 @@ def _hdb_payload(
 
 
 class TestHelpers(unittest.TestCase):
+    def test_merge_bound_ignores_none(self) -> None:
+        self.assertEqual(wr._merge_bound(min, 5, 3), 3)
+        self.assertEqual(wr._merge_bound(max, 5, 9), 9)
+        self.assertEqual(wr._merge_bound(max, 5, None), 5)
+        self.assertEqual(wr._merge_bound(min, None, 4), 4)
+        self.assertIsNone(wr._merge_bound(max, None, None))
+
     def test_normalize_record_type_aliases(self) -> None:
         self.assertEqual(wr._normalize_record_type("batch"), "manifest")
         self.assertEqual(wr._normalize_record_type("cycle"), "result")
@@ -407,6 +414,75 @@ class TestStoreIngest(unittest.TestCase):
         assert summary is not None
         self.assertEqual(summary["workload_kind"], "fio/hammerdb")
 
+    def test_summary_drops_boot_when_another_kind_present(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "heartbeat",
+                "source": "guest",
+                "workload_kind": "boot",
+                "status": "booted",
+                "agent_state": "booted",
+                "batch_id": "wk4",
+                "vm_name": "vm1",
+                "hostname": "vm1",
+                "boot_timestamp": "2026-07-22T05:50:25Z",
+                "reported_at": "2026-07-22T05:50:26Z",
+            }
+        )
+        self.store.ingest(_hdb_payload(batch_id="wk4", vm="vm2"))
+        summary = self.store.get_batch("wk4", view="summary")
+        assert summary is not None
+        self.assertEqual(summary["workload_kind"], "hammerdb")
+
+    def test_summary_workload_kind_boot_only(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "heartbeat",
+                "source": "guest",
+                "workload_kind": "boot",
+                "status": "booted",
+                "agent_state": "booted",
+                "batch_id": "wk5",
+                "vm_name": "vm1",
+                "hostname": "vm1",
+                "boot_timestamp": "2026-07-22T05:50:25Z",
+                "reported_at": "2026-07-22T05:50:26Z",
+            }
+        )
+        summary = self.store.get_batch("wk5", view="summary")
+        assert summary is not None
+        self.assertEqual(summary["workload_kind"], "boot")
+
+    def test_boot_heartbeat_reports_cpu_mem_os_kernel(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "heartbeat",
+                "source": "guest",
+                "workload_kind": "boot",
+                "status": "booted",
+                "agent_state": "booted",
+                "batch_id": "boot2",
+                "vm_name": "vm-boot2",
+                "hostname": "vm-boot2",
+                "boot_timestamp": "2026-07-22T05:50:25Z",
+                "reported_at": "2026-07-22T05:50:26Z",
+                "cpu_count": 8,
+                "mem_total_kb": 5242880,
+                "os_release": "Red Hat Enterprise Linux 9.9 (Plow)",
+                "kernel_version": "5.14.0-new.el9.x86_64",
+            }
+        )
+        detail = self.store.get_batch("boot2")
+        assert detail is not None
+        vm = {v["vm_name"]: v for v in detail["vms"]}["vm-boot2"]
+        self.assertEqual(vm["cpu_count"], 8)
+        self.assertEqual(vm["mem_total_kb"], 5242880)
+        self.assertEqual(vm["os_release"], "Red Hat Enterprise Linux 9.9 (Plow)")
+        self.assertEqual(vm["kernel_version"], "5.14.0-new.el9.x86_64")
+
     def test_summary_workload_kind_none_without_guest_results(self) -> None:
         self.store.ingest(
             {
@@ -635,6 +711,149 @@ class TestStoreIngest(unittest.TestCase):
     def test_ingest_requires_batch_id(self) -> None:
         with self.assertRaises(ValueError):
             self.store.ingest({"record_type": "result", "source": "guest"})
+
+    def test_manifest_different_basenames_same_batch_merge_counts(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "multi1",
+                "basename": "fio-rhel9",
+                "total_vms": 2,
+                "total_namespaces": 1,
+                "namespaces": ["multi1-ns-1"],
+                "vms": ["multi1-ns-1/fio-rhel9-multi1-1", "multi1-ns-1/fio-rhel9-multi1-2"],
+                "reported_at": "2026-07-22T05:50:00Z",
+                "started_at": "2026-07-22T05:48:00Z",
+                "stopped_at": "2026-07-22T05:50:00Z",
+            }
+        )
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "multi1",
+                "basename": "stress-ng",
+                "total_vms": 3,
+                "total_namespaces": 1,
+                "namespaces": ["multi1-ns-1"],
+                "vms": [
+                    "multi1-ns-1/stress-ng-multi1-1",
+                    "multi1-ns-1/stress-ng-multi1-2",
+                    "multi1-ns-1/stress-ng-multi1-3",
+                ],
+                "reported_at": "2026-07-22T06:00:00Z",
+                "started_at": "2026-07-22T05:55:00Z",
+                "stopped_at": "2026-07-22T06:00:00Z",
+            }
+        )
+        batch = self.store.get_batch("multi1")
+        assert batch is not None
+        self.assertEqual(batch["basename"], "fio-rhel9, stress-ng")
+        self.assertEqual(batch["total_vms"], 5)
+        self.assertEqual(batch["total_namespaces"], 1)
+        namespaces_row = self.store._conn.execute(
+            "SELECT namespaces_json FROM batches WHERE batch_id = ?", ("multi1",)
+        ).fetchone()
+        self.assertCountEqual(json.loads(namespaces_row["namespaces_json"]), ["multi1-ns-1"])
+        # Batch span covers both runs, not just the latest.
+        self.assertEqual(batch["started_at"], 1784699280)  # 05:48:00
+        self.assertEqual(batch["stopped_at"], 1784700000)  # 06:00:00
+        vm_names = {v["vm_name"] for v in batch["vms"]}
+        self.assertEqual(
+            vm_names,
+            {
+                "fio-rhel9-multi1-1",
+                "fio-rhel9-multi1-2",
+                "stress-ng-multi1-1",
+                "stress-ng-multi1-2",
+                "stress-ng-multi1-3",
+            },
+        )
+
+    def test_manifest_same_basename_repost_does_not_double_count(self) -> None:
+        for total in (2, 2, 5):
+            self.store.ingest(
+                {
+                    "schema_version": 1,
+                    "record_type": "manifest",
+                    "source": "vstorm",
+                    "manifest_phase": "progress" if total == 2 else "final",
+                    "batch_id": "repost1",
+                    "basename": "rhel9",
+                    "total_vms": total,
+                    "reported_at": "2026-07-22T05:50:00Z",
+                    "started_at": "2026-07-22T05:48:00Z",
+                    "stopped_at": "2026-07-22T05:50:00Z",
+                }
+            )
+        batch = self.store.get_batch("repost1")
+        assert batch is not None
+        self.assertEqual(batch["total_vms"], 5)
+        self.assertEqual(batch["basename"], "rhel9")
+
+    def test_manifest_reused_batch_id_preserves_other_basenames_vm_timing(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "multi2",
+                "basename": "fio-rhel9",
+                "total_vms": 1,
+                "vms": ["ns1/fio-rhel9-multi2-1"],
+                "vm_dv_created": {"fio-rhel9-multi2-1": "2026-07-22T05:49:10Z"},
+                "reported_at": "2026-07-22T05:50:00Z",
+                "started_at": "2026-07-22T05:48:00Z",
+            }
+        )
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "multi2",
+                "basename": "stress-ng",
+                "total_vms": 1,
+                "vms": ["ns1/stress-ng-multi2-1"],
+                "vm_dv_created": {"stress-ng-multi2-1": "2026-07-22T05:59:10Z"},
+                "reported_at": "2026-07-22T06:00:00Z",
+                "started_at": "2026-07-22T05:55:00Z",
+            }
+        )
+        row = self.store._conn.execute(
+            "SELECT dv_created_at FROM batch_vms WHERE batch_id = ? AND vm_name = ?",
+            ("multi2", "fio-rhel9-multi2-1"),
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["dv_created_at"], 1784699350)
+        count = self.store._conn.execute(
+            "SELECT COUNT(*) AS c FROM batch_vms WHERE batch_id = ?", ("multi2",)
+        ).fetchone()["c"]
+        self.assertEqual(count, 2)
+
+    def test_manifest_repost_without_stopped_at_keeps_stored_bounds(self) -> None:
+        base = {
+            "schema_version": 1,
+            "record_type": "manifest",
+            "source": "vstorm",
+            "batch_id": "bound1",
+            "basename": "fio-rhel9",
+            "total_vms": 1,
+            "vms": ["ns1/fio-rhel9-bound1-1"],
+            "reported_at": "2026-07-22T05:50:00Z",
+        }
+        self.store.ingest(
+            {**base, "started_at": "2026-07-22T05:48:00Z", "stopped_at": "2026-07-22T05:58:00Z"}
+        )
+        # Progress manifest: no stopped_at yet; must not raise TypeError.
+        self.store.ingest({**base, "started_at": "2026-07-22T05:49:00Z"})
+        batch = self.store.get_batch("bound1")
+        assert batch is not None
+        self.assertEqual(batch["started_at"], wr._payload_unix(base | {"s": "2026-07-22T05:48:00Z"}, "s"))
+        self.assertEqual(batch["stopped_at"], wr._payload_unix(base | {"s": "2026-07-22T05:58:00Z"}, "s"))
 
     def test_list_results_filter_includes_legacy_alias(self) -> None:
         self.store.ingest(_fio_payload(batch_id="f1", cycle=1))
@@ -1361,7 +1580,8 @@ class TestStoreQueries(unittest.TestCase):
                 "reported_at": "2026-07-28T11:07:00Z",
             }
         )
-        # Stale: old last_poll_at
+        # Done (idle, no more work expected) despite an ancient last_poll_at --
+        # a one-shot guest that finished long ago must not read as "stale".
         self.store._conn.execute(
             """
             UPDATE vm_policies
@@ -1379,7 +1599,7 @@ class TestStoreQueries(unittest.TestCase):
         by_name = {x["vm_name"]: x for x in page["items"]}
         self.assertEqual(by_name["run-vm"]["ui_status"], "running")
         self.assertEqual(by_name["err-vm"]["ui_status"], "error")
-        self.assertEqual(by_name["idle-vm"]["ui_status"], "stale")
+        self.assertEqual(by_name["idle-vm"]["ui_status"], "idle")
         self.assertEqual(by_name["wait-vm"]["ui_status"], "waiting")
 
         self.store.set_policy("ui1", "idle-vm", mode="count", remaining=3)
@@ -1403,6 +1623,69 @@ class TestStoreQueries(unittest.TestCase):
         self.assertIsNone(summary.get("boot_stats"))
         self.assertEqual(summary["vm_summary"]["vmi_running"], 1)
 
+    def test_policy_stale_only_when_more_work_is_expected(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "stale1",
+                "basename": "rhel9",
+                "total_vms": 2,
+                "vms": ["ns/soak-vm", "ns/done-vm"],
+                "reported_at": "2026-07-28T12:00:00Z",
+            }
+        )
+        # soak-vm: forever mode but no contact in a long time -> genuinely stale.
+        self.store.set_policy("stale1", "soak-vm", mode="forever")
+        self.store._conn.execute(
+            "UPDATE vm_policies SET last_poll_at = 1 WHERE batch_id = ? AND vm_name = ?",
+            ("stale1", "soak-vm"),
+        )
+        # done-vm: a one-shot that finished long ago -> idle, not stale, no
+        # matter how old last_poll_at is (no more contact is ever expected).
+        self.store.set_policy("stale1", "done-vm", mode="idle", remaining=0)
+        self.store._conn.execute(
+            "UPDATE vm_policies SET last_poll_at = 1, agent_state = 'idle' "
+            "WHERE batch_id = ? AND vm_name = ?",
+            ("stale1", "done-vm"),
+        )
+        self.store._conn.commit()
+        page = self.store.list_batch_vms("stale1", limit=10, offset=0)
+        assert page is not None
+        by_name = {x["vm_name"]: x for x in page["items"]}
+        self.assertEqual(by_name["soak-vm"]["ui_status"], "stale")
+        self.assertEqual(by_name["done-vm"]["ui_status"], "idle")
+
+        # The batch-summary view must not trust a cached vm_summary_json either:
+        # "stale" is time-based, so a cache baked in earlier (e.g. before this
+        # fix, or simply because no new ingest/policy call has happened since)
+        # would otherwise show "stale" forever for a VM that's done for good.
+        self.store._conn.execute(
+            "UPDATE batches SET vm_summary_json = ? WHERE batch_id = ?",
+            (
+                json.dumps(
+                    {
+                        "configured": 2,
+                        "checked_in": 2,
+                        "idle": 0,
+                        "running": 0,
+                        "queued": 0,
+                        "waiting": 0,
+                        "error": 0,
+                        "stale": 2,
+                        "vmi_running": None,
+                    }
+                ),
+                "stale1",
+            ),
+        )
+        self.store._conn.commit()
+        summary = self.store.get_batch("stale1", view="summary")
+        assert summary is not None
+        self.assertEqual(summary["vm_summary"]["stale"], 1)
+        self.assertEqual(summary["vm_summary"]["idle"], 1)
+
     def test_list_batch_vms_unknown_and_result_only_batch(self) -> None:
         self.assertIsNone(self.store.list_batch_vms("missing-batch"))
         self.store.ingest(_fio_payload(batch_id="res-only", vm="solo"))
@@ -1411,6 +1694,105 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(page["total"], 1)
         self.assertEqual(page["items"][0]["vm_name"], "solo")
         self.assertIsNotNone(page["items"][0]["boot_timestamp_unix"])
+
+    def test_list_batch_vms_exposes_latest_job_fields(self) -> None:
+        self.store.ingest(_fio_payload(batch_id="lj1", vm="vm1", cycle=1))
+        self.store.ingest(_hdb_payload(batch_id="lj1", vm="vm1", cycle=2, tpm=5000.0, nopm=2000.0))
+        page = self.store.list_batch_vms("lj1", limit=10, offset=0)
+        assert page is not None
+        item = page["items"][0]
+        self.assertEqual(item["vm_name"], "vm1")
+        # The hammerdb cycle (2) is newer than the fio cycle (1) -> it wins.
+        self.assertEqual(item["latest_job_type"], "hammerdb")
+        self.assertEqual(item["latest_job_status"], "ok")
+        self.assertEqual(item["latest_job_rc"], 0)
+        self.assertIsNotNone(item["latest_job_started_at"])
+        self.assertIsNotNone(item["latest_job_stopped_at"])
+        self.assertEqual(item["latest_job_duration_s"], 70)
+        self.assertEqual(item["latest_job_tpm"], 5000.0)
+        self.assertEqual(item["latest_job_nopm"], 2000.0)
+        self.assertIsNone(item["latest_job_iops"])
+        self.assertIsNone(item["latest_job_bw_bytes"])
+
+    def test_list_batch_vms_exposes_fio_metrics_and_error_message(self) -> None:
+        self.store.ingest(
+            _fio_payload(batch_id="lj4", vm="vm1", iops=2000.0, bw=8192000.0, fio_rc=1, status="fio_error")
+        )
+        page = self.store.list_batch_vms("lj4", limit=10, offset=0)
+        assert page is not None
+        item = page["items"][0]
+        self.assertEqual(item["latest_job_type"], "fio")
+        self.assertEqual(item["latest_job_status"], "fio_error")
+        self.assertEqual(item["latest_job_rc"], 1)
+        self.assertEqual(item["latest_job_iops"], 2000.0)
+        self.assertEqual(item["latest_job_bw_bytes"], 8192000.0)
+        self.assertEqual(item["latest_job_error_message"], "fio failed")
+        self.assertIsNone(item["latest_job_tpm"])
+        self.assertIsNone(item["latest_job_nopm"])
+
+    def test_list_batch_vms_hide_failed_filters_and_recomputes_total(self) -> None:
+        self.store.ingest(_fio_payload(batch_id="lj2", vm="vm-ok", fio_rc=0, status="ok"))
+        self.store.ingest(
+            _fio_payload(batch_id="lj2", vm="vm-bad", fio_rc=1, status="fio_error")
+        )
+        page_all = self.store.list_batch_vms("lj2", limit=10, offset=0)
+        assert page_all is not None
+        self.assertEqual(page_all["total"], 2)
+        names_all = {it["vm_name"] for it in page_all["items"]}
+        self.assertEqual(names_all, {"vm-ok", "vm-bad"})
+
+        page_ok = self.store.list_batch_vms("lj2", limit=10, offset=0, hide_failed=True)
+        assert page_ok is not None
+        self.assertEqual(page_ok["total"], 1)
+        self.assertEqual(page_ok["items"][0]["vm_name"], "vm-ok")
+
+    def test_list_batch_vms_hide_failed_keeps_vms_without_a_job_yet(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "lj3",
+                "basename": "rhel9",
+                "total_vms": 1,
+                "vms": ["ns/vm-pending"],
+                "reported_at": "2026-07-22T05:50:00Z",
+            }
+        )
+        page = self.store.list_batch_vms("lj3", limit=10, offset=0, hide_failed=True)
+        assert page is not None
+        self.assertEqual(page["total"], 1)
+        self.assertEqual(page["items"][0]["vm_name"], "vm-pending")
+        self.assertIsNone(page["items"][0]["latest_job_type"])
+
+    def test_list_batch_vms_hide_failed_excludes_setup_error_with_no_result(self) -> None:
+        # A guest-side setup_error (record_type "error", no "result" row ever
+        # produced) must still be picked up as the VM's latest job, so Hide
+        # failed excludes it instead of showing it as having no job at all.
+        self.store.ingest(_fio_payload(batch_id="lj4", vm="vm-ok", fio_rc=0, status="ok"))
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "error",
+                "source": "guest",
+                "workload_kind": "fio",
+                "batch_id": "lj4",
+                "vm_name": "vm-setup-failed",
+                "status": "setup_error",
+                "error_message": "no data disk",
+                "reported_at": "2026-07-22T05:55:00Z",
+            }
+        )
+        page_all = self.store.list_batch_vms("lj4", limit=10, offset=0)
+        assert page_all is not None
+        self.assertEqual(page_all["total"], 2)
+        by_name = {it["vm_name"]: it for it in page_all["items"]}
+        self.assertEqual(by_name["vm-setup-failed"]["latest_job_status"], "setup_error")
+
+        page_ok = self.store.list_batch_vms("lj4", limit=10, offset=0, hide_failed=True)
+        assert page_ok is not None
+        self.assertEqual(page_ok["total"], 1)
+        self.assertEqual(page_ok["items"][0]["vm_name"], "vm-ok")
 
     def test_summary_recovers_from_corrupt_summary_json(self) -> None:
         self.store.ingest(
@@ -1841,6 +2223,122 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(
             detail["identity"]["kernel_version"], "5.14.0-427.13.1.el9_4.x86_64"
         )
+
+    def test_get_vm_identity_falls_back_to_boot_heartbeat_without_results(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "heartbeat",
+                "source": "guest",
+                "workload_kind": "boot",
+                "status": "booted",
+                "agent_state": "booted",
+                "batch_id": "ident3",
+                "vm_name": "vm1",
+                "hostname": "vm1",
+                "boot_timestamp": "2026-07-22T05:50:25Z",
+                "reported_at": "2026-07-22T05:50:26Z",
+                "cpu_count": 8,
+                "mem_total_kb": 5242880,
+                "os_release": "Red Hat Enterprise Linux 9.9 (Plow)",
+                "kernel_version": "5.14.0-new.el9.x86_64",
+            }
+        )
+        detail = self.store.get_vm("ident3", "vm1")
+        assert detail is not None
+        self.assertEqual(detail["identity"]["cpu_count"], 8)
+        self.assertEqual(detail["identity"]["mem_total_kb"], 5242880)
+        self.assertEqual(
+            detail["identity"]["os_release"], "Red Hat Enterprise Linux 9.9 (Plow)"
+        )
+        self.assertEqual(detail["identity"]["kernel_version"], "5.14.0-new.el9.x86_64")
+
+    def test_get_vm_identity_result_hostname_survives_heartbeat_fallback(self) -> None:
+        # A result row carries an authoritative hostname but no boot/system
+        # info, so the heartbeat fallback still runs -- it must not clobber
+        # the hostname a real result already reported with the heartbeat's.
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "result",
+                "source": "guest",
+                "workload_kind": "fio",
+                "status": "ok",
+                "fio_start": "2026-07-22T05:50:50Z",
+                "fio_stop": "2026-07-22T05:52:00Z",
+                "reported_at": "2026-07-22T05:52:03Z",
+                "hostname": "vm1-result-host",
+                "batch_id": "hbhost1",
+                "vm_name": "vm1",
+                "cycle": 1,
+                "fio_rc": 0,
+            }
+        )
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "heartbeat",
+                "source": "guest",
+                "workload_kind": "fio",
+                "agent_state": "idle",
+                "batch_id": "hbhost1",
+                "vm_name": "vm1",
+                "hostname": "vm1-heartbeat-host",
+                "boot_timestamp": "2026-07-22T05:50:25Z",
+                "reported_at": "2026-07-22T05:50:26Z",
+            }
+        )
+        detail = self.store.get_vm("hbhost1", "vm1")
+        assert detail is not None
+        self.assertEqual(detail["identity"]["hostname"], "vm1-result-host")
+        self.assertIsNotNone(detail["identity"]["boot_timestamp_unix"])
+
+    def test_get_vm_identity_heartbeat_fallback_merges_across_multiple_rows(self) -> None:
+        # The first heartbeat received can be a sparse host-status ping (no
+        # boot info); a later heartbeat carries the actual boot timestamp and
+        # system identity. The fallback must not stop at the first
+        # (reported_at-earliest) heartbeat row -- it has to pick up fields
+        # from later ones too.
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "heartbeat",
+                "source": "guest",
+                "workload_kind": "fio",
+                "agent_state": "idle",
+                "batch_id": "hbsparse1",
+                "vm_name": "vm1",
+                "hostname": "vm1",
+                "reported_at": "2026-07-22T05:50:00Z",
+            }
+        )
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "heartbeat",
+                "source": "guest",
+                "workload_kind": "boot",
+                "agent_state": "booted",
+                "batch_id": "hbsparse1",
+                "vm_name": "vm1",
+                "hostname": "vm1",
+                "boot_timestamp": "2026-07-22T05:50:25Z",
+                "reported_at": "2026-07-22T05:50:26Z",
+                "cpu_count": 8,
+                "mem_total_kb": 5242880,
+                "os_release": "Red Hat Enterprise Linux 9.9 (Plow)",
+                "kernel_version": "5.14.0-new.el9.x86_64",
+            }
+        )
+        detail = self.store.get_vm("hbsparse1", "vm1")
+        assert detail is not None
+        self.assertEqual(detail["identity"]["cpu_count"], 8)
+        self.assertEqual(detail["identity"]["mem_total_kb"], 5242880)
+        self.assertEqual(
+            detail["identity"]["os_release"], "Red Hat Enterprise Linux 9.9 (Plow)"
+        )
+        self.assertEqual(detail["identity"]["kernel_version"], "5.14.0-new.el9.x86_64")
+        self.assertIsNotNone(detail["identity"]["boot_timestamp_unix"])
 
     def test_vms_for_batch_os_identity_newest_wins_with_fallback_and_defaults(
         self,

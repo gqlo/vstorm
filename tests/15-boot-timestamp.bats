@@ -101,6 +101,7 @@ EOF
     [[ "$first" == "$again" ]]
 }
 
+# Verifies `bash "$SCRIPT"` writes OS_RELEASE/KERNEL_VERSION to RESULT_SYSTEM_INFO_FILE.
 @test "boot-ts: writes OS release and kernel version to the system info file" {
     run bash "$SCRIPT"
     [[ "$status" -eq 0 ]]
@@ -112,6 +113,7 @@ EOF
     [[ "$output" == *"kernel_version="* ]]
 }
 
+# Verifies `bash "$SCRIPT"` tolerates a RESULT_SYSTEM_INFO_FILE whose parent dir can't be created.
 @test "boot-ts: an unwritable system info path warns but does not abort the script" {
     # Block the parent dir with a regular file (not a directory), so
     # mkdir -p genuinely fails regardless of root/non-root -- exercising the
@@ -161,6 +163,10 @@ assert p.get("batch_id") == "btpost01"
 assert p.get("vm_name") == "vm-btpost01-1"
 assert p.get("boot_timestamp")
 assert p.get("agent_state") == "booted"
+assert isinstance(p.get("cpu_count"), int)
+assert isinstance(p.get("mem_total_kb"), int)
+assert p.get("os_release")
+assert p.get("kernel_version")
 PY
 }
 

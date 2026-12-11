@@ -88,8 +88,32 @@
     return { rc, iops, bw, tpm, nopm, error };
   }
 
-  function fmtWorkloadStatus(uiStatus) {
-    return uiStatus === "running" ? "running" : "idle";
+  /** Which optional latest-job columns (IOPS/BW/TPM/NOPM/Error) have data on this page. */
+  function vmsJobColumns(items) {
+    const { rc: _rc, ...cols } = jobMetricColumns(
+      (items || []).map((v) => ({
+        iops: v && v.latest_job_iops,
+        bw_bytes: v && v.latest_job_bw_bytes,
+        tpm: v && v.latest_job_tpm,
+        nopm: v && v.latest_job_nopm,
+        error_message: v && v.latest_job_error_message,
+      }))
+    );
+    return cols;
+  }
+
+  /** Header row for the run-detail VMs table, with optional columns per `cols`. */
+  function vmsTheadHtml(cols) {
+    return `<tr><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th>${
+      cols.iops ? "<th>IOPS avg</th>" : ""
+    }${cols.bw ? "<th>BW avg</th>" : ""}${cols.tpm ? "<th>TPM</th>" : ""}${
+      cols.nopm ? "<th>NOPM</th>" : ""
+    }${cols.error ? "<th>Error</th>" : ""}</tr>`;
+  }
+
+  /** Total column count for the run-detail VMs table (6 fixed + optional ones). */
+  function vmsColumnCount(cols) {
+    return 6 + Object.values(cols).filter(Boolean).length;
   }
 
   /** Summary-strip totals for the runs list: batch count, configured VMs, error records. */
@@ -664,7 +688,9 @@
     fmtBw,
     fmtMemGiB,
     jobMetricColumns,
-    fmtWorkloadStatus,
+    vmsJobColumns,
+    vmsTheadHtml,
+    vmsColumnCount,
     summarizeBatchList,
     summarizeWorkload,
     compareJobsNewestFirst,

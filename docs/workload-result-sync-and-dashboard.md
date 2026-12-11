@@ -247,32 +247,32 @@ readability (a real POST includes every VM’s per-VM timestamps).
   "dv_created_at": "2026-07-22T05:48:45Z",
   "dv_ready_at": "2026-07-22T05:48:47Z",
   "vm_dv_created": {
-    "rhel9-8a494b-1": "2026-07-22T05:48:45Z",
-    "rhel9-8a494b-2": "2026-07-22T05:48:46Z"
+    "8a494b-rhel9-1": "2026-07-22T05:48:45Z",
+    "8a494b-rhel9-2": "2026-07-22T05:48:46Z"
   },
   "vm_dv_ready": {
-    "rhel9-8a494b-1": "2026-07-22T05:48:47Z",
-    "rhel9-8a494b-2": "2026-07-22T05:48:48Z"
+    "8a494b-rhel9-1": "2026-07-22T05:48:47Z",
+    "8a494b-rhel9-2": "2026-07-22T05:48:48Z"
   },
   "vm_ssh_ready": {
-    "rhel9-8a494b-1": "2026-07-22T05:49:10Z",
-    "rhel9-8a494b-2": "2026-07-22T05:49:11Z"
+    "8a494b-rhel9-1": "2026-07-22T05:49:10Z",
+    "8a494b-rhel9-2": "2026-07-22T05:49:11Z"
   },
   "ssh_ready_at": "2026-07-22T05:49:10Z",
   "ssh_ready_status": "ok",
   "dv_created": [
-    {"namespace": "8a494b-ns-1", "name": "rhel9-8a494b-1", "created_at": "2026-07-22T05:48:45Z", "ready_at": "2026-07-22T05:48:47Z", "role": "root", "phase": "Succeeded"}
+    {"namespace": "8a494b-ns-1", "name": "8a494b-rhel9-1", "created_at": "2026-07-22T05:48:45Z", "ready_at": "2026-07-22T05:48:47Z", "role": "root", "phase": "Succeeded"}
   ],
   "pvc_created_at": "2026-07-22T05:48:46Z",
   "vm_pvc_created": {
-    "rhel9-8a494b-1": "2026-07-22T05:48:46Z",
-    "rhel9-8a494b-2": "2026-07-22T05:48:47Z"
+    "8a494b-rhel9-1": "2026-07-22T05:48:46Z",
+    "8a494b-rhel9-2": "2026-07-22T05:48:47Z"
   },
   "vm_data_pvc_created": {
-    "rhel9-8a494b-1": "2026-07-22T05:48:48Z"
+    "8a494b-rhel9-1": "2026-07-22T05:48:48Z"
   },
   "pvc_created": [
-    {"namespace": "8a494b-ns-1", "name": "rhel9-8a494b-1", "created_at": "2026-07-22T05:48:46Z", "role": "root"}
+    {"namespace": "8a494b-ns-1", "name": "8a494b-rhel9-1", "created_at": "2026-07-22T05:48:46Z", "role": "root"}
   ],
   "batch_id": "8a494b",
   "basename": "rhel9",
@@ -280,8 +280,8 @@ readability (a real POST includes every VM’s per-VM timestamps).
   "total_namespaces": 2,
   "namespaces": ["8a494b-ns-1", "8a494b-ns-2"],
   "vms": [
-    "8a494b-ns-1/rhel9-8a494b-1",
-    "8a494b-ns-1/rhel9-8a494b-2"
+    "8a494b-ns-1/8a494b-rhel9-1",
+    "8a494b-ns-1/8a494b-rhel9-2"
   ],
   "cores": 4,
   "memory": "8Gi",
@@ -507,7 +507,7 @@ aggregates VM timing rows across batches matching the current filters (`GET /v1/
 | Idle | Policy idle (or remaining 0), not workload-running |
 | Queued | Policy `once`/`count`/`forever` but not currently in a cycle |
 | Not contacted | Listed in the manifest VM list (or seen empty), never contacted collector (`ui_status` / summary key: `waiting`) |
-| Error / stale | Last status error, or no poll within ~120s |
+| Error / stale | Last status error, or no contact within ~120s **while more cycles are still expected** (policy `forever`, or `count` with remaining > 0). A one-shot guest that already finished reads `idle`, however long ago that was — not `stale`. |
 
 Example: `10 created · 8 contacted · 8 VMI running · 2 workload running · 4 idle · 2 not contacted`.
 
@@ -522,14 +522,19 @@ controls on Timestamps tables and the VM Cycles table when there are more than 1
 | Column | Meaning |
 |--------|---------|
 | VM | Link to VM detail |
-| Workload status | `running` (mid-fio) or `idle` (everything else) |
-| `dv_creation_s` | Root PVC bound − DV created (seconds) |
-| `data_dv_creation_s` | Data PVC bound − data DV created (seconds); blank when no data disk |
-| `vm_ready_s` | Boot − DV created (seconds) |
-| Boot | Boot timestamp when known |
+| Type | `workload_kind` of the VM's latest job (fio / hammerdb / …); `—` before any job reports |
+| Status | Latest job's status badge (ok / error); `—` before any job reports |
+| job start / job stop | Latest job's start/stop timestamps |
+| Duration | Latest job's stop − start (seconds) |
+| rc | Latest job's return code |
+| TPM / NOPM | Latest job's HammerDB throughput metrics (blank for non-HammerDB workloads) |
 
-Base DV / VolumeSnapshot absolute timestamps remain in the Timestamps / CSV views
-(not on the run summary or VMs table; see Boot timestamp above for the full CSV column list).
+A **Hide failed** checkbox filters out VMs whose latest job reported a non-ok
+status or non-zero rc (`GET …/vms?hide_failed=1`); VMs with no job yet are kept.
+
+DV/PVC/boot provisioning timings moved to the dedicated **View object creation
+timestamps** page (not on the VMs table; see Boot timestamp above for the full
+CSV column list).
 
 ### 3. VM detail
 
@@ -559,7 +564,7 @@ Base DV / VolumeSnapshot absolute timestamps remain in the Timestamps / CSV view
 ### Browse UX rules
 
 - Home = **vstorm batches first**, not a flat dump of cycle files.
-- VM status chips on run detail and the VMs table Workload status column show only `running` or `idle`.
+- VM status chips on run detail show only `running` or `idle`; the VMs table Status column reflects the latest job's actual ok/error outcome.
 - Every stored result is one click from its **full JSON**.
 - Deep links: `/#/runs/{batch_id}`, `/#/runs/{batch_id}/vms/{vm}`, payload routes.
 - Prefer skim-friendly tables; large JSON behind “View payload”.

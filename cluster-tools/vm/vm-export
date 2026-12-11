@@ -42,13 +42,14 @@ fi
 
 VM_NAME=$1
 NAMESPACE=$2
-OUTPUT_FILE="${VM_NAME}-$(date +%F).qcow2"
 
 for cmd in virtctl oc ; do
     if [[ -z "$(type -t "$cmd")" ]] ; then
         fatal "$cmd command is not installed"
     fi
 done
+
+OUTPUT_FILE="${VM_NAME}-$(date +%F).qcow2"
 
 echo "--- Step 1: Stopping VM $VM_NAME in $NAMESPACE ---"
 vm_status=$(oc get vm/"$VM_NAME" -n "$NAMESPACE" -o jsonpath='{.status.printableStatus}' 2>/dev/null || true)
@@ -62,10 +63,17 @@ fi
 
 echo "--- Step 2: Creating Export and Starting Download ---"
 # Note: 'virtctl vmexport download' combines creating the CR and downloading the bytes
+# --volume selects the root disk's DataVolume, which vstorm templates always name
+# after the VM itself (see templates/vm-*.yaml) -- NOT the in-VM disk device name
+# ("vda"), which the export API doesn't use for volume selection.
+# --port-forward avoids depending on an Ingress/Route being configured for the
+# export proxy, which many clusters don't have set up.
 virtctl vmexport download "${VM_NAME}-export" \
     --vm="$VM_NAME" \
+    --volume="$VM_NAME" \
     --output="$OUTPUT_FILE" \
     -n "$NAMESPACE" \
+    --port-forward \
     --insecure  # Often needed if OCP ingress uses self-signed certs
 
 if [[ $? -eq 0 ]]; then

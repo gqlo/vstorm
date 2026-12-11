@@ -85,6 +85,50 @@ def _payload_namespaces(bp: dict[str, Any] | None) -> list[str]:
     return [str(x) for x in bp["namespaces"] if x is not None and str(x).strip()]
 
 
+def _merge_bound(pick: Any, old: float | None, new: float | None) -> float | None:
+    """Combine a stored and incoming batch time bound, ignoring ``None`` on either side."""
+    vals = [v for v in (old, new) if v is not None]
+    return pick(vals) if vals else None
+
+
+def _merge_basename_subtotals(
+    existing_json: str | None,
+    basename: Any,
+    total_vms: Any,
+    namespaces: list[str],
+) -> tuple[str | None, int | None, list[str], str]:
+    """Fold one manifest's (basename, total_vms, namespaces) into the batch's
+    running per-basename subtotals.
+
+    A batch_id reused across vstorm runs with different --basename values
+    accumulates VM counts / namespaces across basenames instead of the latest
+    manifest clobbering the others. Re-posting the same basename (progress ->
+    final) only overwrites that basename's own subtotal.
+    """
+    subtotals: dict[str, dict[str, Any]] = {}
+    if existing_json:
+        try:
+            parsed = json.loads(existing_json)
+            if isinstance(parsed, dict):
+                subtotals = parsed
+        except json.JSONDecodeError:
+            subtotals = {}
+    key = str(basename) if basename else ""
+    subtotals[key] = {
+        "total_vms": int(total_vms) if total_vms is not None else None,
+        "namespaces": namespaces,
+    }
+    merged_basename = ", ".join(sorted(k for k in subtotals if k)) or (key or None)
+    vms_values = [
+        int(v["total_vms"]) for v in subtotals.values() if v.get("total_vms") is not None
+    ]
+    merged_total_vms = sum(vms_values) if vms_values else None
+    merged_namespaces = sorted(
+        {ns for v in subtotals.values() for ns in (v.get("namespaces") or [])}
+    )
+    return merged_basename, merged_total_vms, merged_namespaces, json.dumps(subtotals)
+
+
 def _payload_api_server(bp: dict[str, Any] | None) -> str | None:
     if not bp:
         return None
@@ -512,6 +556,11 @@ class Store:
             self._conn.execute("ALTER TABLE batches ADD COLUMN namespaces_json TEXT")
         if "summary_json" not in batch_cols:
             self._conn.execute("ALTER TABLE batches ADD COLUMN summary_json TEXT")
+        if "basenames_json" not in batch_cols:
+            # Per-basename {total_vms, namespaces} subtotals, so a batch_id reused
+            # across runs with different --basename values (vstorm) accumulates
+            # VM counts / namespaces instead of the latest manifest clobbering them.
+            self._conn.execute("ALTER TABLE batches ADD COLUMN basenames_json TEXT")
         list_stat_cols = {
             "cycle_count": "INTEGER",
             "event_count": "INTEGER",
@@ -726,7 +775,10 @@ class Store:
             if _is_manifest(record_type):
                 # Replace previous manifest result link if any
                 old = self._conn.execute(
-                    "SELECT batch_result_id FROM batches WHERE batch_id = ?",
+                    """
+                    SELECT batch_result_id, basenames_json, started_at, stopped_at
+                    FROM batches WHERE batch_id = ?
+                    """,
                     (batch_id,),
                 ).fetchone()
                 if old and old["batch_result_id"]:
@@ -740,13 +792,31 @@ class Store:
                 namespaces = _payload_namespaces(payload)
                 api_server = _payload_api_server(payload)
                 summary = _manifest_summary(payload)
+                merged_basename, merged_total_vms, merged_namespaces, basenames_json = (
+                    _merge_basename_subtotals(
+                        old["basenames_json"] if old else None,
+                        payload.get("basename"),
+                        payload.get("total_vms"),
+                        namespaces,
+                    )
+                )
+                merged_total_namespaces = (
+                    len(merged_namespaces) if merged_namespaces else payload.get("total_namespaces")
+                )
+                # Span the whole batch (all basenames), not just the latest manifest.
+                merged_started_at = _merge_bound(
+                    min, old["started_at"] if old else None, started_at
+                )
+                merged_stopped_at = _merge_bound(
+                    max, old["stopped_at"] if old else None, stopped_at
+                )
                 self._conn.execute(
                     """
                     INSERT INTO batches (
                         batch_id, basename, total_vms, total_namespaces, started_at, stopped_at,
                         cloudinit, cores, memory, batch_result_id, api_server, namespaces_json,
-                        summary_json, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        summary_json, basenames_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(batch_id) DO UPDATE SET
                         basename=excluded.basename,
                         total_vms=excluded.total_vms,
@@ -760,22 +830,24 @@ class Store:
                         api_server=excluded.api_server,
                         namespaces_json=excluded.namespaces_json,
                         summary_json=excluded.summary_json,
+                        basenames_json=excluded.basenames_json,
                         updated_at=excluded.updated_at
                     """,
                     (
                         batch_id,
-                        payload.get("basename"),
-                        payload.get("total_vms"),
-                        payload.get("total_namespaces"),
-                        started_at,
-                        stopped_at,
+                        merged_basename,
+                        merged_total_vms,
+                        merged_total_namespaces,
+                        merged_started_at,
+                        merged_stopped_at,
                         payload.get("cloudinit"),
                         payload.get("cores"),
                         payload.get("memory"),
                         result_id,
                         api_server,
-                        json.dumps(namespaces),
+                        json.dumps(merged_namespaces),
                         json.dumps(summary),
+                        basenames_json,
                         now,
                     ),
                 )
@@ -1574,7 +1646,6 @@ class Store:
     ) -> dict[str, Any]:
         """Workload status counts for the batch list without loading the manifest."""
         now = int(time.time())
-        stale_after = 120
         known: dict[str, str] = {}
         vmi_known = 0
         vmi_running = 0
@@ -1591,18 +1662,7 @@ class Store:
                 vmi_known += 1
                 if str(phase).strip().lower() == "running":
                     vmi_running += 1
-            last = p.get("last_poll_at") or p.get("last_status_at")
-            if p.get("agent_state") == "running":
-                st = "running"
-            elif p.get("agent_state") == "error":
-                st = "error"
-            elif last and (now - int(last)) > stale_after:
-                st = "stale"
-            elif p["mode"] == "forever" or (p["mode"] == "count" and p["remaining"] > 0):
-                st = "queued"
-            else:
-                st = "idle"
-            known[name] = st
+            known[name] = self._policy_ui_status(p, now)
 
         for r in self._conn.execute(
             """
@@ -1933,7 +1993,9 @@ class Store:
 
         Reads from result records (workload_kind is guest-workload only, never on
         the manifest). Returns a single kind, or "/"-joined kinds when a batch
-        ran more than one; None when no guest workload has reported.
+        ran more than one; None when no guest workload has reported. "boot" is
+        every VM's baseline heartbeat, so it is dropped once another kind is
+        present and only shown on its own for boot-only batches.
         """
         kinds = [
             row["workload_kind"]
@@ -1947,7 +2009,10 @@ class Store:
                 (batch_id,),
             )
         ]
-        return "/".join(kinds) if kinds else None
+        non_boot_kinds = [k for k in kinds if k != "boot"]
+        if non_boot_kinds:
+            return "/".join(non_boot_kinds)
+        return kinds[0] if kinds else None
 
     def _parse_metrics_bag(self, raw: Any) -> dict[str, float]:
         """Parse a metrics_json / batch_metrics_json blob into a float bag."""
@@ -2046,19 +2111,12 @@ class Store:
             timing_src = None
         if meta.get("list_sort_at") is not None:
             stats = self._stats_from_batch_row(meta)
-            raw_vs = meta.get("vm_summary_json")
-            if isinstance(raw_vs, str) and raw_vs.strip():
-                try:
-                    vm_summary = json.loads(raw_vs)
-                    if not isinstance(vm_summary, dict):
-                        vm_summary = self._list_vm_summary(batch_id, meta.get("total_vms"))
-                except json.JSONDecodeError:
-                    vm_summary = self._list_vm_summary(batch_id, meta.get("total_vms"))
-            else:
-                vm_summary = self._list_vm_summary(batch_id, meta.get("total_vms"))
         else:
             stats = self._cycle_stats(batch_id)
-            vm_summary = self._list_vm_summary(batch_id, meta.get("total_vms"))
+        # Always computed live (not from the write-triggered vm_summary_json cache):
+        # per-VM status like "stale" depends on elapsed time since last contact, which
+        # can change with no new ingest/policy call to trigger a cache refresh.
+        vm_summary = self._list_vm_summary(batch_id, meta.get("total_vms"))
         timing = self._batch_timing_fields(timing_src)
         namespaces = _payload_namespaces(summary_payload)
         if not namespaces:
@@ -2097,8 +2155,14 @@ class Store:
         return out
 
     def _replace_batch_vms(self, batch_id: str, payload: dict[str, Any]) -> None:
-        """Replace per-VM index rows from a manifest payload (caller holds lock)."""
-        self._conn.execute("DELETE FROM batch_vms WHERE batch_id = ?", (batch_id,))
+        """Upsert this manifest's per-VM index rows (caller holds lock).
+
+        Scoped to the VM names in this payload only (INSERT OR REPLACE, keyed on
+        (batch_id, vm_name)) rather than wiping every batch_vms row for batch_id
+        first: a batch_id reused across vstorm runs with different --basename
+        values posts a separate manifest per run, and a blanket delete would
+        erase the DV/PVC/SSH timing already recorded for other basenames' VMs.
+        """
         named: dict[str, str | None] = {}
         if isinstance(payload.get("vms"), list):
             for entry in payload["vms"]:
@@ -2162,7 +2226,7 @@ class Store:
         if rows:
             self._conn.executemany(
                 """
-                INSERT INTO batch_vms (
+                INSERT OR REPLACE INTO batch_vms (
                     batch_id, vm_name, namespace,
                     dv_created_at, dv_ready_at, pvc_created_at, pvc_bound_at,
                     data_dv_created_at, data_dv_ready_at, data_pvc_created_at, data_pvc_bound_at,
@@ -2202,6 +2266,30 @@ class Store:
         {"vm_name", "dv_creation_s", "vm_ready_s", "vm_provision_s", "boot_timestamp"}
     )
 
+    # One row per VM: its most recent fio/hammerdb result (the "latest job"),
+    # newest-first by the same ordering get_vm() uses for a VM's cycles.
+    _LATEST_JOB_CTE = """
+        WITH latest_job AS (
+            SELECT
+                COALESCE(vm_name, hostname) AS vm_key,
+                workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
+                iops, bw_bytes, error_message,
+                ROW_NUMBER() OVER (
+                    PARTITION BY COALESCE(vm_name, hostname)
+                    ORDER BY COALESCE(stopped_at, started_at, created_at) DESC,
+                             cycle DESC, created_at DESC
+                ) AS rn
+            FROM results
+            WHERE batch_id = ? AND record_type IN ('result', 'cycle', 'error', 'event')
+        )
+    """
+    _LATEST_JOB_FAILED_CLAUSE = """
+        AND NOT (
+            (lj.status IS NOT NULL AND lj.status != 'ok')
+            OR (COALESCE(lj.rc, lj.fio_rc) IS NOT NULL AND COALESCE(lj.rc, lj.fio_rc) != 0)
+        )
+    """
+
     def list_batch_vms(
         self,
         batch_id: str,
@@ -2210,6 +2298,7 @@ class Store:
         offset: int = 0,
         sort: str = "vm_name",
         order: str = "asc",
+        hide_failed: bool = False,
     ) -> dict[str, Any] | None:
         """Paginated VM rows for a batch (from batch_vms index + live policy/status)."""
         with self._lock:
@@ -2227,9 +2316,27 @@ class Store:
             # Merge policy-only / result-only names into the index for complete paging.
             self._sync_extra_vm_names(batch_id)
 
-            total = self._conn.execute(
-                "SELECT COUNT(*) AS c FROM batch_vms WHERE batch_id = ?", (batch_id,)
-            ).fetchone()["c"]
+            failed_clause = self._LATEST_JOB_FAILED_CLAUSE if hide_failed else ""
+            if hide_failed:
+                total = self._conn.execute(
+                    f"""
+                    {self._LATEST_JOB_CTE}
+                    SELECT COUNT(*) AS c
+                    FROM batch_vms b
+                    LEFT JOIN latest_job lj ON lj.vm_key = b.vm_name AND lj.rn = 1
+                    WHERE b.batch_id = ?
+                    {failed_clause}
+                    """,
+                    (batch_id, batch_id),
+                ).fetchone()["c"]
+            else:
+                # Unfiltered: the join can only narrow matches (hide_failed), never
+                # widen them (lj.rn = 1 is at most one row per vm_key), so the total
+                # is just the inventory count -- skip ranking/joining job history for it.
+                total = self._conn.execute(
+                    "SELECT COUNT(*) AS c FROM batch_vms WHERE batch_id = ?",
+                    (batch_id,),
+                ).fetchone()["c"]
 
             lim = max(1, min(int(limit), VM_LIST_PAGE_MAX))
             off = max(0, int(offset))
@@ -2267,16 +2374,30 @@ class Store:
                     "(boot.boot_ts IS NULL OR b.pvc_bound_at IS NULL), "
                     f"(boot.boot_ts - b.pvc_bound_at) {sort_dir}, b.vm_name ASC"
                 )
-            query_params: list[Any] = []
+            query_params: list[Any] = [batch_id]
             if needs_boot:
                 query_params.append(batch_id)
-            query_params.extend([batch_id, lim, off])
+            query_params.append(batch_id)
+            query_params.extend([lim, off])
             rows = self._conn.execute(
                 f"""
-                SELECT b.*
+                {self._LATEST_JOB_CTE}
+                SELECT b.*,
+                       lj.workload_kind AS lj_workload_kind,
+                       lj.status AS lj_status,
+                       lj.rc AS lj_rc,
+                       lj.fio_rc AS lj_fio_rc,
+                       lj.started_at AS lj_started_at,
+                       lj.stopped_at AS lj_stopped_at,
+                       lj.metrics_json AS lj_metrics_json,
+                       lj.iops AS lj_iops,
+                       lj.bw_bytes AS lj_bw_bytes,
+                       lj.error_message AS lj_error_message
                 FROM batch_vms b
                 {boot_join}
+                LEFT JOIN latest_job lj ON lj.vm_key = b.vm_name AND lj.rn = 1
                 WHERE b.batch_id = ?
+                {failed_clause}
                 ORDER BY {order_sql}
                 LIMIT ? OFFSET ?
                 """,
@@ -2289,6 +2410,10 @@ class Store:
             now = int(time.time())
             for r in rows:
                 name = r["vm_name"]
+                lj_rc = r["lj_rc"] if r["lj_rc"] is not None else r["lj_fio_rc"]
+                metrics = self._parse_metrics_bag(r["lj_metrics_json"])
+                started_at = r["lj_started_at"]
+                stopped_at = r["lj_stopped_at"]
                 item: dict[str, Any] = {
                     "vm_name": name,
                     "namespace": r["namespace"],
@@ -2303,6 +2428,23 @@ class Store:
                     "data_pvc_bound_at_unix": r["data_pvc_bound_at"],
                     "ssh_ready_at_unix": r["ssh_ready_at"],
                     "boot_timestamp_unix": boots.get(name),
+                    "latest_job_type": r["lj_workload_kind"],
+                    "latest_job_status": r["lj_status"],
+                    "latest_job_rc": lj_rc,
+                    "latest_job_started_at": started_at,
+                    "latest_job_stopped_at": stopped_at,
+                    "latest_job_duration_s": (
+                        (stopped_at - started_at)
+                        if started_at is not None and stopped_at is not None
+                        else None
+                    ),
+                    "latest_job_iops": r["lj_iops"] if r["lj_iops"] is not None else metrics.get("iops"),
+                    "latest_job_bw_bytes": (
+                        r["lj_bw_bytes"] if r["lj_bw_bytes"] is not None else metrics.get("bw_bytes")
+                    ),
+                    "latest_job_tpm": metrics.get("tpm"),
+                    "latest_job_nopm": metrics.get("nopm"),
+                    "latest_job_error_message": r["lj_error_message"],
                 }
                 pol = self._conn.execute(
                     "SELECT * FROM vm_policies WHERE batch_id = ? AND vm_name = ?",
@@ -2378,6 +2520,27 @@ class Store:
                 boots[name] = int(r["boot_timestamp_unix"])
         return boots
 
+    # fio/hammerdb guests POST once and exit -- they do not poll GET /v1/policy
+    # (legacy; see docs) -- so last_poll_at/last_status_at only ever advance at
+    # ingest time. "stale" must therefore only fire while the policy still
+    # expects further contact (forever / count-with-remaining); otherwise every
+    # VM that finished more than _STALE_AFTER_S ago would wrongly read "stale"
+    # forever instead of "idle".
+    _STALE_AFTER_S = 120
+
+    def _policy_ui_status(self, p: dict[str, Any], now: int) -> str:
+        if p.get("agent_state") == "running":
+            return "running"
+        if p.get("agent_state") == "error":
+            return "error"
+        expects_more = p["mode"] == "forever" or (p["mode"] == "count" and p["remaining"] > 0)
+        if expects_more:
+            last = p.get("last_poll_at") or p.get("last_status_at")
+            if last and (now - int(last)) > self._STALE_AFTER_S:
+                return "stale"
+            return "queued"
+        return "idle"
+
     def _vm_policy_ui_fields(
         self,
         pol: sqlite3.Row | None,
@@ -2385,20 +2548,9 @@ class Store:
         name: str,
         now: int,
     ) -> dict[str, Any]:
-        stale_after = 120
         if pol:
             p = self._policy_row_to_dict(pol, batch_id, name)
-            last = p.get("last_poll_at") or p.get("last_status_at")
-            if p.get("agent_state") == "running":
-                ui_status = "running"
-            elif p.get("agent_state") == "error":
-                ui_status = "error"
-            elif last and (now - int(last)) > stale_after:
-                ui_status = "stale"
-            elif p["mode"] == "forever" or (p["mode"] == "count" and p["remaining"] > 0):
-                ui_status = "queued"
-            else:
-                ui_status = "idle"
+            ui_status = self._policy_ui_status(p, now)
             return {
                 "policy_mode": p["mode"],
                 "policy_remaining": p["remaining"],
@@ -2445,6 +2597,31 @@ class Store:
                     "data_dv_ready_at_unix": None,
                     "data_pvc_created_at_unix": None,
                     "data_pvc_bound_at_unix": None,
+                    "cpu_count": None,
+                    "mem_total_kb": None,
+                    "os_release": None,
+                    "kernel_version": None,
+                    "hostname": None,
+                }
+
+        # batch_vms persists across every manifest posted under this batch_id
+        # (unlike batch_payload, which only ever holds the latest one), so a
+        # batch_id reused across runs with different --basename values still
+        # lists every run's VMs here even before any of them report a result.
+        for r in self._conn.execute(
+            "SELECT vm_name, namespace FROM batch_vms WHERE batch_id = ?", (batch_id,)
+        ):
+            name = r["vm_name"]
+            if name and name not in named:
+                named[name] = {
+                    "vm_name": name,
+                    "namespace": r["namespace"],
+                    "from_metadata": False,
+                    "cycle_count": 0,
+                    "last_stopped_at": None,
+                    "latest_iops": None,
+                    "latest_bw_bytes": None,
+                    "boot_timestamp_unix": None,
                     "cpu_count": None,
                     "mem_total_kb": None,
                     "os_release": None,
@@ -2524,11 +2701,11 @@ class Store:
         # Boot heartbeats (shared across workloads) fill boot_timestamp when no result yet.
         for r in self._conn.execute(
             """
-            SELECT vm_name, hostname, boot_timestamp_unix
+            SELECT vm_name, hostname, boot_timestamp_unix,
+                   cpu_count, mem_total_kb, os_release, kernel_version
             FROM results
             WHERE batch_id = ?
               AND record_type IN ('heartbeat', 'status')
-              AND boot_timestamp_unix IS NOT NULL
             ORDER BY reported_at ASC, created_at ASC
             """,
             (batch_id,),
@@ -2550,8 +2727,18 @@ class Store:
                 "hostname": None,
             }
             cur["hostname"] = r["hostname"] or cur.get("hostname")
-            if cur.get("boot_timestamp_unix") is None:
+            if cur.get("boot_timestamp_unix") is None and r["boot_timestamp_unix"] is not None:
                 cur["boot_timestamp_unix"] = r["boot_timestamp_unix"]
+            # Fallback only: a workload result reporting these (set above) stays
+            # authoritative over the boot heartbeat's earlier snapshot.
+            if cur.get("cpu_count") is None and r["cpu_count"] is not None:
+                cur["cpu_count"] = r["cpu_count"]
+            if cur.get("mem_total_kb") is None and r["mem_total_kb"] is not None:
+                cur["mem_total_kb"] = r["mem_total_kb"]
+            if not cur.get("os_release") and r["os_release"]:
+                cur["os_release"] = r["os_release"]
+            if not cur.get("kernel_version") and r["kernel_version"]:
+                cur["kernel_version"] = r["kernel_version"]
             named[name] = cur
 
         batch_dv_unix = (
@@ -2624,7 +2811,6 @@ class Store:
 
         # Attach policy / agent status for each VM
         now = int(time.time())
-        stale_after = 120
         for name, cur in named.items():
             pol = self._conn.execute(
                 "SELECT * FROM vm_policies WHERE batch_id = ? AND vm_name = ?",
@@ -2637,17 +2823,7 @@ class Store:
                 cur["agent_state"] = p.get("agent_state")
                 cur["last_poll_at"] = p.get("last_poll_at")
                 cur["vmi_phase"] = p.get("vmi_phase")
-                last = p.get("last_poll_at") or p.get("last_status_at")
-                if p.get("agent_state") == "running":
-                    cur["ui_status"] = "running"
-                elif p.get("agent_state") == "error":
-                    cur["ui_status"] = "error"
-                elif last and (now - int(last)) > stale_after:
-                    cur["ui_status"] = "stale"
-                elif p["mode"] == "forever" or (p["mode"] == "count" and p["remaining"] > 0):
-                    cur["ui_status"] = "queued"
-                else:
-                    cur["ui_status"] = "idle"
+                cur["ui_status"] = self._policy_ui_status(p, now)
             else:
                 cur["policy_mode"] = None
                 cur["policy_remaining"] = None
@@ -2782,23 +2958,38 @@ class Store:
                     }
                 )
 
-            if identity.get("boot_timestamp_unix") is None:
-                hb = self._conn.execute(
+            if not all(
+                identity.get(k) for k in ("cpu_count", "mem_total_kb", "os_release", "kernel_version")
+            ) or identity.get("boot_timestamp_unix") is None:
+                # Fallback only: a workload result reporting these (collected above)
+                # stays authoritative over the boot heartbeat's earlier snapshot. Scan
+                # every heartbeat row (not just the first) since the host-heartbeat
+                # interface allows sparse records -- the earliest one received may
+                # lack fields a later one reports.
+                for hb in self._conn.execute(
                     """
-                    SELECT boot_timestamp_unix, hostname
+                    SELECT boot_timestamp_unix, hostname,
+                           cpu_count, mem_total_kb, os_release, kernel_version
                     FROM results
                     WHERE batch_id = ?
                       AND record_type IN ('heartbeat', 'status')
-                      AND boot_timestamp_unix IS NOT NULL
                       AND (vm_name = ? OR hostname = ?)
                     ORDER BY reported_at ASC, created_at ASC
-                    LIMIT 1
                     """,
                     (batch_id, vm_name, vm_name),
-                ).fetchone()
-                if hb:
-                    identity["boot_timestamp_unix"] = hb["boot_timestamp_unix"]
-                    identity["hostname"] = hb["hostname"] or identity.get("hostname")
+                ):
+                    if identity.get("boot_timestamp_unix") is None and hb["boot_timestamp_unix"] is not None:
+                        identity["boot_timestamp_unix"] = hb["boot_timestamp_unix"]
+                    if not identity.get("hostname") and hb["hostname"]:
+                        identity["hostname"] = hb["hostname"]
+                    if identity.get("cpu_count") is None and hb["cpu_count"] is not None:
+                        identity["cpu_count"] = hb["cpu_count"]
+                    if identity.get("mem_total_kb") is None and hb["mem_total_kb"] is not None:
+                        identity["mem_total_kb"] = hb["mem_total_kb"]
+                    if not identity.get("os_release") and hb["os_release"]:
+                        identity["os_release"] = hb["os_release"]
+                    if not identity.get("kernel_version") and hb["kernel_version"]:
+                        identity["kernel_version"] = hb["kernel_version"]
 
             first_report = min((c["reported_at"] for c in cycles if c.get("reported_at")), default=None)
             boot = identity.get("boot_timestamp_unix")
@@ -3367,12 +3558,14 @@ def make_handler(app: App):
                 except ValueError:
                     self._json(400, {"error": "invalid limit/offset"})
                     return
+                hide_failed_param = (qs.get("hide_failed") or [""])[0].strip().lower()
                 detail = app.store.list_batch_vms(
                     m.group(1),
                     limit=max(1, min(limit, VM_LIST_PAGE_MAX)),
                     offset=max(0, offset),
                     sort=(qs.get("sort") or ["vm_name"])[0],
                     order=(qs.get("order") or ["asc"])[0],
+                    hide_failed=hide_failed_param in ("1", "true", "yes"),
                 )
                 if detail is None:
                     self._json(404, {"error": "batch not found"})

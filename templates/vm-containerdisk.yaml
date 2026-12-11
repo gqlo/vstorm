@@ -1,7 +1,7 @@
 apiVersion: kubevirt.io/v1
 kind: VirtualMachine
 metadata:
-  name: {VM_BASENAME}-{BATCH_ID}-{vm-id}
+  name: {BATCH_ID}-{VM_BASENAME}-{vm-id}
   namespace: {vm-ns}
   labels:
     batch-id: "{BATCH_ID}"

@@ -259,6 +259,8 @@ _hdb_cleanup() {
     _hdb_cleanup
 }
 
+# Verifies `bash "$SCRIPT"` prefers RESULT_SYSTEM_INFO_FILE over re-deriving
+# OS/kernel info itself.
 @test "HDB: reads OS release and kernel version from an existing system info file" {
     _hdb_prepare
     export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"

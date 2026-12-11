@@ -91,7 +91,7 @@ basename: rhel9
 total-vms: 10
 total-namespaces: 2
 namespaces: a3f7b2-ns-1, a3f7b2-ns-2
-vms: a3f7b2-ns-1/rhel9-a3f7b2-1, a3f7b2-ns-1/rhel9-a3f7b2-2, ...
+vms: a3f7b2-ns-1/a3f7b2-rhel9-1, a3f7b2-ns-1/a3f7b2-rhel9-2, ...
 ```
 
 When `RESULT_SERVER_URL` is supplied via vstorm `--env RESULT_SERVER_URL=...` (not merely a shell-exported variable), vstorm also POSTs the same kind of inventory to the workload-hub collector as JSON (`record_type: "manifest"`) and **keeps** that body at `logs/batch-{id}.manifest.json` (pretty-printed) for inspection. See [workload result sync and dashboard](workload-result-sync-and-dashboard.md).

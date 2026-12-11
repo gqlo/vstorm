@@ -66,18 +66,22 @@ fi
 
 vm_name="${VSTORM_VM_NAME:-$(hostname -s 2>/dev/null || hostname || echo unknown)}"
 hostname_s=$(hostname -s 2>/dev/null || hostname || echo unknown)
+cpu_count=$(nproc 2>/dev/null || echo 0)
+mem_total_kb=$(awk '/MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
 payload_file=$(mktemp)
 trap 'rm -f "$payload_file"' EXIT
 
 python3 - "$payload_file" "$BOOT_TIMESTAMP_UNIX" "$_ts_unix" \
-    "$hostname_s" "${VSTORM_BATCH_ID}" "$vm_name" <<'PY'
+    "$hostname_s" "${VSTORM_BATCH_ID}" "$vm_name" "$cpu_count" "$mem_total_kb" \
+    "$_os_release" "$_kernel_version" <<'PY'
 import json, sys
 from datetime import datetime, timezone
 
 def fmt_utc(unix):
     return datetime.fromtimestamp(int(unix), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-out, boot_unix, service_unix, hostname, batch_id, vm_name = sys.argv[1:7]
+out, boot_unix, service_unix, hostname, batch_id, vm_name, cpu_count, mem_total_kb, \
+    os_release, kernel_version = sys.argv[1:11]
 boot_unix = int(boot_unix)
 service_unix = int(service_unix)
 now = service_unix
@@ -94,6 +98,10 @@ payload = {
     "hostname": hostname,
     "batch_id": batch_id,
     "vm_name": vm_name,
+    "cpu_count": int(cpu_count),
+    "mem_total_kb": int(mem_total_kb),
+    "os_release": os_release or None,
+    "kernel_version": kernel_version or None,
 }
 with open(out, "w", encoding="utf-8") as f:
     json.dump(payload, f)
