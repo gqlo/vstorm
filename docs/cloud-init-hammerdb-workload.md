@@ -36,6 +36,28 @@ For VM CPU/memory options (`--cores`, `--memory`, etc.), see the main
 Defaults target a **small, self-contained** run (a few warehouses) so it
 completes on modest VMs. Scale up with `--env` and larger `--cores`/`--memory`.
 
+## Example: several VM groups in one batch
+
+This starts three VMs from an image with HammerDB, each with 4 virtual users and
+20 warehouses (a 1:5 ratio of `HDB_VU` to `HDB_WAREHOUSES`):
+
+```bash
+vstorm --batch-id=mem-tiering-proj --basename=tlb-2 \
+  --dv-url=http://storage.scalelab.redhat.com/lee/vm-images/rhel9-hammerdb.qcow2 \
+  --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+  --env HDB_VU=4 --env HDB_WAREHOUSES=20 \
+  --data-disk-size=50Gi --cores=4 --memory=8Gi --vms=3
+```
+
+> **Important: pass `--batch-id` to keep all VMs in one batch.** Without it, every
+> `vstorm` run generates a new batch ID, so the VMs are split into separate
+> batches on the cluster and in the dashboard.
+
+To add another group to the batch, run `vstorm` again with the **same**
+`--batch-id` and a **new** `--basename` (for example `ksm`). Reusing a basename
+does not create more VMs: the ones that already exist are skipped and keep their
+old settings. `vstorm --delete=mem-tiering-proj` removes every group in the batch.
+
 ## Image requirements and recommendation
 
 **Pre-install HammerDB and the database engine(s) in the image.** Build a **custom
@@ -137,6 +159,37 @@ It also still writes `/root/hammerdb-result.txt` for humans. See
 [workload result sync and dashboard](workload-result-sync-and-dashboard.md). Set
 `RESULT_SERVER_URL` via `--env` (vstorm auto-injects `VSTORM_BATCH_ID`).
 
+**Latency.** With `HDB_TIMEPROFILE=true`, the report's `latency` object holds
+calls, min/avg/max, p25–p99, standard deviation and time ratio for each
+transaction, taken from the all-virtual-user summary in HammerDB's time profile.
+The dashboard shows New Order p95/p99 (the mean across VMs in the Workload
+panel) and p50/p95/p99 for every transaction on a result's detail page and in
+the results CSV.
+Profiling adds some overhead, so compare NOPM/TPM only between runs with the
+same setting.
+
+## Run phases: build, rampup, duration
+
+Each VM goes through three steps in order:
+
+1. **Schema build** (`build.tcl`): creates the TPROC-C tables and loads
+   `HDB_WAREHOUSES` warehouses of data. A reboot skips this step if the schema
+   was already built with the same settings.
+2. **Rampup** (`HDB_RAMPUP` minutes): a warm-up. The virtual users run
+   transactions, but they do not count toward NOPM/TPM. Its main purpose is to
+   bring frequently used data from disk into the database's cache in RAM.
+3. **Measured run** (`HDB_DURATION` minutes): the same load, now counted toward
+   NOPM/TPM.
+
+With the defaults, that is 2 minutes of rampup and 5 minutes of measurement, after
+the build. NOPM is New Order transactions per minute; TPM counts all database
+transactions per minute.
+
+If results vary a lot between identical runs, try a longer rampup or duration,
+for example `--env HDB_RAMPUP=5 --env HDB_DURATION=30`. Data that does not fit
+in the cache is still read from disk during the measured run, and writes go to
+disk throughout, so storage speed still affects the score.
+
 ## Tuning: env overrides
 
 Override with `--env KEY=VAL` (repeat as needed):
@@ -148,6 +201,7 @@ Override with `--env KEY=VAL` (repeat as needed):
 | `HDB_VU` | Virtual users (benchmark clients; default `4`) |
 | `HDB_RAMPUP` | Ramp-up minutes before measurement (default `2`) |
 | `HDB_DURATION` | Measured run minutes (default `5`) |
+| `HDB_TIMEPROFILE` | Per-transaction latency via HammerDB's time profiler: `true` (default) or `false` |
 | `HDB_DATA_DISK` | Block device for the engine datadir; defaults to `VSTORM_DATA_DISK` (auto-injected for `--data-disk-size`); both unset = root disk |
 | `HDB_DATA_FSTYPE` | Filesystem for the data disk (default `xfs`) |
 | `HDB_DATA_MOUNT` | Mount point for the data disk (Postgres default: `PGDATA`'s parent; others: `/var/lib/vstorm-dbdata`); datadir is a subdirectory of it |

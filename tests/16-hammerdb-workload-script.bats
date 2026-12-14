@@ -30,7 +30,18 @@ case "$script" in
     *build*) echo "${HDB_MOCK_BUILD_OUT:-Vuser 1:Schema complete}"; exit "${HDB_MOCK_BUILD_EXIT:-0}" ;;
     *run*)
         echo "Vuser 1:TEST RESULT : System achieved 12345 NOPM from 67890 PostgreSQL TPM"
-        echo "VSTORM_JOBID ABC123DEF"
+        # Real hammerdbcli output puts a carriage return before the marker.
+        printf '\rVSTORM_JOBID ABC123DEF\n'
+        if [[ "${HDB_TIMEPROFILE:-}" == "true" && -z "${HDB_MOCK_NO_PROFILE:-}" ]]; then
+            {
+                printf '>>>>> VIRTUAL USER 2 : ELAPSED TIME : 1000ms\n>>>>> PROC: NEWORD\n'
+                printf 'CALLS: 1\tMIN: 99.000ms\tP99: 99.000ms\n'
+                printf '>>>>> SUMMARY OF 1 ACTIVE VIRTUAL USERS : MEDIAN ELAPSED TIME : 1000ms\n'
+                printf '>>>>> PROC: NEWORD\nCALLS: 40\tMIN: 1.000ms\tAVG: 2.500ms\tMAX: 9.000ms\tTOTAL: 100.000ms\n'
+                printf 'P99: 8.000ms\tP95: 6.000ms\tP75: 3.000ms\tP50: 2.000ms\tP25: 1.500ms\tSD: 0.500ms\tRATIO: 40.000%%\n'
+                printf '+-+-+-+\n'
+            } >> "$TMP/hdbxtprofile.log"
+        fi
         [[ -n "${HDB_MOCK_RUN_EXTRA:-}" ]] && echo "$HDB_MOCK_RUN_EXTRA"
         exit "${HDB_MOCK_RUN_EXIT:-0}"
         ;;
@@ -67,7 +78,9 @@ MOCKEOF
     cat > "$_HDB_MOCK_BIN/mysql" << 'MOCKEOF'
 #!/bin/bash
 echo "MOCK mysql $*"
-cat
+# Like the real client, read SQL from stdin only without -e; otherwise the
+# script's `mysql -e "SELECT 1"` probe blocks on whatever stdin bats inherited.
+[[ " $* " == *" -e "* ]] || cat
 exit "${HDB_MOCK_MYSQL_EXIT:-0}"
 MOCKEOF
     printf '#!/bin/bash\necho "MOCK mysql_install_db $*"\nexit "${HDB_MOCK_INSTALLDB_EXIT:-0}"\n' \
@@ -195,6 +208,66 @@ _hdb_cleanup() {
 # ===================================================================
 # End-to-end run under mocks
 # ===================================================================
+
+# ---------------------------------------------------------------
+# HDB-LAT-1: static check of run.tcl
+# ---------------------------------------------------------------
+@test "HDB: run.tcl sets the time profiler before loadscript" {
+    local profile load
+    profile=$(grep -n '^diset tpcc .*_timeprofile' "$RUN_TCL" | cut -d: -f1)
+    load=$(grep -n '^loadscript' "$RUN_TCL" | cut -d: -f1)
+    [[ "$profile" =~ ^[0-9]+$ && "$load" =~ ^[0-9]+$ ]]
+    (( profile < load ))
+}
+
+# ---------------------------------------------------------------
+# HDB-LAT-2: bash hammerdb_workload.sh
+# ---------------------------------------------------------------
+@test "HDB: report carries the all-VU latency summary, ignoring stale logs" {
+    _hdb_prepare
+    mkdir -p "$HDB_RESULTS_DIR"
+    printf '>>>>> SUMMARY OF 1\n>>>>> PROC: STALE\nP99: 1.000ms\n' \
+        > "$HDB_RESULTS_DIR/hdbxtprofile_old.log"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    python3 - "$HDB_RESULTS_DIR/hdb_ABC123DEF.json" <<'PY'
+import json, sys
+latency = json.load(open(sys.argv[1]))["latency"]
+assert list(latency) == ["NEWORD"], latency
+n = latency["NEWORD"]
+assert (n["calls"], n["min_ms"], n["p95_ms"], n["p99_ms"], n["ratio_pct"]) == (40, 1.0, 6.0, 8.0, 40.0), n
+PY
+    [[ "$output" != *"no latency data"* ]]
+    _hdb_cleanup
+}
+
+# ---------------------------------------------------------------
+# HDB-LAT-3: HDB_MOCK_NO_PROFILE=1 bash hammerdb_workload.sh
+# ---------------------------------------------------------------
+@test "HDB: missing time profile warns and leaves latency null" {
+    _hdb_prepare
+    export HDB_MOCK_NO_PROFILE=1
+    run bash "$SCRIPT"
+    unset HDB_MOCK_NO_PROFILE
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no latency data"* ]]
+    grep -q '"latency": null' "$HDB_RESULTS_DIR/hdb_ABC123DEF.json"
+    _hdb_cleanup
+}
+
+# ---------------------------------------------------------------
+# HDB-LAT-4: HDB_TIMEPROFILE=false bash hammerdb_workload.sh
+# ---------------------------------------------------------------
+@test "HDB: HDB_TIMEPROFILE=false skips latency without a warning" {
+    _hdb_prepare
+    export HDB_TIMEPROFILE=false
+    run bash "$SCRIPT"
+    unset HDB_TIMEPROFILE
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"no latency data"* ]]
+    grep -q '"latency": null' "$HDB_RESULTS_DIR/hdb_ABC123DEF.json"
+    _hdb_cleanup
+}
 
 @test "HDB: run parses NOPM/TPM, writes JSON report, finishes locally without POST" {
     _hdb_prepare

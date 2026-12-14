@@ -2,6 +2,8 @@
 #   pg | mysql | maria
 dbset db $env(HDB_DB)
 dbset bm TPC-C
+# Per-transaction latency report; must be set before loadscript.
+diset tpcc $env(HDB_DB)_timeprofile $env(HDB_TIMEPROFILE)
 
 switch -- $env(HDB_DB) {
     pg {
