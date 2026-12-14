@@ -364,6 +364,30 @@ describe("utcDateDaysAgo", () => {
   });
 });
 
+describe("latency HTML", () => {
+  it("lists p50/p95/p99 per transaction and escapes the name", () => {
+    const html = lib.latencyDetailHtml({
+      hammerdb_report: { latency: { "<img>": { p50_ms: 1, p95_ms: 2 } } },
+    });
+    assert.equal(html, "<dt>&lt;img&gt; p50 / p95 / p99</dt><dd>1.0 / 2.0 / — ms</dd>");
+  });
+
+  it("shows the New Order workload tiles", () => {
+    const html = lib.workloadLatencyStatsHtml({ neword_p95_ms: 2.34, neword_p99_ms: 4.797 });
+    assert.match(html, /NewOrder p95 ms \(mean\)<\/span><span class="stat-value">2\.3</);
+    assert.match(html, /NewOrder p99 ms \(mean\)<\/span><span class="stat-value">4\.8</);
+  });
+
+  it("renders nothing without latency data", () => {
+    for (const payload of [null, {}, { hammerdb_report: null }, { hammerdb_report: { latency: null } }]) {
+      assert.equal(lib.latencyDetailHtml(payload), "");
+    }
+    for (const metrics of [null, {}, { tpm: 1 }]) {
+      assert.equal(lib.workloadLatencyStatsHtml(metrics), "");
+    }
+  });
+});
+
 describe("buildVmsCsv", () => {
   it("writes the table columns without Status or job times, with raw numbers", () => {
     const csv = lib.buildVmsCsv([
@@ -389,14 +413,21 @@ describe("buildVmsCsv", () => {
 
   it("adds a column per transaction and percentile, one row per VM", () => {
     const csv = lib.buildVmsCsv([
-      { vm_name: "vm-1", latest_job_neword_p50_ms: 1.224, latest_job_neword_p95_ms: 2.34 },
+      {
+        vm_name: "vm-1",
+        latest_job_neword_p50_ms: 1.224,
+        latest_job_neword_p95_ms: 2.34,
+        latest_job_neword_p99_ms: 4.797,
+      },
       { vm_name: "vm-2", latest_job_payment_p99_ms: 4.614 },
+      { vm_name: "vm-3" },
     ]);
     assert.equal(
       csv,
-      "VM,Type,Duration (s),NEWORD p50 (ms),NEWORD p95 (ms),PAYMENT p99 (ms)\n" +
-        "vm-1,,,1.224,2.34,\n" +
-        "vm-2,,,,,4.614\n"
+      "VM,Type,Duration (s),NEWORD p50 (ms),NEWORD p95 (ms),NEWORD p99 (ms),PAYMENT p99 (ms)\n" +
+        "vm-1,,,1.224,2.34,4.797,\n" +
+        "vm-2,,,,,,4.614\n" +
+        "vm-3,,,,,,\n"
     );
   });
 

@@ -247,6 +247,29 @@
       });
   }
 
+  /** Payload-view entries with p50/p95/p99 per transaction; empty without latency. */
+  function latencyDetailHtml(payload) {
+    return latencyRows(payload)
+      .map(
+        (r) =>
+          `<dt>${escapeHtml(r.name)} p50 / p95 / p99</dt><dd>${[r.p50, r.p95, r.p99]
+            .map((n) => escapeHtml(fmtMs(n)))
+            .join(" / ")} ms</dd>`
+      )
+      .join("");
+  }
+
+  /** Workload-panel New Order latency tiles; empty without latency. */
+  function workloadLatencyStatsHtml(metrics) {
+    return ["p95", "p99"]
+      .filter((stat) => metrics && metrics[`neword_${stat}_ms`] != null)
+      .map(
+        (stat) =>
+          `<div class="stat" title="Mean of the New Order ${stat} from each VM's latest job"><span class="stat-label">NewOrder ${stat} ms (mean)</span><span class="stat-value">${escapeHtml(fmtMs(metrics[`neword_${stat}_ms`]))}</span></div>`
+      )
+      .join("");
+  }
+
   /**
    * Workload-panel totals: sum of each VM's latest result metrics.
    * Reads only `latest_metrics` (`{metric: {sum, vms}}`) — no all-results avg fallback.
@@ -745,6 +768,8 @@
     fmtBwExact,
     fmtMs,
     latencyRows,
+    latencyDetailHtml,
+    workloadLatencyStatsHtml,
     jobMetricColumns,
     vmsJobColumns,
     vmsTheadHtml,

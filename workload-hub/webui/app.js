@@ -29,8 +29,8 @@ const {
   fmtTs,
   displayTs,
   fmtInt,
-  fmtMs,
-  latencyRows,
+  latencyDetailHtml,
+  workloadLatencyStatsHtml,
   vmsJobColumns,
   vmsTheadHtml,
   vmRowHtml,
@@ -1097,16 +1097,7 @@ async function renderRun(app, batchId) {
             ? `<div class="stat" title="Sum of NOPM from each VM's latest job"><span class="stat-label">NOPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.nopm))}</span></div>`
             : ""
         }
-        ${
-          wl.metrics && wl.metrics.neword_p95_ms != null
-            ? `<div class="stat" title="Mean of the New Order p95 from each VM's latest job"><span class="stat-label">NewOrder p95 ms (mean)</span><span class="stat-value">${escapeHtml(fmtMs(wl.metrics.neword_p95_ms))}</span></div>`
-            : ""
-        }
-        ${
-          wl.metrics && wl.metrics.neword_p99_ms != null
-            ? `<div class="stat" title="Mean of the New Order p99 from each VM's latest job"><span class="stat-label">NewOrder p99 ms (mean)</span><span class="stat-value">${escapeHtml(fmtMs(wl.metrics.neword_p99_ms))}</span></div>`
-            : ""
-        }
+        ${workloadLatencyStatsHtml(wl.metrics)}
         ${
           wl.metrics && wl.metrics.iops != null
             ? `<div class="stat" title="Sum of IOPS from each VM's latest job"><span class="stat-label">IOPS (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.iops))}</span></div>`
@@ -1395,14 +1386,7 @@ async function renderPayload(app, batchId, resultId) {
             ? `<dt>NOPM</dt><dd>${escapeHtml(fmtInt(payload.nopm))}</dd>`
             : ""
         }
-        ${latencyRows(payload)
-          .map(
-            (r) =>
-              `<dt>${escapeHtml(r.name)} p50 / p95 / p99</dt><dd>${[r.p50, r.p95, r.p99]
-                .map((n) => escapeHtml(fmtMs(n)))
-                .join(" / ")} ms</dd>`
-          )
-          .join("")}
+        ${latencyDetailHtml(payload)}
         ${
           payload.error_message
             ? `<dt>Error</dt><dd>${escapeHtml(payload.error_message)}</dd>`

@@ -1740,6 +1740,24 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(item["latest_job_ostat_p99_ms"], 0.5)
         self.assertIsNone(item["latest_job_payment_p95_ms"])
 
+    def test_neword_latency_in_vm_list_and_detail(self) -> None:
+        with_latency = _hdb_payload(batch_id="lat1", vm="vm1")
+        with_latency["hammerdb_report"] = {
+            "latency": {"NEWORD": {"p95_ms": 2.34, "p99_ms": 4.797}}
+        }
+        self.store.ingest(with_latency)
+        self.store.ingest(_hdb_payload(batch_id="lat1", vm="vm2"))
+        page = self.store.list_batch_vms("lat1", limit=10, offset=0)
+        assert page is not None
+        items = {item["vm_name"]: item for item in page["items"]}
+        for vm, p95, p99 in (("vm1", 2.34, 4.797), ("vm2", None, None)):
+            self.assertEqual(items[vm]["latest_job_neword_p95_ms"], p95)
+            self.assertEqual(items[vm]["latest_job_neword_p99_ms"], p99)
+            detail = self.store.get_vm("lat1", vm)
+            assert detail is not None
+            self.assertEqual(detail["cycles"][0]["neword_p95_ms"], p95)
+            self.assertEqual(detail["cycles"][0]["neword_p99_ms"], p99)
+
     def test_list_batch_vms_exposes_fio_metrics_and_error_message(self) -> None:
         self.store.ingest(
             _fio_payload(batch_id="lj4", vm="vm1", iops=2000.0, bw=8192000.0, fio_rc=1, status="fio_error")

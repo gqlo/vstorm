@@ -209,13 +209,20 @@ _hdb_cleanup() {
 # End-to-end run under mocks
 # ===================================================================
 
+# ---------------------------------------------------------------
+# HDB-LAT-1: static check of run.tcl
+# ---------------------------------------------------------------
 @test "HDB: run.tcl sets the time profiler before loadscript" {
     local profile load
     profile=$(grep -n '^diset tpcc .*_timeprofile' "$RUN_TCL" | cut -d: -f1)
     load=$(grep -n '^loadscript' "$RUN_TCL" | cut -d: -f1)
+    [[ "$profile" =~ ^[0-9]+$ && "$load" =~ ^[0-9]+$ ]]
     (( profile < load ))
 }
 
+# ---------------------------------------------------------------
+# HDB-LAT-2: bash hammerdb_workload.sh
+# ---------------------------------------------------------------
 @test "HDB: report carries the all-VU latency summary, ignoring stale logs" {
     _hdb_prepare
     mkdir -p "$HDB_RESULTS_DIR"
@@ -234,6 +241,9 @@ PY
     _hdb_cleanup
 }
 
+# ---------------------------------------------------------------
+# HDB-LAT-3: HDB_MOCK_NO_PROFILE=1 bash hammerdb_workload.sh
+# ---------------------------------------------------------------
 @test "HDB: missing time profile warns and leaves latency null" {
     _hdb_prepare
     export HDB_MOCK_NO_PROFILE=1
@@ -245,6 +255,9 @@ PY
     _hdb_cleanup
 }
 
+# ---------------------------------------------------------------
+# HDB-LAT-4: HDB_TIMEPROFILE=false bash hammerdb_workload.sh
+# ---------------------------------------------------------------
 @test "HDB: HDB_TIMEPROFILE=false skips latency without a warning" {
     _hdb_prepare
     export HDB_TIMEPROFILE=false
