@@ -47,3 +47,21 @@ teardown() {
   # Namespace 1 (not the last) must wait before namespace 2 starts.
   [[ "$output" == *"All VMs are ready"* ]]
 }
+
+@test "wet-run: existing VMs are reported as not created" {
+  MOCK_VM_LINES=$'wwr003-ns-1 wwr003-tvm-1 5m Running True' \
+    run bash "$VSTORM" --batch-id=wwr003 --containerdisk --basename=tvm \
+    --vms=2 --namespaces=1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"wwr003-ns-1/wwr003-tvm-1 already exists, not recreated"* ]]
+  [[ "$output" == *"and 1 total VirtualMachines"* ]]
+  [[ "$output" == *"1 of 2 VirtualMachines already existed and were NOT created"* ]]
+}
+
+@test "wet-run: no existing-VM warning when every VM is new" {
+  run bash "$VSTORM" --batch-id=wwr004 --containerdisk --basename=tvm \
+    --vms=2 --namespaces=1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"and 2 total VirtualMachines"* ]]
+  [[ "$output" != *"already exist"* ]]
+}
