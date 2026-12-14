@@ -30,7 +30,8 @@ case "$script" in
     *build*) echo "${HDB_MOCK_BUILD_OUT:-Vuser 1:Schema complete}"; exit "${HDB_MOCK_BUILD_EXIT:-0}" ;;
     *run*)
         echo "Vuser 1:TEST RESULT : System achieved 12345 NOPM from 67890 PostgreSQL TPM"
-        echo "VSTORM_JOBID ABC123DEF"
+        # Real hammerdbcli output puts a carriage return before the marker.
+        printf '\rVSTORM_JOBID ABC123DEF\n'
         if [[ "${HDB_TIMEPROFILE:-}" == "true" && -z "${HDB_MOCK_NO_PROFILE:-}" ]]; then
             {
                 printf '>>>>> VIRTUAL USER 2 : ELAPSED TIME : 1000ms\n>>>>> PROC: NEWORD\n'

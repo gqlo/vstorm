@@ -714,7 +714,8 @@ nopm=$(sed -n 's/.*System achieved \([0-9]\+\) NOPM.*/\1/p' "$HDB_RESULT_TXT" | 
 tpm=$(sed -n 's/.*NOPM from \([0-9]\+\) .*TPM.*/\1/p' "$HDB_RESULT_TXT" | tail -1)
 result_line=$(grep -E 'TEST RESULT : System achieved' "$HDB_RESULT_TXT" | tail -1 || true)
 # Prefer the explicit marker from run.tcl; fall back to the vurun banner.
-jobid=$(sed -n 's/^VSTORM_JOBID \([0-9A-Fa-f]\+\)$/\1/p' "$HDB_RESULT_TXT" | tail -1)
+# hammerdbcli can prefix the marker line with a carriage return.
+jobid=$(sed -n 's/^\r*VSTORM_JOBID \([0-9A-Fa-f]\+\)\r*$/\1/p' "$HDB_RESULT_TXT" | tail -1)
 if [[ -z "$jobid" ]]; then
     jobid=$(sed -n 's/.*Benchmark Run jobid=\([0-9A-Fa-f]\+\).*/\1/p' "$HDB_RESULT_TXT" | tail -1)
 fi
