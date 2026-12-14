@@ -35,7 +35,6 @@ const {
   vmsColumnCount,
   summarizeBatchList,
   summarizeWorkload,
-  compareJobsNewestFirst,
   fmtRelativeTime,
   utcDateDaysAgo,
   buildVmsCsv,
@@ -1320,7 +1319,9 @@ async function renderVmPayload(app, batchId, vm) {
   // A late response must not pull the user back after they navigated away
   // or switched the collector.
   if (location.hash !== requestHash || currentApiBase() !== requestApiBase) return;
-  const newest = [...(data.cycles || [])].sort(compareJobsNewestFirst)[0];
+  // Keep the server's order: it matches the table row, including error records
+  // that carry no start/stop time.
+  const newest = (data.cycles || [])[0];
   if (!newest) throw new Error(`no payload yet for ${vm}`);
   location.replace(`#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(newest.result_id)}`);
 }

@@ -139,6 +139,8 @@
   /** One row of the run-detail VMs table, with the optional cells in `cols`. */
   function vmRowHtml(batchId, v, cols) {
     const rc = v.latest_job_rc;
+    // The server's latest job includes error/event records and always names a
+    // workload kind for them ("unknown" at least), so this covers setup errors.
     const hasJob = v.latest_job_type != null;
     const href = `#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(v.vm_name)}`;
     return `<tr${hasJob ? ` class="clickable" data-href="${href}"` : ""}>
@@ -215,28 +217,6 @@
       checkedIn,
       metrics: workloadMetricSums(b),
     };
-  }
-
-  /**
-   * Sort key for a job (cycle) row: first present of stop/start/reported/created
-   * timestamp. Rows without any timestamp (or a non-numeric value) sort as 0.
-   */
-  function jobTimeKey(c) {
-    return (
-      Number(c && (c.stopped_at ?? c.started_at ?? c.reported_at ?? c.created_at)) || 0
-    );
-  }
-
-  /**
-   * Newest-first comparator for a VM's job rows (client-side so it works even
-   * if the collector still returns ASC). Falls back to the job number when
-   * timestamps tie or are missing.
-   */
-  function compareJobsNewestFirst(a, b) {
-    const ta = jobTimeKey(a);
-    const tb = jobTimeKey(b);
-    if (tb !== ta) return tb - ta;
-    return (Number(b && b.cycle) || 0) - (Number(a && a.cycle) || 0);
   }
 
   /**
@@ -724,7 +704,6 @@
     vmsColumnCount,
     summarizeBatchList,
     summarizeWorkload,
-    compareJobsNewestFirst,
     workloadMetricSums,
     fmtRelativeTime,
     utcDateDaysAgo,
