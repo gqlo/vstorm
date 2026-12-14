@@ -365,13 +365,6 @@ describe("utcDateDaysAgo", () => {
 });
 
 describe("latency HTML", () => {
-  it("lists p50/p95/p99 per transaction and escapes the name", () => {
-    const html = lib.latencyDetailHtml({
-      hammerdb_report: { latency: { "<img>": { p50_ms: 1, p95_ms: 2 } } },
-    });
-    assert.equal(html, "<dt>&lt;img&gt; p50 / p95 / p99</dt><dd>1.0 / 2.0 / — ms</dd>");
-  });
-
   it("shows the New Order workload tiles", () => {
     const html = lib.workloadLatencyStatsHtml({ neword_p95_ms: 2.34, neword_p99_ms: 4.797 });
     assert.match(html, /NewOrder p95 ms \(mean\)<\/span><span class="stat-value">2\.3</);
@@ -379,9 +372,6 @@ describe("latency HTML", () => {
   });
 
   it("renders nothing without latency data", () => {
-    for (const payload of [null, {}, { hammerdb_report: null }, { hammerdb_report: { latency: null } }]) {
-      assert.equal(lib.latencyDetailHtml(payload), "");
-    }
     for (const metrics of [null, {}, { tpm: 1 }]) {
       assert.equal(lib.workloadLatencyStatsHtml(metrics), "");
     }
@@ -819,21 +809,5 @@ describe("HammerDB latency", () => {
       latest_metrics: { neword_p95_ms: { sum: 30, vms: 3 } },
     });
     assert.deepEqual(out, { neword_p95_ms: 10 });
-  });
-
-  it("lists per-transaction percentiles from a result payload", () => {
-    const payload = {
-      hammerdb_report: {
-        latency: {
-          PAYMENT: { p50_ms: 1, p95_ms: 2, p99_ms: 3 },
-          NEWORD: { p50_ms: 4, p95_ms: 5, p99_ms: 6 },
-        },
-      },
-    };
-    assert.deepEqual(lib.latencyRows(payload), [
-      { name: "NEWORD", p50: 4, p95: 5, p99: 6 },
-      { name: "PAYMENT", p50: 1, p95: 2, p99: 3 },
-    ]);
-    assert.deepEqual(lib.latencyRows({ hammerdb_report: null }), []);
   });
 });

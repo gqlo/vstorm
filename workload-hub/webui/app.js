@@ -29,7 +29,6 @@ const {
   fmtTs,
   displayTs,
   fmtInt,
-  latencyDetailHtml,
   workloadLatencyStatsHtml,
   vmsJobColumns,
   vmsTheadHtml,
@@ -1376,17 +1375,6 @@ async function renderPayload(app, batchId, resultId) {
           Array.isArray(payload.fio_command) ? payload.fio_command.join(" ") : (payload.cmdline || []).join?.(" ") || "—"
         )}</dd>
         <dt>Exit / status</dt><dd>${escapeHtml(String(payload.rc ?? payload.hdb_rc ?? payload.fio_rc ?? "—"))} ${statusBadge(payload.status, payload.rc ?? payload.hdb_rc ?? payload.fio_rc)}</dd>
-        ${
-          payload.tpm != null && Number.isFinite(Number(payload.tpm))
-            ? `<dt>TPM</dt><dd>${escapeHtml(fmtInt(payload.tpm))}</dd>`
-            : ""
-        }
-        ${
-          payload.nopm != null && Number.isFinite(Number(payload.nopm))
-            ? `<dt>NOPM</dt><dd>${escapeHtml(fmtInt(payload.nopm))}</dd>`
-            : ""
-        }
-        ${latencyDetailHtml(payload)}
         ${
           payload.error_message
             ? `<dt>Error</dt><dd>${escapeHtml(payload.error_message)}</dd>`

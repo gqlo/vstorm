@@ -235,30 +235,6 @@
     };
   }
 
-  /** Per-transaction latency percentiles from a HammerDB result payload. */
-  function latencyRows(payload) {
-    const latency =
-      (payload && payload.hammerdb_report && payload.hammerdb_report.latency) || {};
-    return Object.keys(latency)
-      .sort()
-      .map((name) => {
-        const s = latency[name] || {};
-        return { name, p50: s.p50_ms, p95: s.p95_ms, p99: s.p99_ms };
-      });
-  }
-
-  /** Payload-view entries with p50/p95/p99 per transaction; empty without latency. */
-  function latencyDetailHtml(payload) {
-    return latencyRows(payload)
-      .map(
-        (r) =>
-          `<dt>${escapeHtml(r.name)} p50 / p95 / p99</dt><dd>${[r.p50, r.p95, r.p99]
-            .map((n) => escapeHtml(fmtMs(n)))
-            .join(" / ")} ms</dd>`
-      )
-      .join("");
-  }
-
   /** Workload-panel New Order latency tiles; empty without latency. */
   function workloadLatencyStatsHtml(metrics) {
     return ["p95", "p99"]
@@ -767,8 +743,6 @@
     fmtInt,
     fmtBwExact,
     fmtMs,
-    latencyRows,
-    latencyDetailHtml,
     workloadLatencyStatsHtml,
     jobMetricColumns,
     vmsJobColumns,
