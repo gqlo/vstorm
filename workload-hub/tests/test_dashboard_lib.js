@@ -150,6 +150,39 @@ describe("vmsJobColumns", () => {
   });
 });
 
+describe("vmsPagePath", () => {
+  it("asks for the latest job stop first", () => {
+    assert.equal(
+      lib.vmsPagePath("a b", { limit: 100, offset: 0, failedOnly: false, snapshot: null }),
+      "/v1/batches/a%20b/vms?limit=100&offset=0&sort=job_stop&order=desc"
+    );
+  });
+
+  it("adds the failed filter and the snapshot, including snapshot 0", () => {
+    const path = lib.vmsPagePath("b1", { limit: 100, offset: 100, failedOnly: true, snapshot: 0 });
+    assert.match(path, /&sort=job_stop&order=desc&failed_only=1&snapshot=0$/);
+  });
+});
+
+describe("payloadSummaryHtml", () => {
+  it("shows status and error but no TPM, NOPM or latency", () => {
+    const html = lib.payloadSummaryHtml(
+      {
+        hdb_rc: 1,
+        status: "error",
+        error_message: "<boom>",
+        tpm: 161047,
+        nopm: 70006,
+        hammerdb_report: { latency: { NEWORD: { p50_ms: 1, p95_ms: 2, p99_ms: 5 } } },
+      },
+      {}
+    );
+    assert.match(html, /<dt>Exit \/ status<\/dt><dd>1 /);
+    assert.match(html, /<dt>Error<\/dt><dd>&lt;boom&gt;<\/dd>/);
+    assert.doesNotMatch(html, /TPM|NOPM|NEWORD|p95/);
+  });
+});
+
 describe("vmsTheadHtml / vmsColumnCount", () => {
   it("includes only the headers for enabled columns, after the 7 fixed ones", () => {
     const cols = { iops: false, bw: false, tpm: true, nopm: true,
@@ -365,13 +398,6 @@ describe("utcDateDaysAgo", () => {
 });
 
 describe("latency HTML", () => {
-  it("lists p50/p95/p99 per transaction and escapes the name", () => {
-    const html = lib.latencyDetailHtml({
-      hammerdb_report: { latency: { "<img>": { p50_ms: 1, p95_ms: 2 } } },
-    });
-    assert.equal(html, "<dt>&lt;img&gt; p50 / p95 / p99</dt><dd>1.0 / 2.0 / — ms</dd>");
-  });
-
   it("shows the New Order workload tiles", () => {
     const html = lib.workloadLatencyStatsHtml({ neword_p95_ms: 2.34, neword_p99_ms: 4.797 });
     assert.match(html, /NewOrder p95 ms \(mean\)<\/span><span class="stat-value">2\.3</);
@@ -379,9 +405,6 @@ describe("latency HTML", () => {
   });
 
   it("renders nothing without latency data", () => {
-    for (const payload of [null, {}, { hammerdb_report: null }, { hammerdb_report: { latency: null } }]) {
-      assert.equal(lib.latencyDetailHtml(payload), "");
-    }
     for (const metrics of [null, {}, { tpm: 1 }]) {
       assert.equal(lib.workloadLatencyStatsHtml(metrics), "");
     }
@@ -819,21 +842,5 @@ describe("HammerDB latency", () => {
       latest_metrics: { neword_p95_ms: { sum: 30, vms: 3 } },
     });
     assert.deepEqual(out, { neword_p95_ms: 10 });
-  });
-
-  it("lists per-transaction percentiles from a result payload", () => {
-    const payload = {
-      hammerdb_report: {
-        latency: {
-          PAYMENT: { p50_ms: 1, p95_ms: 2, p99_ms: 3 },
-          NEWORD: { p50_ms: 4, p95_ms: 5, p99_ms: 6 },
-        },
-      },
-    };
-    assert.deepEqual(lib.latencyRows(payload), [
-      { name: "NEWORD", p50: 4, p95: 5, p99: 6 },
-      { name: "PAYMENT", p50: 1, p95: 2, p99: 3 },
-    ]);
-    assert.deepEqual(lib.latencyRows({ hammerdb_report: null }), []);
   });
 });

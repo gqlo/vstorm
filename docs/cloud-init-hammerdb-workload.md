@@ -162,9 +162,8 @@ It also still writes `/root/hammerdb-result.txt` for humans. See
 **Latency.** With `HDB_TIMEPROFILE=true`, the report's `latency` object holds
 calls, min/avg/max, p25–p99, standard deviation and time ratio for each
 transaction, taken from the all-virtual-user summary in HammerDB's time profile.
-The dashboard shows New Order p95/p99 (the mean across VMs in the Workload
-panel) and p50/p95/p99 for every transaction on a result's detail page and in
-the results CSV.
+The dashboard shows New Order p95/p99 (per VM, and the mean across VMs in the
+Workload panel). The results CSV has p50/p95/p99 for every transaction.
 Profiling adds some overhead, so compare NOPM/TPM only between runs with the
 same setting.
 

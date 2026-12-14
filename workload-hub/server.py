@@ -2277,7 +2277,14 @@ class Store:
         self._conn.commit()
 
     _VM_LIST_SORTS = frozenset(
-        {"vm_name", "dv_creation_s", "vm_ready_s", "vm_provision_s", "boot_timestamp"}
+        {
+            "vm_name",
+            "dv_creation_s",
+            "vm_ready_s",
+            "vm_provision_s",
+            "boot_timestamp",
+            "job_stop",
+        }
     )
 
     # One row per VM: its most recent fio/hammerdb result (the "latest job"),
@@ -2295,6 +2302,7 @@ class Store:
                 ) AS rn
             FROM results
             WHERE batch_id = ? AND record_type IN ('result', 'cycle', 'error', 'event')
+                AND rowid <= ?
         )
     """
     _LATEST_JOB_FAILED_CLAUSE = """
@@ -2313,8 +2321,14 @@ class Store:
         sort: str = "vm_name",
         order: str = "asc",
         failed_only: bool = False,
+        snapshot: int | None = None,
     ) -> dict[str, Any] | None:
-        """Paginated VM rows for a batch (from batch_vms index + live policy/status)."""
+        """Paginated VM rows for a batch (from batch_vms index + live policy/status).
+
+        ``snapshot`` is the value an earlier page returned: job columns, their
+        sort order and ``failed_only`` then ignore results ingested since, so
+        VMs do not move between pages.
+        """
         with self._lock:
             exists = self._conn.execute(
                 "SELECT total_vms FROM batches WHERE batch_id = ?", (batch_id,)
@@ -2330,6 +2344,11 @@ class Store:
             # Merge policy-only / result-only names into the index for complete paging.
             self._sync_extra_vm_names(batch_id)
 
+            if snapshot is None:
+                snapshot = self._conn.execute(
+                    "SELECT COALESCE(MAX(rowid), 0) AS s FROM results"
+                ).fetchone()["s"]
+
             failed_clause = self._LATEST_JOB_FAILED_CLAUSE if failed_only else ""
             if failed_only:
                 total = self._conn.execute(
@@ -2341,7 +2360,7 @@ class Store:
                     WHERE b.batch_id = ?
                     {failed_clause}
                     """,
-                    (batch_id, batch_id),
+                    (batch_id, snapshot, batch_id),
                 ).fetchone()["c"]
             else:
                 # Unfiltered: the join can only narrow matches (failed_only), never
@@ -2368,6 +2387,11 @@ class Store:
             """ if needs_boot else ""
             if sort_key == "vm_name":
                 order_sql = f"b.vm_name {sort_dir}"
+            elif sort_key == "job_stop":
+                order_sql = (
+                    "(lj.stopped_at IS NULL), "
+                    f"lj.stopped_at {sort_dir}, b.vm_name ASC"
+                )
             elif sort_key == "dv_creation_s":
                 order_sql = (
                     "(b.pvc_bound_at IS NULL OR b.dv_created_at IS NULL), "
@@ -2388,7 +2412,7 @@ class Store:
                     "(boot.boot_ts IS NULL OR b.pvc_bound_at IS NULL), "
                     f"(boot.boot_ts - b.pvc_bound_at) {sort_dir}, b.vm_name ASC"
                 )
-            query_params: list[Any] = [batch_id]
+            query_params: list[Any] = [batch_id, snapshot]
             if needs_boot:
                 query_params.append(batch_id)
             query_params.append(batch_id)
@@ -2473,6 +2497,7 @@ class Store:
                 "total": total,
                 "limit": lim,
                 "offset": off,
+                "snapshot": snapshot,
                 "sort": sort_key,
                 "order": sort_dir.lower(),
                 "items": items,
@@ -3572,8 +3597,12 @@ def make_handler(app: App):
                 try:
                     limit = int((qs.get("limit") or ["100"])[0])
                     offset = int((qs.get("offset") or ["0"])[0])
+                    snapshot_param = (qs.get("snapshot") or [""])[0]
+                    snapshot = int(snapshot_param) if snapshot_param else None
+                    if snapshot is not None and not 0 <= snapshot < 2**63:
+                        raise ValueError("snapshot outside SQLite's integer range")
                 except ValueError:
-                    self._json(400, {"error": "invalid limit/offset"})
+                    self._json(400, {"error": "invalid limit/offset/snapshot"})
                     return
                 failed_only_param = (qs.get("failed_only") or [""])[0].strip().lower()
                 detail = app.store.list_batch_vms(
@@ -3583,6 +3612,7 @@ def make_handler(app: App):
                     sort=(qs.get("sort") or ["vm_name"])[0],
                     order=(qs.get("order") or ["asc"])[0],
                     failed_only=failed_only_param in ("1", "true", "yes"),
+                    snapshot=snapshot,
                 )
                 if detail is None:
                     self._json(404, {"error": "batch not found"})
