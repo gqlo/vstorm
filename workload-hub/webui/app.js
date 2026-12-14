@@ -1343,9 +1343,14 @@ async function downloadResultsNdjson(batchId, vm, btn) {
 
 /** Each VM runs its workload once: open the payload of its newest job. */
 async function renderVmPayload(app, batchId, vm) {
+  const requestApiBase = currentApiBase();
+  const requestHash = location.hash;
   const data = await api(
     `/v1/batches/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(vm)}`
   );
+  // A late response must not pull the user back after they navigated away
+  // or switched the collector.
+  if (location.hash !== requestHash || currentApiBase() !== requestApiBase) return;
   const newest = [...(data.cycles || [])].sort(compareJobsNewestFirst)[0];
   if (!newest) throw new Error(`no payload yet for ${vm}`);
   location.replace(`#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(newest.result_id)}`);
