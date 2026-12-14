@@ -126,6 +126,7 @@ declare -A expected_vms=()
 # on its first call, reused across --ns-sequential-creation groups so we don't re-list
 # every group).
 declare -A existing_vms=()
+SKIPPED_EXISTING_VMS=0
 # Set to 1 once create_virtualmachines has built its per-run templates
 # (cloud-init, data disk, existing_vms, ...) so repeated calls -- one per
 # --ns-sequential-creation group -- reuse them instead of recomputing/re-listing.
@@ -2275,6 +2276,9 @@ create_virtualmachines() {
 		    indent_token DATA_VOLUME "$data_volume_vm" |
 		    oc_apply ||
 		    fatal "Cannot create vm $vm_name!"
+	    else
+		log_message "${C_WARN}VirtualMachine $vm_name already exists, not recreated${C_RST}"
+		SKIPPED_EXISTING_VMS=$((SKIPPED_EXISTING_VMS + 1))
 	    fi
 	    expected_vms["$vm_name"]=1
 	    BATCH_VMS_ORDERED+=("$vm_name")
@@ -3589,13 +3593,16 @@ main() {
 	    log_message "${C_OK}Resource creation completed successfully!${C_RST}"
 	fi
 	if [[ -n "$CONTAINERDISK_IMAGE" ]] ; then
-	    log_message "Created ${C_VAL}$NUM_NAMESPACES${C_RST} namespaces and ${C_VAL}$NUM_VMS${C_RST} total VirtualMachines (container disk)"
+	    log_message "Created ${C_VAL}$NUM_NAMESPACES${C_RST} namespaces and ${C_VAL}$((NUM_VMS - SKIPPED_EXISTING_VMS))${C_RST} total VirtualMachines (container disk)"
 	elif ((USE_SNAPSHOT)) ; then
-	    log_message "Created ${C_VAL}$NUM_NAMESPACES${C_RST} namespaces, ${C_VAL}$NUM_NAMESPACES${C_RST} DataVolumes, ${C_VAL}$NUM_NAMESPACES${C_RST} VolumeSnapshots, and ${C_VAL}$NUM_VMS${C_RST} total VirtualMachines"
+	    log_message "Created ${C_VAL}$NUM_NAMESPACES${C_RST} namespaces, ${C_VAL}$NUM_NAMESPACES${C_RST} DataVolumes, ${C_VAL}$NUM_NAMESPACES${C_RST} VolumeSnapshots, and ${C_VAL}$((NUM_VMS - SKIPPED_EXISTING_VMS))${C_RST} total VirtualMachines"
 	elif [[ -n "$DATASOURCE" ]] ; then
-	    log_message "Created ${C_VAL}$NUM_NAMESPACES${C_RST} namespaces and ${C_VAL}$NUM_VMS${C_RST} total VirtualMachines (direct DataSource clone, no base DVs)"
+	    log_message "Created ${C_VAL}$NUM_NAMESPACES${C_RST} namespaces and ${C_VAL}$((NUM_VMS - SKIPPED_EXISTING_VMS))${C_RST} total VirtualMachines (direct DataSource clone, no base DVs)"
 	else
-	    log_message "Created ${C_VAL}$NUM_NAMESPACES${C_RST} namespaces, ${C_VAL}$NUM_NAMESPACES${C_RST} DataVolumes, and ${C_VAL}$NUM_VMS${C_RST} total VirtualMachines (no snapshots)"
+	    log_message "Created ${C_VAL}$NUM_NAMESPACES${C_RST} namespaces, ${C_VAL}$NUM_NAMESPACES${C_RST} DataVolumes, and ${C_VAL}$((NUM_VMS - SKIPPED_EXISTING_VMS))${C_RST} total VirtualMachines (no snapshots)"
+	fi
+	if ((SKIPPED_EXISTING_VMS)) ; then
+	    log_message "${C_WARN}WARNING: $SKIPPED_EXISTING_VMS of $NUM_VMS VirtualMachines already existed and were NOT created. New cloud-init scripts or --env values do not reach them; use a new --batch-id, or --delete=$BATCH_ID first.${C_RST}"
 	fi
 
 	write_batch_manifest
