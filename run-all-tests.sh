@@ -36,6 +36,27 @@ if ! command -v node >/dev/null 2>&1; then
     exit 1
 fi
 
+# Bats runs in the background (parallel across files, see tests/run-bats.sh) while
+# the lints and the Python/Node suites run in the foreground; its output is shown
+# at the end. Set BATS_JOBS=1 for a fully serial run.
+_bats_log="$(mktemp)"
+_bats_rc=0
+_bats_done=0
+# Wait for the background Bats run and print its output. Also runs on early exit
+# (a lint/Python/Node failure under set -e) so Bats is never orphaned and its
+# results are not lost.
+_finish_bats() {
+    ((_bats_done == 0)) || return 0
+    _bats_done=1
+    echo "==> Bats (tests/)"
+    wait "$_bats_pid" || _bats_rc=$?
+    cat "$_bats_log"
+    rm -f "$_bats_log"
+}
+trap '_finish_bats' EXIT
+tests/run-bats.sh >"$_bats_log" 2>&1 &
+_bats_pid=$!
+
 echo "==> yamllint (plain YAML: workload, cluster-tools, workflows)"
 shopt -s nullglob
 _yaml_files=(
@@ -66,9 +87,6 @@ else
     exit 1
 fi
 
-echo "==> Bats (tests/)"
-bats tests/
-
 echo "==> Python unittest (cluster-tools/prometheus/tests/)"
 python3 -m unittest discover -s cluster-tools/prometheus/tests -v
 
@@ -80,5 +98,11 @@ python3 -m unittest discover -s workload-hub/tests -v
 
 echo "==> Node dashboard lib tests"
 node --test workload-hub/tests/test_dashboard_lib.js
+
+_finish_bats
+if ((_bats_rc != 0)); then
+    echo "run-all-tests: bats FAILED" >&2
+    exit "$_bats_rc"
+fi
 
 echo "run-all-tests: OK"

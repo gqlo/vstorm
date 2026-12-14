@@ -342,7 +342,7 @@ The hook runs only the checks relevant to the files you are committing:
 
 | Staged files | Check |
 |---|---|
-| `vstorm`, `templates/*`, `cluster-tools/vm/*`, `workload/*`, `tests/*.bats` | `bats tests/` |
+| `vstorm`, `templates/*`, `cluster-tools/vm/*`, `workload/*`, `tests/*.bats` | `tests/run-bats.sh` |
 | `workload-hub/*`, `cluster-tools/*` | `python3 -m unittest discover -s workload-hub/tests -v` + `-s cluster-tools/prometheus/tests -v` + `-s cluster-tools/live-migration/tests -v` |
 | `workload/*/*.yaml`, `cluster-tools/prometheus/queries/*.yaml`, `cluster-tools/prometheus/tests/fixtures/*.yaml`, `.github/workflows/*.yaml` | `yamllint` on changed files |
 | any staged `*.md` / `*.MD` (e.g. `docs/...`, `cluster-tools/...`) | `markdownlint-cli2` on changed files |
@@ -433,6 +433,6 @@ templates/
   vm-containerdisk-udn.yaml
   cloudinit-secret.yaml # cloud-init userdata Secret template
 tests/
-  *.bats            # unit tests (run with: bats tests/)
+  *.bats            # unit tests (run with: tests/run-bats.sh)
 logs/                # created at runtime -- logs and batch manifests
 ```

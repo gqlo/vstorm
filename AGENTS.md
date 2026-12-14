@@ -150,7 +150,7 @@ functions untested, and do not defer tests to a follow-up.
 
 | Code | Tests | Run |
 |---|---|---|
-| `vstorm`, `cluster-tools/vm/`, `workload/`, `hooks/`, `tests/helpers.bash` | `tests/*.bats` | `bats tests/` |
+| `vstorm`, `cluster-tools/vm/`, `workload/`, `hooks/`, `tests/helpers.bash` | `tests/*.bats` | `tests/run-bats.sh` |
 | `workload-hub/**/*.py` (server + `utils/`) | `workload-hub/tests/test_*.py` | `python3 -m unittest discover -s workload-hub/tests -v` |
 | `cluster-tools/<domain>/*.py` | `cluster-tools/<domain>/tests/test_*.py` | `python3 -m unittest discover -s cluster-tools/prometheus/tests -v` (and `-s cluster-tools/live-migration/tests`) |
 | `workload-hub/webui/dashboard-lib.js` | `workload-hub/tests/test_dashboard_lib.js` | `node --test workload-hub/tests/test_dashboard_lib.js` |
@@ -192,8 +192,10 @@ run `git status` to confirm.
 Run the check(s) matching what changed:
 
 ```bash
-# Bats — when vstorm / templates / helpers / workload / bats tests change
-bats tests/
+# Bats — when vstorm / templates / helpers / workload / bats tests change.
+# Always use the wrapper locally: it runs files in parallel (needs GNU parallel);
+# plain `bats tests/` is serial and ~4x slower. CI uses plain bats.
+tests/run-bats.sh
 
 # Python — when workload-hub or cluster-tools change
 python3 -m unittest discover -s workload-hub/tests -v

@@ -42,7 +42,7 @@ while IFS= read -r f; do
     esac
 
     case "$f" in
-        vstorm|templates/*|cluster-tools/vm/*|workload/*|tests/*.bats|tests/helpers.bash)
+        vstorm|templates/*|cluster-tools/vm/*|workload/*|tests/*.bats|tests/helpers.bash|tests/run-bats.sh)
             run_tests=1 ;;
     esac
 
@@ -60,7 +60,7 @@ done <<< "$staged"
 if ((run_tests)); then
     if type -p bats &>/dev/null; then
         echo "pre-commit: running bats tests..."
-        bats tests/ || { echo "pre-commit: bats FAILED"; errors=$((errors + 1)); }
+        tests/run-bats.sh || { echo "pre-commit: bats FAILED"; errors=$((errors + 1)); }
     else
         echo "pre-commit: WARNING -- bats not found, skipping tests"
     fi

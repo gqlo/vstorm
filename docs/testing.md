@@ -42,7 +42,10 @@ Use `run` for functions that may call `fatal` (so the `exit` is captured), and c
 ## Running tests locally
 
 ```bash
-# Run all tests
+# Run all tests (parallel across files if GNU parallel is installed; BATS_JOBS=<n> to override)
+tests/run-bats.sh
+
+# Plain serial run
 bats tests/
 
 # Run a single test by name
