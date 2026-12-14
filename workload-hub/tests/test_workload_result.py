@@ -1727,6 +1727,25 @@ class TestStoreQueries(unittest.TestCase):
         self.assertIsNone(item["latest_job_iops"])
         self.assertIsNone(item["latest_job_bw_bytes"])
 
+    def test_list_batch_vms_sorts_by_latest_job_stop(self) -> None:
+        stops = (("vm1", "05:52"), ("vm2", "05:54"), ("vm3", None), ("vm4", "05:53"))
+        for vm, stop in stops:
+            payload = _fio_payload(batch_id="js1", vm=vm)
+            if stop is None:
+                del payload["fio_stop"]
+            else:
+                payload["fio_stop"] = f"2026-07-22T{stop}:00Z"
+            self.store.ingest(payload)
+
+        def names(order: str) -> list[str]:
+            page = self.store.list_batch_vms("js1", sort="job_stop", order=order)
+            assert page is not None
+            return [i["vm_name"] for i in page["items"]]
+
+        # VMs without a stop time stay last in either direction.
+        self.assertEqual(names("desc"), ["vm2", "vm4", "vm1", "vm3"])
+        self.assertEqual(names("asc"), ["vm1", "vm4", "vm2", "vm3"])
+
     def test_list_batch_vms_exposes_latency_per_transaction(self) -> None:
         payload = _hdb_payload(batch_id="lj5", vm="vm1")
         payload["hammerdb_report"] = {

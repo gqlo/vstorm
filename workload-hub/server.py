@@ -2277,7 +2277,14 @@ class Store:
         self._conn.commit()
 
     _VM_LIST_SORTS = frozenset(
-        {"vm_name", "dv_creation_s", "vm_ready_s", "vm_provision_s", "boot_timestamp"}
+        {
+            "vm_name",
+            "dv_creation_s",
+            "vm_ready_s",
+            "vm_provision_s",
+            "boot_timestamp",
+            "job_stop",
+        }
     )
 
     # One row per VM: its most recent fio/hammerdb result (the "latest job"),
@@ -2368,6 +2375,11 @@ class Store:
             """ if needs_boot else ""
             if sort_key == "vm_name":
                 order_sql = f"b.vm_name {sort_dir}"
+            elif sort_key == "job_stop":
+                order_sql = (
+                    "(lj.stopped_at IS NULL), "
+                    f"lj.stopped_at {sort_dir}, b.vm_name ASC"
+                )
             elif sort_key == "dv_creation_s":
                 order_sql = (
                     "(b.pvc_bound_at IS NULL OR b.dv_created_at IS NULL), "

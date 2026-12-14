@@ -1192,7 +1192,7 @@ async function renderRun(app, batchId) {
   await bindServerVmPager(batchId);
 }
 
-/** Server-side VM table pages (GET /v1/batches/:id/vms?limit&offset&failed_only). */
+/** Server-side VM table pages, latest job stop first (GET /v1/batches/:id/vms). */
 async function bindServerVmPager(batchId) {
   const tbody = $("#vms-tbody");
   const thead = $("#vms-thead");
@@ -1219,7 +1219,7 @@ async function bindServerVmPager(batchId) {
     try {
       const failedOnlyQs = failedOnlyChk && failedOnlyChk.checked ? "&failed_only=1" : "";
       const data = await api(
-        `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=${limit}&offset=${offset}${failedOnlyQs}`
+        `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=${limit}&offset=${offset}&sort=job_stop&order=desc${failedOnlyQs}`
       );
       if (req !== inflight) return;
       const items = data.items || [];
