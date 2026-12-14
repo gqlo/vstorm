@@ -51,6 +51,18 @@
     return x.toFixed(digits);
   }
 
+  /** Exact integer with thousands separators (no k/M/G abbreviation), e.g. 18432 -> "18,432". */
+  function fmtInt(n) {
+    if (n == null || Number.isNaN(Number(n))) return "—";
+    return Math.round(Number(n)).toLocaleString("en-US");
+  }
+
+  /** Exact bytes/s (no abbreviation or rounding) for tables where the full value matters. */
+  function fmtBwExact(bps) {
+    if (bps == null || Number.isNaN(Number(bps))) return "—";
+    return Number(bps).toLocaleString("en-US", { maximumFractionDigits: 20 }) + " B/s";
+  }
+
   function fmtBw(bps) {
     if (bps == null) return "—";
     return fmtNum(bps, 1) + " B/s";
@@ -62,6 +74,19 @@
     const gib = Number(memTotalKb) / (1024 * 1024);
     if (!Number.isFinite(gib)) return "—";
     return gib.toFixed(digits) + " GiB";
+  }
+
+  /**
+   * CPU/RAM and OS/kernel entries for the payload summary list; empty when the
+   * payload reports none of them (e.g. the batch manifest).
+   */
+  function systemInfoHtml(payload) {
+    const p = payload || {};
+    const keys = ["cpu_count", "mem_total_kb", "os_release", "kernel_version"];
+    if (keys.every((k) => p[k] == null || p[k] === "")) return "";
+    const text = (v) => escapeHtml(v == null || v === "" ? "—" : v);
+    return `<dt>CPU / RAM</dt><dd>${text(p.cpu_count)} / ${escapeHtml(fmtMemGiB(p.mem_total_kb))}</dd>
+        <dt>OS / Kernel</dt><dd>${text(p.os_release)} / ${text(p.kernel_version)}</dd>`;
   }
 
   /**
@@ -108,12 +133,39 @@
       cols.iops ? "<th>IOPS avg</th>" : ""
     }${cols.bw ? "<th>BW avg</th>" : ""}${cols.tpm ? "<th>TPM</th>" : ""}${
       cols.nopm ? "<th>NOPM</th>" : ""
-    }${cols.error ? "<th>Error</th>" : ""}</tr>`;
+    }${cols.error ? "<th>Error</th>" : ""}<th></th></tr>`;
   }
 
-  /** Total column count for the run-detail VMs table (6 fixed + optional ones). */
+  /** One row of the run-detail VMs table, with the optional cells in `cols`. */
+  function vmRowHtml(batchId, v, cols) {
+    const rc = v.latest_job_rc;
+    // The server's latest job includes error/event records and always names a
+    // workload kind for them ("unknown" at least), so this covers setup errors.
+    const hasJob = v.latest_job_type != null;
+    const href = `#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(v.vm_name)}`;
+    return `<tr${hasJob ? ` class="clickable" data-href="${href}"` : ""}>
+              <td class="mono">${hasJob ? `<a href="${href}">${escapeHtml(v.vm_name)}</a>` : escapeHtml(v.vm_name)}</td>
+              <td class="mono">${escapeHtml(v.latest_job_type || "—")}</td>
+              <td>${hasJob ? statusBadge(v.latest_job_status, rc) : "—"}</td>
+              <td class="mono">${escapeHtml(fmtTs(v.latest_job_started_at))}</td>
+              <td class="mono" title="${escapeHtml(fmtTs(v.latest_job_stopped_at))}">${escapeHtml(fmtRelativeTime(v.latest_job_stopped_at))}</td>
+              <td>${escapeHtml(v.latest_job_duration_s != null ? v.latest_job_duration_s + "s" : "—")}</td>
+              ${cols.iops ? `<td>${escapeHtml(fmtInt(v.latest_job_iops))}</td>` : ""}
+              ${cols.bw ? `<td>${escapeHtml(fmtBwExact(v.latest_job_bw_bytes))}</td>` : ""}
+              ${cols.tpm ? `<td>${escapeHtml(fmtInt(v.latest_job_tpm))}</td>` : ""}
+              ${cols.nopm ? `<td>${escapeHtml(fmtInt(v.latest_job_nopm))}</td>` : ""}
+              ${
+                cols.error
+                  ? `<td class="muted">${escapeHtml(v.latest_job_error_message || "—")}</td>`
+                  : ""
+              }
+              <td>${hasJob ? `<a href="${href}">Payload</a>` : "—"}</td>
+            </tr>`;
+  }
+
+  /** Total column count for the run-detail VMs table (7 fixed + optional ones). */
   function vmsColumnCount(cols) {
-    return 6 + Object.values(cols).filter(Boolean).length;
+    return 7 + Object.values(cols).filter(Boolean).length;
   }
 
   /** Summary-strip totals for the runs list: batch count, configured VMs, error records. */
@@ -168,58 +220,6 @@
   }
 
   /**
-   * Sort key for a job (cycle) row: first present of stop/start/reported/created
-   * timestamp. Rows without any timestamp (or a non-numeric value) sort as 0.
-   */
-  function jobTimeKey(c) {
-    return (
-      Number(c && (c.stopped_at ?? c.started_at ?? c.reported_at ?? c.created_at)) || 0
-    );
-  }
-
-  /**
-   * Newest-first comparator for a VM's job rows (client-side so it works even
-   * if the collector still returns ASC). Falls back to the job number when
-   * timestamps tie or are missing.
-   */
-  function compareJobsNewestFirst(a, b) {
-    const ta = jobTimeKey(a);
-    const tb = jobTimeKey(b);
-    if (tb !== ta) return tb - ta;
-    return (Number(b && b.cycle) || 0) - (Number(a && a.cycle) || 0);
-  }
-
-  /**
-   * Job-selection ids still present among `cycles` (by `result_id`) -- drops
-   * ids for jobs that were deleted or scrolled out since the selection was made.
-   */
-  function pruneJobSelection(selectedIds, cycles) {
-    const present = new Set(
-      (cycles || []).map((c) => c && c.result_id).filter(Boolean)
-    );
-    return [...(selectedIds || [])].filter((id) => present.has(id));
-  }
-
-  /**
-   * Newest-first job labels for a VM's cycles, parallel to `cycles`: result/cycle
-   * rows get a descending number (N … 1); error/event rows get "—" and consume
-   * no number, so they never shift numbering when they appear or are deleted.
-   */
-  function computeJobLabels(cycles) {
-    const rows = cycles || [];
-    let nextJobNum = rows.reduce(
-      (n, c) =>
-        n + (c && c.record_type !== "error" && c.record_type !== "event" ? 1 : 0),
-      0
-    );
-    return rows.map((c) => {
-      const rt = c && c.record_type;
-      if (rt === "error" || rt === "event") return "—";
-      return String(nextJobNum--);
-    });
-  }
-
-  /**
    * Workload-panel totals: sum of each VM's latest result metrics.
    * Reads only `latest_metrics` (`{metric: {sum, vms}}`) — no all-results avg fallback.
    */
@@ -239,14 +239,6 @@
     if (nopm != null) out.nopm = nopm;
     if (iops != null) out.iops = iops;
     return out;
-  }
-
-  /** True when any record is an exportable result/cycle — what the NDJSON export returns. */
-  function hasExportableResults(records) {
-    return (records || []).some((r) => {
-      const rt = r && r.record_type;
-      return rt == null || rt === "result" || rt === "cycle";
-    });
   }
 
   /** Human "x min/hours/days ago" for a unix-seconds timestamp; `nowSec` for tests. */
@@ -286,22 +278,6 @@
     );
     d.setUTCDate(d.getUTCDate() - Number(days || 0));
     return d.toISOString().slice(0, 10);
-  }
-
-  /** Build the NDJSON bulk-export request path for a batch (optionally one VM). */
-  function resultsExportPath(batchId, opts) {
-    const o = opts || {};
-    const qp = new URLSearchParams({
-      export: "1",
-      record_type: o.recordType || "result",
-    });
-    if (o.vm) qp.set("vm", o.vm);
-    return `/v1/batches/${encodeURIComponent(batchId)}/results?${qp.toString()}`;
-  }
-
-  /** Filename for a downloaded NDJSON export (batch- or VM-scoped). */
-  function resultsExportFilename(batchId, vm) {
-    return vm ? `results-${batchId}-${vm}.ndjson` : `results-${batchId}.ndjson`;
   }
 
   /** Parse location hash (or a hash string) into a route object. */
@@ -394,6 +370,34 @@
     const s = val == null ? "" : String(val);
     if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
     return s;
+  }
+
+  /** CSV cell for guest-reported text: a leading =, +, - or @ must not run as a formula. */
+  function csvText(val) {
+    const s = val == null ? "" : String(val);
+    return csvEscape(/^[=+\-@]/.test(s) ? "'" + s : s);
+  }
+
+  /**
+   * The run-detail VMs table as CSV, without the Status, job start and job stop
+   * columns. Numbers are raw; optional columns follow the table's.
+   */
+  function buildVmsCsv(items) {
+    const cols = vmsJobColumns(items);
+    const columns = [
+      ["VM", (v) => csvText(v.vm_name)],
+      ["Type", (v) => csvText(v.latest_job_type)],
+      ["Duration (s)", (v) => csvEscape(v.latest_job_duration_s)],
+      cols.iops && ["IOPS avg", (v) => csvEscape(v.latest_job_iops)],
+      cols.bw && ["BW avg (B/s)", (v) => csvEscape(v.latest_job_bw_bytes)],
+      cols.tpm && ["TPM", (v) => csvEscape(v.latest_job_tpm)],
+      cols.nopm && ["NOPM", (v) => csvEscape(v.latest_job_nopm)],
+      cols.error && ["Error", (v) => csvText(v.latest_job_error_message)],
+    ].filter(Boolean);
+    const rows = [columns.map(([name]) => name)].concat(
+      (items || []).map((v) => columns.map(([, cell]) => cell(v)))
+    );
+    return rows.map((r) => r.join(",")).join("\n") + "\n";
   }
 
   /** End − start in whole seconds; empty string if either side is missing. */
@@ -687,21 +691,20 @@
     fmtNum,
     fmtBw,
     fmtMemGiB,
+    systemInfoHtml,
+    fmtInt,
+    fmtBwExact,
     jobMetricColumns,
     vmsJobColumns,
     vmsTheadHtml,
+    vmRowHtml,
     vmsColumnCount,
     summarizeBatchList,
     summarizeWorkload,
-    compareJobsNewestFirst,
-    pruneJobSelection,
-    computeJobLabels,
     workloadMetricSums,
-    hasExportableResults,
     fmtRelativeTime,
     utcDateDaysAgo,
-    resultsExportPath,
-    resultsExportFilename,
+    buildVmsCsv,
     parseRoute,
     statusBadge,
     createAnchorUnix,

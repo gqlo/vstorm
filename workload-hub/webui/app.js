@@ -4,12 +4,9 @@ const state = {
   timer: null,
   downloadUrl: null,
   selectedBatches: new Set(),
-  // Job-checkbox selection for the VM detail page, scoped by API + batch + VM
-  // so it survives auto-refresh re-renders (renderVm runs every 5s with Auto on).
-  jobSelection: { key: "", ids: new Set() },
-  // "Hide failed" checkbox on the run-detail VMs table, scoped by API + batch
+  // "Failed only" checkbox on the run-detail VMs table, scoped by API + batch
   // so it survives renderRun re-renders (Refresh/auto-refresh rebuild the DOM).
-  vmsHideFailed: { key: "", value: false },
+  vmsFailedOnly: { key: "", value: false },
   bypassCacheOnce: false,
   filters: {
     q: "",
@@ -31,25 +28,19 @@ const {
   escapeHtml,
   fmtTs,
   displayTs,
-  fmtNum,
-  fmtBw,
-  fmtMemGiB,
-  jobMetricColumns,
+  fmtInt,
   vmsJobColumns,
   vmsTheadHtml,
+  vmRowHtml,
   vmsColumnCount,
   summarizeBatchList,
   summarizeWorkload,
-  compareJobsNewestFirst,
-  pruneJobSelection,
-  computeJobLabels,
-  hasExportableResults,
   fmtRelativeTime,
   utcDateDaysAgo,
-  resultsExportPath,
-  resultsExportFilename,
+  buildVmsCsv,
   parseRoute,
   statusBadge,
+  systemInfoHtml,
   durationSeconds,
   csvEscape,
   buildCrossBatchTimestampsCsv,
@@ -132,7 +123,7 @@ function currentApiBase() {
 
 async function api(path, opts = {}) {
   const method = (opts.method || "GET").toUpperCase();
-  const bypassCache = Boolean(opts.raw || opts.bypassCache || state.bypassCacheOnce);
+  const bypassCache = Boolean(opts.bypassCache || state.bypassCacheOnce);
   if (state.bypassCacheOnce) state.bypassCacheOnce = false;
   const apiBase = currentApiBase();
 
@@ -163,32 +154,26 @@ async function api(path, opts = {}) {
     }
     const text = await res.text();
     let data = null;
-    // Skip JSON.parse for a successful raw body (e.g. a large NDJSON export);
-    // still parse error responses so the error message surfaces.
-    if (!opts.raw || !res.ok) {
-      try {
-        data = text ? JSON.parse(text) : null;
-      } catch {
-        data = { error: text };
-      }
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { error: text };
     }
-    return { res, data, text };
+    return { res, data };
   };
 
-  let { res, data, text } = await doFetch(headers);
+  let { res, data } = await doFetch(headers);
   if (res.status === 401) {
     const entered = window.prompt("Collector requires a bearer token. Enter token:");
     if (entered != null && entered.trim()) {
       setStoredToken(entered.trim());
       headers.Authorization = `Bearer ${entered.trim()}`;
-      ({ res, data, text } = await doFetch(headers));
+      ({ res, data } = await doFetch(headers));
     }
   }
   if (!res.ok) {
     throw new Error((data && data.error) || res.statusText || "request failed");
   }
-  // Raw mode returns the unparsed body (e.g. NDJSON export); never cached.
-  if (opts.raw) return text;
   if (method === "GET") {
     apiCache.set(apiBase, method, path, data);
   } else {
@@ -263,7 +248,7 @@ async function render() {
     else if (route.name === "timestamps") await renderTimestamps(app);
     else if (route.name === "batch-timestamps") await renderBatchTimestamps(app, route.batchId);
     else if (route.name === "run") await renderRun(app, route.batchId);
-    else if (route.name === "vm") await renderVm(app, route.batchId, route.vm);
+    else if (route.name === "vm") await renderVmPayload(app, route.batchId, route.vm);
     else if (route.name === "cycle") await renderCycle(app, route.batchId, route.vm, route.cycle);
     else if (route.name === "payload") await renderPayload(app, route.batchId, route.resultId);
     else await renderRuns(app);
@@ -584,9 +569,10 @@ function buildBatchTimestampsCsv(batchCtx, vms) {
 /** Max VMs per /vms request (server caps here; larger pages can crash the collector). */
 const EXPORT_PAGE_SIZE = 500;
 
-async function fetchAllBatchVms(batchId, onProgress) {
+async function fetchAllBatchVms(batchId, onProgress, { failedOnly } = {}) {
+  const filter = failedOnly ? "&failed_only=1" : "";
   const probe = await api(
-    `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=1&offset=0`
+    `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=1&offset=0${filter}`
   );
   const total = Number(probe.total || 0);
   if (!total) return [];
@@ -601,7 +587,7 @@ async function fetchAllBatchVms(batchId, onProgress) {
   while (offset < total) {
     const limit = Math.min(EXPORT_PAGE_SIZE, total - offset);
     const page = await api(
-      `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=${limit}&offset=${offset}`
+      `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=${limit}&offset=${offset}${filter}`
     );
     const chunk = page.items || [];
     if (!chunk.length) break;
@@ -1041,9 +1027,9 @@ async function renderRun(app, batchId) {
   const totalVms = Number(b.total_vms != null ? b.total_vms : vs.configured) || 0;
   const wl = summarizeWorkload(b);
 
-  const hfKey = `${currentApiBase()}|${batchId}`;
-  if (state.vmsHideFailed.key !== hfKey) {
-    state.vmsHideFailed = { key: hfKey, value: false };
+  const foKey = `${currentApiBase()}|${batchId}`;
+  if (state.vmsFailedOnly.key !== foKey) {
+    state.vmsFailedOnly = { key: foKey, value: false };
   }
 
   app.innerHTML = `
@@ -1101,17 +1087,17 @@ async function renderRun(app, batchId) {
         ${wl.stale ? `<div class="stat"><span class="stat-label">Stale</span><span class="stat-value">${escapeHtml(String(wl.stale))}</span></div>` : ""}
         ${
           wl.metrics && wl.metrics.tpm != null
-            ? `<div class="stat" title="Sum of TPM from each VM's latest job"><span class="stat-label">TPM (sum)</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.tpm, 0))}</span></div>`
+            ? `<div class="stat" title="Sum of TPM from each VM's latest job"><span class="stat-label">TPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.tpm))}</span></div>`
             : ""
         }
         ${
           wl.metrics && wl.metrics.nopm != null
-            ? `<div class="stat" title="Sum of NOPM from each VM's latest job"><span class="stat-label">NOPM (sum)</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.nopm, 0))}</span></div>`
+            ? `<div class="stat" title="Sum of NOPM from each VM's latest job"><span class="stat-label">NOPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.nopm))}</span></div>`
             : ""
         }
         ${
           wl.metrics && wl.metrics.iops != null
-            ? `<div class="stat" title="Sum of IOPS from each VM's latest job"><span class="stat-label">IOPS (sum)</span><span class="stat-value">${escapeHtml(fmtNum(wl.metrics.iops, 0))}</span></div>`
+            ? `<div class="stat" title="Sum of IOPS from each VM's latest job"><span class="stat-label">IOPS (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.iops))}</span></div>`
             : ""
         }
       </div>
@@ -1127,15 +1113,15 @@ async function renderRun(app, batchId) {
         </div>
         <div class="row" style="gap:1rem;margin:0;align-items:center">
           <label class="row" style="gap:0.4rem;margin:0;align-items:center;font-weight:normal">
-            <input type="checkbox" id="chk-hide-failed-vms" ${state.vmsHideFailed.value ? "checked" : ""} /> Hide failed
+            <input type="checkbox" id="chk-failed-only-vms" ${state.vmsFailedOnly.value ? "checked" : ""} /> Failed only
           </label>
-          <button type="button" class="btn" id="btn-download-batch-results">Download results (JSON)</button>
+          <button type="button" class="btn" id="btn-download-batch-results">Download results (CSV)</button>
         </div>
       </div>
       <div class="pager" id="vms-pager-top" hidden></div>
       <div class="table-wrap"><table>
-        <thead id="vms-thead"><tr><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th></tr></thead>
-        <tbody id="vms-tbody"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+        <thead id="vms-thead"><tr><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th><th></th></tr></thead>
+        <tbody id="vms-tbody"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody>
       </table></div>
       <div class="pager" id="vms-pager-bottom" hidden></div>
       <div class="empty" id="vms-empty" style="display:none">No VMs listed yet.</div>
@@ -1197,47 +1183,25 @@ async function renderRun(app, batchId) {
   };
   const batchDlBtn = $("#btn-download-batch-results");
   if (batchDlBtn) {
-    batchDlBtn.addEventListener("click", () => downloadResultsNdjson(batchId, null, batchDlBtn));
+    batchDlBtn.addEventListener("click", () => downloadResultsCsv(batchId, batchDlBtn));
   }
 
   await bindServerVmPager(batchId);
 }
 
-function vmRowHtml(batchId, v, cols) {
-  const rc = v.latest_job_rc;
-  const hasJob = v.latest_job_type != null;
-  return `<tr class="clickable" data-href="#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(v.vm_name)}">
-              <td class="mono"><a href="#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(v.vm_name)}">${escapeHtml(v.vm_name)}</a></td>
-              <td class="mono">${escapeHtml(v.latest_job_type || "—")}</td>
-              <td>${hasJob ? statusBadge(v.latest_job_status, rc) : "—"}</td>
-              <td class="mono">${escapeHtml(fmtTs(v.latest_job_started_at))}</td>
-              <td class="mono" title="${escapeHtml(fmtTs(v.latest_job_stopped_at))}">${escapeHtml(fmtRelativeTime(v.latest_job_stopped_at))}</td>
-              <td>${escapeHtml(v.latest_job_duration_s != null ? v.latest_job_duration_s + "s" : "—")}</td>
-              ${cols.iops ? `<td>${escapeHtml(fmtNum(v.latest_job_iops, 0))}</td>` : ""}
-              ${cols.bw ? `<td>${escapeHtml(fmtBw(v.latest_job_bw_bytes))}</td>` : ""}
-              ${cols.tpm ? `<td>${escapeHtml(fmtNum(v.latest_job_tpm, 0))}</td>` : ""}
-              ${cols.nopm ? `<td>${escapeHtml(fmtNum(v.latest_job_nopm, 0))}</td>` : ""}
-              ${
-                cols.error
-                  ? `<td class="muted">${escapeHtml(v.latest_job_error_message || "—")}</td>`
-                  : ""
-              }
-            </tr>`;
-}
-
-/** Server-side VM table pages (GET /v1/batches/:id/vms?limit&offset&hide_failed). */
+/** Server-side VM table pages (GET /v1/batches/:id/vms?limit&offset&failed_only). */
 async function bindServerVmPager(batchId) {
   const tbody = $("#vms-tbody");
   const thead = $("#vms-thead");
   const empty = $("#vms-empty");
   const tableWrap = tbody && tbody.closest(".table-wrap");
   const pagers = [$("#vms-pager-top"), $("#vms-pager-bottom")].filter(Boolean);
-  const hideFailedChk = $("#chk-hide-failed-vms");
+  const failedOnlyChk = $("#chk-failed-only-vms");
   if (!tbody) return;
 
   let current = 1;
   let inflight = 0;
-  let colspan = 6;
+  let colspan = 7;
 
   const paint = async (nextPage, { scroll } = {}) => {
     const page = Math.max(1, nextPage || 1);
@@ -1250,9 +1214,9 @@ async function bindServerVmPager(batchId) {
     if (empty) empty.style.display = "none";
     tbody.innerHTML = `<tr><td colspan="${colspan}" class="muted">Loading…</td></tr>`;
     try {
-      const hideFailedQs = hideFailedChk && hideFailedChk.checked ? "&hide_failed=1" : "";
+      const failedOnlyQs = failedOnlyChk && failedOnlyChk.checked ? "&failed_only=1" : "";
       const data = await api(
-        `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=${limit}&offset=${offset}${hideFailedQs}`
+        `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=${limit}&offset=${offset}${failedOnlyQs}`
       );
       if (req !== inflight) return;
       const items = data.items || [];
@@ -1266,7 +1230,10 @@ async function bindServerVmPager(batchId) {
         pagers.forEach((p) => {
           p.hidden = true;
         });
-        if (empty) empty.style.display = "";
+        if (empty) {
+          empty.textContent = failedOnlyQs ? "No failed VMs." : "No VMs listed yet.";
+          empty.style.display = "";
+        }
         return;
       }
       if (empty) empty.style.display = "none";
@@ -1289,10 +1256,10 @@ async function bindServerVmPager(batchId) {
     }
   };
 
-  if (hideFailedChk && !hideFailedChk.dataset.bound) {
-    hideFailedChk.dataset.bound = "1";
-    hideFailedChk.onchange = () => {
-      state.vmsHideFailed.value = hideFailedChk.checked;
+  if (failedOnlyChk && !failedOnlyChk.dataset.bound) {
+    failedOnlyChk.dataset.bound = "1";
+    failedOnlyChk.onchange = () => {
+      state.vmsFailedOnly.value = failedOnlyChk.checked;
       paint(1);
     };
   }
@@ -1317,23 +1284,21 @@ function downloadTextFile(filename, text, mime) {
 }
 
 /** Download all workload result JSON for a batch (or one VM) as NDJSON. */
-async function downloadResultsNdjson(batchId, vm, btn) {
+async function downloadResultsCsv(batchId, btn) {
   const label = btn && btn.textContent;
   if (btn) {
     btn.disabled = true;
     btn.textContent = "Downloading…";
   }
   try {
-    const text = await api(resultsExportPath(batchId, { vm }), { raw: true });
-    if (!text || !text.trim()) {
-      alert("No results to download yet.");
+    // Same rows as the table: every page, honouring "Failed only".
+    const failedOnly = state.vmsFailedOnly.value;
+    const vms = await fetchAllBatchVms(batchId, null, { failedOnly });
+    if (!vms.length) {
+      alert(failedOnly ? "No failed VMs." : "No results to download yet.");
       return;
     }
-    downloadTextFile(
-      resultsExportFilename(batchId, vm),
-      text,
-      "application/x-ndjson;charset=utf-8"
-    );
+    downloadTextFile(`${batchId}-results.csv`, buildVmsCsv(vms), "text/csv;charset=utf-8");
   } catch (err) {
     alert("Download failed: " + (err && err.message ? err.message : String(err)));
   } finally {
@@ -1344,210 +1309,21 @@ async function downloadResultsNdjson(batchId, vm, btn) {
   }
 }
 
-async function renderVm(app, batchId, vm) {
-  setCrumbs([
-    { label: "Batches", href: "#/runs" },
-    { label: batchId, href: `#/runs/${encodeURIComponent(batchId)}` },
-    { label: vm },
-  ]);
+/** Each VM runs its workload once: open the payload of its newest job. */
+async function renderVmPayload(app, batchId, vm) {
   const requestApiBase = currentApiBase();
+  const requestHash = location.hash;
   const data = await api(
     `/v1/batches/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(vm)}`
   );
-  // The user may have switched the collector (API base) while this request was
-  // in flight: a late response must not be applied under the new base's scope.
-  if (currentApiBase() !== requestApiBase) return;
-  const id = data.identity || {};
-  // Newest job first (client-side so it works even if the collector still returns ASC).
-  const cycles = [...(data.cycles || [])].sort(compareJobsNewestFirst);
-  const cols = jobMetricColumns(cycles);
-
-  app.innerHTML = `
-    <div class="panel">
-      <div class="row" style="justify-content:space-between;align-items:flex-start">
-        <div>
-          <h2 style="margin-top:0">${escapeHtml(vm)}</h2>
-          <dl class="kv">
-            <dt>Hostname</dt><dd class="mono">${escapeHtml(id.hostname || "—")}</dd>
-            <dt>CPU / RAM</dt><dd>${escapeHtml(String(id.cpu_count ?? "—"))} / ${escapeHtml(
-              fmtMemGiB(id.mem_total_kb)
-            )}</dd>
-            <dt>OS / Kernel</dt><dd>${escapeHtml(id.os_release || "—")} / ${escapeHtml(
-              id.kernel_version || "—"
-            )}</dd>
-            <dt title="UTC when network-online.target is reached (vstorm-boot-timestamp.service)">Boot @ net-online</dt><dd class="mono" title="${escapeHtml(fmtTs(id.boot_timestamp_unix))}">${escapeHtml(fmtRelativeTime(id.boot_timestamp_unix))}</dd>
-          </dl>
-        </div>
-      </div>
-    </div>
-    <div class="panel">
-      <div class="row" style="justify-content:space-between;align-items:center">
-        <h3 style="margin:0">Jobs${
-          cycles.length ? ` <span class="muted" style="font-weight:normal">(${escapeHtml(String(cycles.length))})</span>` : ""
-        }</h3>
-        ${
-          hasExportableResults(cycles)
-            ? `<button type="button" class="btn" id="btn-download-vm-results">Download results (JSON)</button>`
-            : ""
-        }
-      </div>
-      ${
-        cycles.length
-          ? `<div class="batch-toolbar">
-        <label class="check-all-label"><input type="checkbox" id="job-check-all" /> Select all</label>
-        <button type="button" class="btn danger" id="btn-delete-selected-jobs" disabled>Delete selected (0)</button>
-      </div>
-      <div class="pager" id="cycles-pager-top" hidden></div>
-        <div class="table-wrap"><table class="jobs-table">
-        <thead><tr><th class="col-check"></th><th>Job</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th>${
-          cols.rc ? "<th>rc</th>" : ""
-        }${cols.iops ? "<th>IOPS avg</th>" : ""}${cols.bw ? "<th>BW avg</th>" : ""}${
-          cols.tpm ? "<th>TPM</th>" : ""
-        }${cols.nopm ? "<th>NOPM</th>" : ""}${
-          cols.error ? "<th>Error</th>" : ""
-        }<th></th></tr></thead>
-        <tbody id="cycles-tbody"></tbody>
-      </table></div>
-      <div class="pager" id="cycles-pager-bottom" hidden></div>`
-          : `<div class="empty">Waiting for guest results.</div>`
-      }
-    </div>`;
-
-  const cyclesTbody = $("#cycles-tbody");
-  // Keep checkbox selection in module state (not a per-render Set) so the
-  // 5-second auto-refresh does not clear it. Keyed by API + batch + VM; ids of
-  // jobs that disappeared (deleted) are pruned each render.
-  const selKey = `${currentApiBase()}|${batchId}|${vm}`;
-  if (state.jobSelection.key !== selKey) {
-    state.jobSelection = { key: selKey, ids: new Set() };
-  }
-  const selectedJobs = state.jobSelection.ids;
-  const keptIds = pruneJobSelection(selectedJobs, cycles);
-  selectedJobs.clear();
-  for (const id of keptIds) selectedJobs.add(id);
-  const updateJobBulkDeleteBtn = () => {
-    const btn = $("#btn-delete-selected-jobs");
-    const all = $("#job-check-all");
-    if (btn) {
-      btn.disabled = selectedJobs.size === 0;
-      btn.textContent = `Delete selected (${selectedJobs.size})`;
-    }
-    if (all && cycles.length) {
-      all.checked = cycles.every((c) => selectedJobs.has(c.result_id));
-      all.indeterminate =
-        !all.checked && cycles.some((c) => selectedJobs.has(c.result_id));
-    }
-  };
-  const bindJobChecks = () => {
-    bindClickableRows(cyclesTbody);
-    cyclesTbody.querySelectorAll(".job-check").forEach((cb) => {
-      cb.onchange = () => {
-        const id = cb.getAttribute("data-result");
-        if (!id) return;
-        if (cb.checked) selectedJobs.add(id);
-        else selectedJobs.delete(id);
-        updateJobBulkDeleteBtn();
-      };
-    });
-  };
-
-  if (cyclesTbody && cycles.length) {
-    // Newest-first list: largest job id at the top (N … 1). Only result/cycle
-    // rows consume a number, so error/event rows (rendered "—") never shift
-    // the numbering when they appear or are deleted.
-    const jobLabels = computeJobLabels(cycles);
-    const rowHtmls = cycles.map((c, i) => {
-      const rc = c.rc != null ? c.rc : c.fio_rc;
-      const bad =
-        (c.status && c.status !== "ok") ||
-        (rc != null && Number(rc) !== 0);
-      const jobLabel = jobLabels[i];
-      const kindLabel = c.workload_kind || c.record_type || "result";
-      const rid = c.result_id;
-      return `<tr class="clickable${bad ? " row-error" : ""}" data-href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(rid)}">
-              <td class="col-check" onclick="event.stopPropagation()">
-                <input type="checkbox" class="job-check" data-result="${escapeHtml(rid)}" ${
-                  selectedJobs.has(rid) ? "checked" : ""
-                } />
-              </td>
-              <td>${escapeHtml(jobLabel)}</td>
-              <td class="mono">${escapeHtml(kindLabel)}</td>
-              <td>${statusBadge(c.status, rc)}</td>
-              <td class="mono">${escapeHtml(fmtTs(c.started_at))}</td>
-              <td class="mono" title="${escapeHtml(fmtTs(c.stopped_at))}">${escapeHtml(fmtRelativeTime(c.stopped_at))}</td>
-              <td>${escapeHtml(c.duration_s != null ? c.duration_s + "s" : "—")}</td>
-              ${cols.rc ? `<td>${escapeHtml(String(rc ?? "—"))}</td>` : ""}
-              ${cols.iops ? `<td>${escapeHtml(fmtNum(c.iops, 0))}</td>` : ""}
-              ${cols.bw ? `<td>${escapeHtml(fmtBw(c.bw_bytes))}</td>` : ""}
-              ${cols.tpm ? `<td>${escapeHtml(fmtNum(c.tpm, 0))}</td>` : ""}
-              ${cols.nopm ? `<td>${escapeHtml(fmtNum(c.nopm, 0))}</td>` : ""}
-              ${
-                cols.error
-                  ? `<td class="muted">${escapeHtml(c.error_message || "—")}</td>`
-                  : ""
-              }
-              <td><a href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(rid)}">Payload</a></td>
-            </tr>`;
-    });
-    bindPaginatedTable({
-      tbody: cyclesTbody,
-      pagers: [$("#cycles-pager-top"), $("#cycles-pager-bottom")].filter(Boolean),
-      rowHtmls,
-      onRendered: () => {
-        // Re-apply checked state after paging rewrites tbody HTML.
-        cyclesTbody.querySelectorAll(".job-check").forEach((cb) => {
-          const id = cb.getAttribute("data-result");
-          cb.checked = Boolean(id && selectedJobs.has(id));
-        });
-        bindJobChecks();
-        updateJobBulkDeleteBtn();
-      },
-    });
-  }
-
-  const checkAllJobs = $("#job-check-all");
-  if (checkAllJobs) {
-    checkAllJobs.onchange = () => {
-      if (checkAllJobs.checked) cycles.forEach((c) => selectedJobs.add(c.result_id));
-      else cycles.forEach((c) => selectedJobs.delete(c.result_id));
-      cyclesTbody.querySelectorAll(".job-check").forEach((cb) => {
-        cb.checked = checkAllJobs.checked;
-      });
-      updateJobBulkDeleteBtn();
-    };
-  }
-  const deleteSelectedJobs = $("#btn-delete-selected-jobs");
-  if (deleteSelectedJobs) {
-    deleteSelectedJobs.onclick = async () => {
-      const ids = [...selectedJobs];
-      if (!ids.length) return;
-      if (
-        !confirm(
-          `Delete ${ids.length} job result${ids.length === 1 ? "" : "s"} for ${vm}?`
-        )
-      ) {
-        return;
-      }
-      try {
-        for (const id of ids) {
-          await api(
-            `/v1/batches/${encodeURIComponent(batchId)}/results/${encodeURIComponent(id)}`,
-            { method: "DELETE" }
-          );
-          selectedJobs.delete(id);
-        }
-        render();
-      } catch (err) {
-        alert("Delete failed: " + (err && err.message ? err.message : err));
-        render();
-      }
-    };
-  }
-
-  const dlBtn = $("#btn-download-vm-results");
-  if (dlBtn) {
-    dlBtn.addEventListener("click", () => downloadResultsNdjson(batchId, vm, dlBtn));
-  }
+  // A late response must not pull the user back after they navigated away
+  // or switched the collector.
+  if (location.hash !== requestHash || currentApiBase() !== requestApiBase) return;
+  // Keep the server's order: it matches the table row, including error records
+  // that carry no start/stop time.
+  const newest = (data.cycles || [])[0];
+  if (!newest) throw new Error(`no payload yet for ${vm}`);
+  location.replace(`#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(newest.result_id)}`);
 }
 
 async function renderCycle(app, batchId, vm, cycle) {
@@ -1571,7 +1347,7 @@ async function renderPayload(app, batchId, resultId) {
     { label: "Batches", href: "#/runs" },
     { label: batchId, href: `#/runs/${encodeURIComponent(batchId)}` },
     ...(meta.vm_name
-      ? [{ label: meta.vm_name, href: `#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(meta.vm_name)}` }]
+      ? [{ label: meta.vm_name }]
       : []),
     { label: "Payload" },
   ]);
@@ -1589,6 +1365,7 @@ async function renderPayload(app, batchId, resultId) {
         </div>
       </div>
       <dl class="kv" style="margin-top:1rem">
+        ${systemInfoHtml(payload)}
         <dt>job start</dt><dd class="mono">${escapeHtml(displayTs(payload.fio_start, payload.fio_start_unix, payload.hdb_start, payload.started_at))}</dd>
         <dt>job stop</dt><dd class="mono" title="${escapeHtml(displayTs(payload.fio_stop, payload.fio_stop_unix, payload.hdb_stop, payload.stopped_at))}">${escapeHtml(fmtRelativeTime(payload.fio_stop_unix ?? payload.stopped_at ?? meta.stopped_at))}</dd>
         <dt>Reported</dt><dd class="mono">${escapeHtml(displayTs(payload.reported_at, payload.reported_at_unix))}</dd>
@@ -1598,12 +1375,12 @@ async function renderPayload(app, batchId, resultId) {
         <dt>Exit / status</dt><dd>${escapeHtml(String(payload.rc ?? payload.hdb_rc ?? payload.fio_rc ?? "—"))} ${statusBadge(payload.status, payload.rc ?? payload.hdb_rc ?? payload.fio_rc)}</dd>
         ${
           payload.tpm != null && Number.isFinite(Number(payload.tpm))
-            ? `<dt>TPM</dt><dd>${escapeHtml(fmtNum(payload.tpm, 0))}</dd>`
+            ? `<dt>TPM</dt><dd>${escapeHtml(fmtInt(payload.tpm))}</dd>`
             : ""
         }
         ${
           payload.nopm != null && Number.isFinite(Number(payload.nopm))
-            ? `<dt>NOPM</dt><dd>${escapeHtml(fmtNum(payload.nopm, 0))}</dd>`
+            ? `<dt>NOPM</dt><dd>${escapeHtml(fmtInt(payload.nopm))}</dd>`
             : ""
         }
         ${

@@ -30,15 +30,50 @@ describe("fmtTs", () => {
   });
 });
 
-describe("fmtMemGiB", () => {
-  it("converts MemTotal KiB to GiB", () => {
-    assert.equal(lib.fmtMemGiB(1024 * 1024), "1.00 GiB");
-    assert.equal(lib.fmtMemGiB(647000), "0.62 GiB");
+describe("fmtInt / fmtBwExact", () => {
+  it("shows exact integers with thousands separators, never k/M", () => {
+    assert.equal(lib.fmtInt(18432), "18,432");
+    assert.equal(lib.fmtInt(45000), "45,000");
+    assert.equal(lib.fmtInt(999), "999");
+    assert.equal(lib.fmtInt(1234567), "1,234,567");
   });
 
-  it("returns em dash for missing values", () => {
-    assert.equal(lib.fmtMemGiB(null), "—");
-    assert.equal(lib.fmtMemGiB(undefined), "—");
+  it("rounds fractions and handles missing values", () => {
+    assert.equal(lib.fmtInt(18431.6), "18,432");
+    assert.equal(lib.fmtInt(0), "0");
+    assert.equal(lib.fmtInt(null), "—");
+    assert.equal(lib.fmtInt(undefined), "—");
+    assert.equal(lib.fmtInt("abc"), "—");
+  });
+
+  it("fmtBwExact appends B/s without abbreviating", () => {
+    assert.equal(lib.fmtBwExact(45678901), "45,678,901 B/s");
+    assert.equal(lib.fmtBwExact(null), "—");
+  });
+
+  it("fmtBwExact keeps fractions", () => {
+    assert.equal(lib.fmtBwExact(0.3), "0.3 B/s");
+    assert.equal(lib.fmtBwExact(1234567.25), "1,234,567.25 B/s");
+    assert.equal(lib.fmtBwExact("abc"), "—");
+  });
+});
+
+describe("systemInfoHtml", () => {
+  it("shows CPU/RAM and OS/kernel from the payload", () => {
+    const html = lib.systemInfoHtml({
+      cpu_count: 4,
+      mem_total_kb: 8 * 1024 * 1024,
+      os_release: "Fedora <41>",
+      kernel_version: "6.11.0",
+    });
+    assert.match(html, /<dt>CPU \/ RAM<\/dt><dd>4 \/ 8\.00 GiB<\/dd>/);
+    assert.match(html, /<dt>OS \/ Kernel<\/dt><dd>Fedora &lt;41&gt; \/ 6\.11\.0<\/dd>/);
+  });
+
+  it("dashes missing fields and is empty when none are reported", () => {
+    assert.match(lib.systemInfoHtml({ cpu_count: 2 }), /<dd>2 \/ —<\/dd>/);
+    assert.equal(lib.systemInfoHtml({ record_type: "manifest" }), "");
+    assert.equal(lib.systemInfoHtml(null), "");
   });
 });
 
@@ -104,7 +139,7 @@ describe("vmsJobColumns", () => {
 });
 
 describe("vmsTheadHtml / vmsColumnCount", () => {
-  it("includes only the headers for enabled columns, after the 6 fixed ones", () => {
+  it("includes only the headers for enabled columns, after the 7 fixed ones", () => {
     const cols = { iops: false, bw: false, tpm: true, nopm: true, error: false };
     const html = lib.vmsTheadHtml(cols);
     assert.doesNotMatch(html, /<th>rc<\/th>/);
@@ -113,12 +148,39 @@ describe("vmsTheadHtml / vmsColumnCount", () => {
     assert.doesNotMatch(html, /IOPS avg/);
     assert.doesNotMatch(html, /BW avg/);
     assert.doesNotMatch(html, /Error/);
-    assert.equal(lib.vmsColumnCount(cols), 8);
+    assert.equal(lib.vmsColumnCount(cols), 9);
   });
 
-  it("counts 6 when no optional columns are enabled", () => {
+  it("counts 7 when no optional columns are enabled", () => {
     const cols = { iops: false, bw: false, tpm: false, nopm: false, error: false };
-    assert.equal(lib.vmsColumnCount(cols), 6);
+    assert.equal(lib.vmsColumnCount(cols), 7);
+  });
+});
+
+describe("vmRowHtml", () => {
+  const cols = { iops: true, bw: true, tpm: true, nopm: true, error: false };
+  const vm = {
+    vm_name: "vm-1",
+    latest_job_type: "fio",
+    latest_job_status: "ok",
+    latest_job_iops: 1111,
+    latest_job_bw_bytes: 2222,
+    latest_job_tpm: 3333,
+    latest_job_nopm: 4444,
+  };
+
+  it("fills each metric cell from its own latest_job field, in column order", () => {
+    const html = lib.vmRowHtml("b1", vm, cols);
+    assert.match(
+      html,
+      /<td>1,111<\/td>\s*<td>2,222 B\/s<\/td>\s*<td>3,333<\/td>\s*<td>4,444<\/td>/
+    );
+    assert.match(html, /href="#\/runs\/b1\/vms\/vm-1">Payload</);
+  });
+
+  it("has no link before any job reports", () => {
+    const html = lib.vmRowHtml("b1", { vm_name: "vm-2" }, cols);
+    assert.doesNotMatch(html, /href=|clickable/);
   });
 });
 
@@ -238,112 +300,6 @@ describe("workloadMetricSums", () => {
   });
 });
 
-describe("compareJobsNewestFirst", () => {
-  it("sorts by stopped_at descending", () => {
-    const older = { stopped_at: 200, cycle: 1 };
-    const newer = { stopped_at: 400, cycle: 2 };
-    assert.equal(lib.compareJobsNewestFirst(newer, older) < 0, true);
-    assert.equal(lib.compareJobsNewestFirst(older, newer) > 0, true);
-  });
-
-  it("falls back to started_at, then reported_at, then created_at", () => {
-    const onlyReported = { reported_at: 900, cycle: 1 };
-    const onlyCreated = { created_at: 800, cycle: 1 };
-    // No stop/start on either side: reported_at (900) beats created_at (800).
-    assert.equal(lib.compareJobsNewestFirst(onlyReported, onlyCreated) < 0, true);
-    // A stopped_at on one side still wins over a reported_at on the other.
-    const stopped = { stopped_at: 700, cycle: 1 };
-    assert.equal(lib.compareJobsNewestFirst(onlyReported, stopped) < 0, true);
-    // started_at is preferred over reported_at on the same row.
-    const withStart = { started_at: 950, reported_at: 10, cycle: 1 };
-    assert.equal(lib.compareJobsNewestFirst(withStart, onlyReported) < 0, true);
-  });
-
-  it("breaks timestamp ties by higher cycle number first", () => {
-    const a = { stopped_at: 500, cycle: 3 };
-    const b = { stopped_at: 500, cycle: 7 };
-    assert.equal(lib.compareJobsNewestFirst(b, a) < 0, true);
-    assert.equal(lib.compareJobsNewestFirst(a, b) > 0, true);
-    // Equal timestamps and cycles are a stable tie (comparator returns 0).
-    assert.equal(lib.compareJobsNewestFirst(a, { ...a }), 0);
-  });
-
-  it("treats rows without timestamps as oldest", () => {
-    const noTs = { cycle: 9 };
-    const withTs = { reported_at: 1, cycle: 1 };
-    assert.equal(lib.compareJobsNewestFirst(noTs, withTs) > 0, true);
-    assert.equal(lib.compareJobsNewestFirst(withTs, noTs) < 0, true);
-    assert.equal(lib.compareJobsNewestFirst(null, undefined), 0);
-  });
-});
-
-describe("pruneJobSelection", () => {
-  it("keeps only ids still present among the cycles' result_id", () => {
-    const cycles = [{ result_id: "a" }, { result_id: "b" }];
-    assert.deepEqual(lib.pruneJobSelection(["a", "b", "c"], cycles), ["a", "b"]);
-  });
-
-  it("drops a selected id whose job was deleted", () => {
-    const cycles = [{ result_id: "a" }];
-    assert.deepEqual(lib.pruneJobSelection(["a", "deleted"], cycles), ["a"]);
-  });
-
-  it("handles an empty selection or an empty/missing cycles list", () => {
-    assert.deepEqual(lib.pruneJobSelection([], [{ result_id: "a" }]), []);
-    assert.deepEqual(lib.pruneJobSelection(["a"], []), []);
-    assert.deepEqual(lib.pruneJobSelection(["a"], undefined), []);
-  });
-});
-
-describe("computeJobLabels", () => {
-  it("numbers result/cycle rows descending, newest first", () => {
-    const cycles = [
-      { record_type: "result" },
-      { record_type: "cycle" },
-      { record_type: "result" },
-    ];
-    assert.deepEqual(lib.computeJobLabels(cycles), ["3", "2", "1"]);
-  });
-
-  it("gives error/event rows a dash and does not consume a number", () => {
-    const cycles = [
-      { record_type: "result" },
-      { record_type: "error" },
-      { record_type: "result" },
-      { record_type: "event" },
-    ];
-    assert.deepEqual(lib.computeJobLabels(cycles), ["2", "—", "1", "—"]);
-  });
-
-  it("returns an empty array for an empty list", () => {
-    assert.deepEqual(lib.computeJobLabels([]), []);
-  });
-});
-
-describe("hasExportableResults", () => {
-  it("is true when a result or cycle record is present", () => {
-    assert.equal(lib.hasExportableResults([{ record_type: "result" }]), true);
-    assert.equal(lib.hasExportableResults([{ record_type: "cycle" }]), true);
-    // Missing record_type is treated as an exportable (legacy) result.
-    assert.equal(lib.hasExportableResults([{ cycle: 1 }]), true);
-  });
-
-  it("is false when only error/event records are present", () => {
-    assert.equal(
-      lib.hasExportableResults([
-        { record_type: "error" },
-        { record_type: "event" },
-      ]),
-      false
-    );
-  });
-
-  it("is false for empty or missing input", () => {
-    assert.equal(lib.hasExportableResults([]), false);
-    assert.equal(lib.hasExportableResults(null), false);
-  });
-});
-
 describe("fmtRelativeTime", () => {
   const now = 1_000_000; // fixed "now" in unix seconds
 
@@ -390,36 +346,33 @@ describe("utcDateDaysAgo", () => {
   });
 });
 
-describe("resultsExportPath", () => {
-  it("builds a batch-scoped export path", () => {
+describe("buildVmsCsv", () => {
+  it("writes the table columns without Status or job times, with raw numbers", () => {
+    const csv = lib.buildVmsCsv([
+      {
+        vm_name: "vm-1",
+        latest_job_type: "hammerdb",
+        latest_job_status: "ok",
+        latest_job_started_at: 0,
+        latest_job_stopped_at: 90,
+        latest_job_duration_s: 90,
+        latest_job_tpm: 45000,
+        latest_job_nopm: 19000,
+      },
+      { vm_name: "vm-2" },
+    ]);
     assert.equal(
-      lib.resultsExportPath("a1b2c3"),
-      "/v1/batches/a1b2c3/results?export=1&record_type=result"
+      csv,
+      "VM,Type,Duration (s),TPM,NOPM\n" +
+        "vm-1,hammerdb,90,45000,19000\n" +
+        "vm-2,,,,\n"
     );
   });
 
-  it("adds the vm filter when given", () => {
-    assert.equal(
-      lib.resultsExportPath("a1b2c3", { vm: "vm-1" }),
-      "/v1/batches/a1b2c3/results?export=1&record_type=result&vm=vm-1"
-    );
-  });
-
-  it("honors a custom record_type and encodes the batch id", () => {
-    assert.equal(
-      lib.resultsExportPath("a b/c", { recordType: "error" }),
-      "/v1/batches/a%20b%2Fc/results?export=1&record_type=error"
-    );
-  });
-});
-
-describe("resultsExportFilename", () => {
-  it("names batch and vm scopes", () => {
-    assert.equal(lib.resultsExportFilename("a1b2c3"), "results-a1b2c3.ndjson");
-    assert.equal(
-      lib.resultsExportFilename("a1b2c3", "vm-1"),
-      "results-a1b2c3-vm-1.ndjson"
-    );
+  it("quotes commas and disarms formula-like error text", () => {
+    const csv = lib.buildVmsCsv([{ vm_name: "vm-1", latest_job_error_message: "=1+1,x" }]);
+    assert.match(csv, /,Error\n/);
+    assert.match(csv, /,"'=1\+1,x"\n/);
   });
 });
 
