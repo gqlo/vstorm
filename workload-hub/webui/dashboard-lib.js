@@ -58,6 +58,12 @@
   }
 
   /** Exact bytes/s (no abbreviation or rounding) for tables where the full value matters. */
+  /** Latency in milliseconds, one decimal, never abbreviated. */
+  function fmtMs(ms) {
+    if (ms == null || Number.isNaN(Number(ms))) return "—";
+    return Number(ms).toFixed(1);
+  }
+
   function fmtBwExact(bps) {
     if (bps == null || Number.isNaN(Number(bps))) return "—";
     return Number(bps).toLocaleString("en-US", { maximumFractionDigits: 20 }) + " B/s";
@@ -100,6 +106,8 @@
     let bw = false;
     let tpm = false;
     let nopm = false;
+    let p95 = false;
+    let p99 = false;
     let error = false;
     for (const c of list) {
       if (!c) continue;
@@ -108,9 +116,11 @@
       if (c.bw_bytes != null && Number.isFinite(Number(c.bw_bytes))) bw = true;
       if (c.tpm != null && Number.isFinite(Number(c.tpm))) tpm = true;
       if (c.nopm != null && Number.isFinite(Number(c.nopm))) nopm = true;
+      if (c.neword_p95_ms != null && Number.isFinite(Number(c.neword_p95_ms))) p95 = true;
+      if (c.neword_p99_ms != null && Number.isFinite(Number(c.neword_p99_ms))) p99 = true;
       if (c.error_message) error = true;
     }
-    return { rc, iops, bw, tpm, nopm, error };
+    return { rc, iops, bw, tpm, nopm, p95, p99, error };
   }
 
   /** Which optional latest-job columns (IOPS/BW/TPM/NOPM/Error) have data on this page. */
@@ -121,6 +131,8 @@
         bw_bytes: v && v.latest_job_bw_bytes,
         tpm: v && v.latest_job_tpm,
         nopm: v && v.latest_job_nopm,
+        neword_p95_ms: v && v.latest_job_neword_p95_ms,
+        neword_p99_ms: v && v.latest_job_neword_p99_ms,
         error_message: v && v.latest_job_error_message,
       }))
     );
@@ -133,6 +145,8 @@
       cols.iops ? "<th>IOPS avg</th>" : ""
     }${cols.bw ? "<th>BW avg</th>" : ""}${cols.tpm ? "<th>TPM</th>" : ""}${
       cols.nopm ? "<th>NOPM</th>" : ""
+    }${cols.p95 ? "<th>NewOrder p95 (ms)</th>" : ""}${
+      cols.p99 ? "<th>NewOrder p99 (ms)</th>" : ""
     }${cols.error ? "<th>Error</th>" : ""}<th></th></tr>`;
   }
 
@@ -154,6 +168,8 @@
               ${cols.bw ? `<td>${escapeHtml(fmtBwExact(v.latest_job_bw_bytes))}</td>` : ""}
               ${cols.tpm ? `<td>${escapeHtml(fmtInt(v.latest_job_tpm))}</td>` : ""}
               ${cols.nopm ? `<td>${escapeHtml(fmtInt(v.latest_job_nopm))}</td>` : ""}
+              ${cols.p95 ? `<td>${escapeHtml(fmtMs(v.latest_job_neword_p95_ms))}</td>` : ""}
+              ${cols.p99 ? `<td>${escapeHtml(fmtMs(v.latest_job_neword_p99_ms))}</td>` : ""}
               ${
                 cols.error
                   ? `<td class="muted">${escapeHtml(v.latest_job_error_message || "—")}</td>`
@@ -219,6 +235,18 @@
     };
   }
 
+  /** Per-transaction latency percentiles from a HammerDB result payload. */
+  function latencyRows(payload) {
+    const latency =
+      (payload && payload.hammerdb_report && payload.hammerdb_report.latency) || {};
+    return Object.keys(latency)
+      .sort()
+      .map((name) => {
+        const s = latency[name] || {};
+        return { name, p50: s.p50_ms, p95: s.p95_ms, p99: s.p99_ms };
+      });
+  }
+
   /**
    * Workload-panel totals: sum of each VM's latest result metrics.
    * Reads only `latest_metrics` (`{metric: {sum, vms}}`) — no all-results avg fallback.
@@ -237,6 +265,11 @@
     const iops = pick("iops");
     if (tpm != null) out.tpm = tpm;
     if (nopm != null) out.nopm = nopm;
+    // Latencies don't add up across VMs: report the mean of the VMs' percentiles.
+    for (const name of ["neword_p95_ms", "neword_p99_ms"]) {
+      const sum = pick(name);
+      if (sum != null && latest[name].vms > 0) out[name] = sum / latest[name].vms;
+    }
     if (iops != null) out.iops = iops;
     return out;
   }
@@ -392,6 +425,8 @@
       cols.bw && ["BW avg (B/s)", (v) => csvEscape(v.latest_job_bw_bytes)],
       cols.tpm && ["TPM", (v) => csvEscape(v.latest_job_tpm)],
       cols.nopm && ["NOPM", (v) => csvEscape(v.latest_job_nopm)],
+      cols.p95 && ["NewOrder p95 (ms)", (v) => csvEscape(v.latest_job_neword_p95_ms)],
+      cols.p99 && ["NewOrder p99 (ms)", (v) => csvEscape(v.latest_job_neword_p99_ms)],
       cols.error && ["Error", (v) => csvText(v.latest_job_error_message)],
     ].filter(Boolean);
     const rows = [columns.map(([name]) => name)].concat(
@@ -694,6 +729,8 @@
     systemInfoHtml,
     fmtInt,
     fmtBwExact,
+    fmtMs,
+    latencyRows,
     jobMetricColumns,
     vmsJobColumns,
     vmsTheadHtml,

@@ -37,6 +37,9 @@ export HDB_WAREHOUSES="${HDB_WAREHOUSES:-4}"
 export HDB_VU="${HDB_VU:-4}"
 export HDB_RAMPUP="${HDB_RAMPUP:-2}"
 export HDB_DURATION="${HDB_DURATION:-5}"
+# Per-transaction latency via HammerDB's time profiler; HDB_TIMEPROFILE=false
+# turns it off (e.g. to compare NOPM/TPM with unprofiled runs).
+export HDB_TIMEPROFILE="${HDB_TIMEPROFILE:-true}"
 
 # Overridable paths. Defaults match the pre-installed image layout; tests point
 # these at temp dirs so the script runs end-to-end under mock binaries.
@@ -691,6 +694,8 @@ fi
 # Run the timed benchmark. Point HammerDB's TMP at HDB_RESULTS_DIR so jobs DB
 # and logs land there. Clear stale hdb_*.json from prior runs first.
 rm -f "$HDB_RESULTS_DIR"/hdb_*.json
+# The profiler appends to its log, so drop earlier runs' timings.
+rm -f "$HDB_RESULTS_DIR"/hdbxtprofile*.log
 started_at=$(date -u +%s)
 run_rc=0
 TMP="$HDB_RESULTS_DIR" TEMP="$HDB_RESULTS_DIR" \
@@ -724,19 +729,45 @@ if [[ -n "$jobid" ]] && command -v python3 &>/dev/null; then
         HDB_RESULT_LINE="$result_line" HDB_DB_VAL="$HDB_DB" \
         HDB_VU_VAL="$HDB_VU" HDB_WAREHOUSES_VAL="$HDB_WAREHOUSES" \
         HDB_RAMPUP_VAL="$HDB_RAMPUP" HDB_DURATION_VAL="$HDB_DURATION" \
+        HDB_PROFILE_DIR="$HDB_RESULTS_DIR" \
         python3 - "$hdb_json" <<'PY'
-import json, os, sys
+import glob, json, os, re, sys
 out = sys.argv[1]
 def parse_int(v):
     try:
         return int(str(v).strip())
     except (TypeError, ValueError):
         return None
+
+def parse_latency(directory):
+    """All-virtual-user timings per transaction from the time profile log."""
+    latency = {}
+    for path in glob.glob(os.path.join(glob.escape(directory), "hdbxtprofile*.log")):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            # Per-VU sections come first; only the SUMMARY section is wanted.
+            _, found, summary = f.read().rpartition(">>>>> SUMMARY OF")
+        if not found:
+            continue
+        for block in summary.split(">>>>> PROC:")[1:]:
+            name, _, body = block.partition("\n")
+            stats = {}
+            for key, val, unit in re.findall(r"([A-Z0-9]+): ([0-9.]+)(ms|%)?", body):
+                if key == "CALLS":
+                    stats["calls"] = int(val)
+                elif key == "RATIO":
+                    stats["ratio_pct"] = float(val)
+                elif unit == "ms":
+                    stats[key.lower() + "_ms"] = float(val)
+            latency[name.strip()] = stats
+    return latency or None
+
+latency = parse_latency(os.environ["HDB_PROFILE_DIR"])
 payload = {
     "jobid": os.environ.get("HDB_JOBID") or "",
     "nopm": parse_int(os.environ.get("HDB_NOPM")),
     "tpm": parse_int(os.environ.get("HDB_TPM")),
     "result_line": (os.environ.get("HDB_RESULT_LINE") or "").strip() or None,
+    "latency": latency,
     "workload": {
         "HDB_DB": os.environ.get("HDB_DB_VAL") or None,
         "HDB_VU": os.environ.get("HDB_VU_VAL") or None,
@@ -755,6 +786,10 @@ PY
     else
         echo "Saved job report JSON to $hdb_json"
     fi
+fi
+
+if [[ "$HDB_TIMEPROFILE" == "true" ]] && { [[ -z "$hdb_json" ]] || ! grep -q '"latency": {' "$hdb_json"; }; then
+    echo "WARN: no latency data found in the HammerDB time profile" >&2
 fi
 
 echo "HammerDB run finished (rc=$run_rc, NOPM=${nopm:-?}, TPM=${tpm:-?}, json=${hdb_json:-none})."

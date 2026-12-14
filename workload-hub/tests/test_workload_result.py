@@ -185,7 +185,19 @@ class TestHelpers(unittest.TestCase):
 
     def test_metric_names_for(self) -> None:
         self.assertEqual(wr.metric_names_for("fio"), ("iops", "bw_bytes", "lat_ns"))
-        self.assertEqual(wr.metric_names_for("hammerdb"), ("tpm", "nopm"))
+        self.assertEqual(
+            wr.metric_names_for("hammerdb"),
+            ("tpm", "nopm", "neword_p95_ms", "neword_p99_ms"),
+        )
+        report = {"latency": {"NEWORD": {"p95_ms": 5.5, "p99_ms": 9.25}}}
+        self.assertEqual(
+            wr.extract_metrics("hammerdb", {"hammerdb_report": report}),
+            {"neword_p95_ms": 5.5, "neword_p99_ms": 9.25},
+        )
+        for bad in (None, "x", {"latency": None}, {"latency": {"NEWORD": 3}}):
+            self.assertEqual(
+                wr.extract_metrics("hammerdb", {"hammerdb_report": bad}), {}
+            )
         self.assertEqual(wr.metric_names_for("stress-ng"), ())
         self.assertEqual(wr.metric_names_for(None), ())
 

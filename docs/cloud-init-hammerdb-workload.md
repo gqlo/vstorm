@@ -137,6 +137,14 @@ It also still writes `/root/hammerdb-result.txt` for humans. See
 [workload result sync and dashboard](workload-result-sync-and-dashboard.md). Set
 `RESULT_SERVER_URL` via `--env` (vstorm auto-injects `VSTORM_BATCH_ID`).
 
+**Latency.** With `HDB_TIMEPROFILE=true`, the report's `latency` object holds
+calls, min/avg/max, p25–p99, standard deviation and time ratio for each
+transaction, taken from the all-virtual-user summary in HammerDB's time profile.
+The dashboard shows New Order p95/p99 (the mean across VMs in the Workload
+panel) and p50/p95/p99 for every transaction on a result's detail page.
+Profiling adds some overhead, so compare NOPM/TPM only between runs with the
+same setting.
+
 ## Tuning: env overrides
 
 Override with `--env KEY=VAL` (repeat as needed):
@@ -148,6 +156,7 @@ Override with `--env KEY=VAL` (repeat as needed):
 | `HDB_VU` | Virtual users (benchmark clients; default `4`) |
 | `HDB_RAMPUP` | Ramp-up minutes before measurement (default `2`) |
 | `HDB_DURATION` | Measured run minutes (default `5`) |
+| `HDB_TIMEPROFILE` | Per-transaction latency via HammerDB's time profiler: `true` (default) or `false` |
 | `HDB_DATA_DISK` | Block device for the engine datadir; defaults to `VSTORM_DATA_DISK` (auto-injected for `--data-disk-size`); both unset = root disk |
 | `HDB_DATA_FSTYPE` | Filesystem for the data disk (default `xfs`) |
 | `HDB_DATA_MOUNT` | Mount point for the data disk (Postgres default: `PGDATA`'s parent; others: `/var/lib/vstorm-dbdata`); datadir is a subdirectory of it |

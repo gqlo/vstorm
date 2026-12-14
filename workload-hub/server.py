@@ -308,10 +308,19 @@ def _fio_metric_bag(payload: dict[str, Any]) -> dict[str, float]:
 
 
 def _hammerdb_metric_bag(payload: dict[str, Any]) -> dict[str, float]:
-    """HammerDB TPROC-C metrics: tpm, nopm (omit missing/unparseable)."""
+    """HammerDB TPROC-C metrics: tpm, nopm, New Order latency (omit missing)."""
     bag: dict[str, float] = {}
-    for key in ("tpm", "nopm"):
-        val = payload.get(key)
+    try:
+        neword = dict(payload["hammerdb_report"]["latency"]["NEWORD"])
+    except (KeyError, TypeError, ValueError):
+        neword = {}
+    values = {
+        "tpm": payload.get("tpm"),
+        "nopm": payload.get("nopm"),
+        "neword_p95_ms": neword.get("p95_ms"),
+        "neword_p99_ms": neword.get("p99_ms"),
+    }
+    for key, val in values.items():
         if val is None:
             continue
         try:
@@ -334,7 +343,7 @@ WORKLOAD_SPECS: dict[str, dict[str, Any]] = {
         "rc_key": "fio_rc",
     },
     "hammerdb": {
-        "metrics": ("tpm", "nopm"),
+        "metrics": ("tpm", "nopm", "neword_p95_ms", "neword_p99_ms"),
         "extract": _hammerdb_metric_bag,
         "rc_key": "hdb_rc",
     },
@@ -2444,6 +2453,8 @@ class Store:
                     ),
                     "latest_job_tpm": metrics.get("tpm"),
                     "latest_job_nopm": metrics.get("nopm"),
+                    "latest_job_neword_p95_ms": metrics.get("neword_p95_ms"),
+                    "latest_job_neword_p99_ms": metrics.get("neword_p99_ms"),
                     "latest_job_error_message": r["lj_error_message"],
                 }
                 pol = self._conn.execute(
@@ -2952,6 +2963,8 @@ class Store:
                         else metrics.get("lat_ns"),
                         "tpm": metrics.get("tpm"),
                         "nopm": metrics.get("nopm"),
+                        "neword_p95_ms": metrics.get("neword_p95_ms"),
+                        "neword_p99_ms": metrics.get("neword_p99_ms"),
                         "metrics": metrics,
                         "fingerprint": r["fingerprint"],
                         "reported_at": r["reported_at"],

@@ -84,7 +84,9 @@ describe("jobMetricColumns", () => {
         { iops: 1000, bw_bytes: 4096, rc: 0 },
         { tpm: 27000, nopm: 12000, error_message: "boom" },
       ]),
-      { rc: true, iops: true, bw: true, tpm: true, nopm: true, error: true }
+      { rc: true, iops: true, bw: true, tpm: true, nopm: true,
+ p95: false,
+ p99: false, error: true }
     );
   });
 
@@ -95,6 +97,8 @@ describe("jobMetricColumns", () => {
       bw: false,
       tpm: false,
       nopm: false,
+      p95: false,
+      p99: false,
       error: false,
     });
     assert.deepEqual(lib.jobMetricColumns([]), {
@@ -103,6 +107,8 @@ describe("jobMetricColumns", () => {
       bw: false,
       tpm: false,
       nopm: false,
+      p95: false,
+      p99: false,
       error: false,
     });
   });
@@ -116,14 +122,18 @@ describe("vmsJobColumns", () => {
         { latest_job_tpm: 27000, latest_job_nopm: 12000 },
         { latest_job_error_message: "boom" },
       ]),
-      { iops: false, bw: false, tpm: true, nopm: true, error: true }
+      { iops: false, bw: false, tpm: true, nopm: true,
+ p95: false,
+ p99: false, error: true }
     );
   });
 
   it("enables fio-flavored columns instead of hammerdb ones", () => {
     assert.deepEqual(
       lib.vmsJobColumns([{ latest_job_iops: 1000, latest_job_bw_bytes: 4096 }]),
-      { iops: true, bw: true, tpm: false, nopm: false, error: false }
+      { iops: true, bw: true, tpm: false, nopm: false,
+ p95: false,
+ p99: false, error: false }
     );
   });
 
@@ -133,6 +143,8 @@ describe("vmsJobColumns", () => {
       bw: false,
       tpm: false,
       nopm: false,
+      p95: false,
+      p99: false,
       error: false,
     });
   });
@@ -140,7 +152,9 @@ describe("vmsJobColumns", () => {
 
 describe("vmsTheadHtml / vmsColumnCount", () => {
   it("includes only the headers for enabled columns, after the 7 fixed ones", () => {
-    const cols = { iops: false, bw: false, tpm: true, nopm: true, error: false };
+    const cols = { iops: false, bw: false, tpm: true, nopm: true,
+ p95: false,
+ p99: false, error: false };
     const html = lib.vmsTheadHtml(cols);
     assert.doesNotMatch(html, /<th>rc<\/th>/);
     assert.match(html, /<th>TPM<\/th>/);
@@ -152,13 +166,17 @@ describe("vmsTheadHtml / vmsColumnCount", () => {
   });
 
   it("counts 7 when no optional columns are enabled", () => {
-    const cols = { iops: false, bw: false, tpm: false, nopm: false, error: false };
+    const cols = { iops: false, bw: false, tpm: false, nopm: false,
+ p95: false,
+ p99: false, error: false };
     assert.equal(lib.vmsColumnCount(cols), 7);
   });
 });
 
 describe("vmRowHtml", () => {
-  const cols = { iops: true, bw: true, tpm: true, nopm: true, error: false };
+  const cols = { iops: true, bw: true, tpm: true, nopm: true,
+ p95: false,
+ p99: false, error: false };
   const vm = {
     vm_name: "vm-1",
     latest_job_type: "fio",
@@ -732,5 +750,46 @@ describe("createApiCache", () => {
     assert.equal(cache.get("", "GET", "/v1/batches", 2), null);
     assert.equal(cache.get("", "GET", "/v1/batches/a1", 2), null);
     assert.notEqual(cache.get("", "GET", "/v1/timestamps", 2), null);
+  });
+});
+
+describe("HammerDB latency", () => {
+  const item = {
+    vm_name: "vm-1",
+    latest_job_type: "hammerdb",
+    latest_job_neword_p95_ms: 1234.56,
+  };
+
+  it("shows New Order latency only when present, unabbreviated", () => {
+    const cols = lib.vmsJobColumns([item]);
+    assert.equal(cols.p95, true);
+    assert.equal(cols.p99, false);
+    assert.match(lib.vmsTheadHtml(cols), /NewOrder p95 \(ms\)/);
+    assert.doesNotMatch(lib.vmsTheadHtml(cols), /NewOrder p99/);
+    assert.match(lib.vmRowHtml("b1", item, cols), /<td>1234\.6<\/td>/);
+    assert.equal(lib.fmtMs(null), "—");
+  });
+
+  it("averages latency across VMs instead of summing it", () => {
+    const out = lib.workloadMetricSums({
+      latest_metrics: { neword_p95_ms: { sum: 30, vms: 3 } },
+    });
+    assert.deepEqual(out, { neword_p95_ms: 10 });
+  });
+
+  it("lists per-transaction percentiles from a result payload", () => {
+    const payload = {
+      hammerdb_report: {
+        latency: {
+          PAYMENT: { p50_ms: 1, p95_ms: 2, p99_ms: 3 },
+          NEWORD: { p50_ms: 4, p95_ms: 5, p99_ms: 6 },
+        },
+      },
+    };
+    assert.deepEqual(lib.latencyRows(payload), [
+      { name: "NEWORD", p50: 4, p95: 5, p99: 6 },
+      { name: "PAYMENT", p50: 1, p95: 2, p99: 3 },
+    ]);
+    assert.deepEqual(lib.latencyRows({ hammerdb_report: null }), []);
   });
 });
