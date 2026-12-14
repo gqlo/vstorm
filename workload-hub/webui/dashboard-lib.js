@@ -57,10 +57,10 @@
     return Math.round(Number(n)).toLocaleString("en-US");
   }
 
-  /** Exact bytes/s (no abbreviation) for tables where the full value matters. */
+  /** Exact bytes/s (no abbreviation or rounding) for tables where the full value matters. */
   function fmtBwExact(bps) {
-    if (bps == null) return "—";
-    return fmtInt(bps) + " B/s";
+    if (bps == null || Number.isNaN(Number(bps))) return "—";
+    return Number(bps).toLocaleString("en-US", { maximumFractionDigits: 20 }) + " B/s";
   }
 
   function fmtBw(bps) {
@@ -113,6 +113,31 @@
     }${cols.bw ? "<th>BW avg</th>" : ""}${cols.tpm ? "<th>TPM</th>" : ""}${
       cols.nopm ? "<th>NOPM</th>" : ""
     }${cols.error ? "<th>Error</th>" : ""}<th></th></tr>`;
+  }
+
+  /** One row of the run-detail VMs table, with the optional cells in `cols`. */
+  function vmRowHtml(batchId, v, cols) {
+    const rc = v.latest_job_rc;
+    const hasJob = v.latest_job_type != null;
+    const href = `#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(v.vm_name)}`;
+    return `<tr${hasJob ? ` class="clickable" data-href="${href}"` : ""}>
+              <td class="mono">${hasJob ? `<a href="${href}">${escapeHtml(v.vm_name)}</a>` : escapeHtml(v.vm_name)}</td>
+              <td class="mono">${escapeHtml(v.latest_job_type || "—")}</td>
+              <td>${hasJob ? statusBadge(v.latest_job_status, rc) : "—"}</td>
+              <td class="mono">${escapeHtml(fmtTs(v.latest_job_started_at))}</td>
+              <td class="mono" title="${escapeHtml(fmtTs(v.latest_job_stopped_at))}">${escapeHtml(fmtRelativeTime(v.latest_job_stopped_at))}</td>
+              <td>${escapeHtml(v.latest_job_duration_s != null ? v.latest_job_duration_s + "s" : "—")}</td>
+              ${cols.iops ? `<td>${escapeHtml(fmtInt(v.latest_job_iops))}</td>` : ""}
+              ${cols.bw ? `<td>${escapeHtml(fmtBwExact(v.latest_job_bw_bytes))}</td>` : ""}
+              ${cols.tpm ? `<td>${escapeHtml(fmtInt(v.latest_job_tpm))}</td>` : ""}
+              ${cols.nopm ? `<td>${escapeHtml(fmtInt(v.latest_job_nopm))}</td>` : ""}
+              ${
+                cols.error
+                  ? `<td class="muted">${escapeHtml(v.latest_job_error_message || "—")}</td>`
+                  : ""
+              }
+              <td>${hasJob ? `<a href="${href}">Payload</a>` : "—"}</td>
+            </tr>`;
   }
 
   /** Total column count for the run-detail VMs table (7 fixed + optional ones). */
@@ -657,6 +682,7 @@
     jobMetricColumns,
     vmsJobColumns,
     vmsTheadHtml,
+    vmRowHtml,
     vmsColumnCount,
     summarizeBatchList,
     summarizeWorkload,

@@ -29,9 +29,9 @@ const {
   fmtTs,
   displayTs,
   fmtInt,
-  fmtBwExact,
   vmsJobColumns,
   vmsTheadHtml,
+  vmRowHtml,
   vmsColumnCount,
   summarizeBatchList,
   summarizeWorkload,
@@ -1193,30 +1193,6 @@ async function renderRun(app, batchId) {
   }
 
   await bindServerVmPager(batchId);
-}
-
-function vmRowHtml(batchId, v, cols) {
-  const rc = v.latest_job_rc;
-  const hasJob = v.latest_job_type != null;
-  const href = `#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(v.vm_name)}`;
-  return `<tr${hasJob ? ` class="clickable" data-href="${href}"` : ""}>
-              <td class="mono">${hasJob ? `<a href="${href}">${escapeHtml(v.vm_name)}</a>` : escapeHtml(v.vm_name)}</td>
-              <td class="mono">${escapeHtml(v.latest_job_type || "—")}</td>
-              <td>${hasJob ? statusBadge(v.latest_job_status, rc) : "—"}</td>
-              <td class="mono">${escapeHtml(fmtTs(v.latest_job_started_at))}</td>
-              <td class="mono" title="${escapeHtml(fmtTs(v.latest_job_stopped_at))}">${escapeHtml(fmtRelativeTime(v.latest_job_stopped_at))}</td>
-              <td>${escapeHtml(v.latest_job_duration_s != null ? v.latest_job_duration_s + "s" : "—")}</td>
-              ${cols.iops ? `<td>${escapeHtml(fmtInt(v.latest_job_iops))}</td>` : ""}
-              ${cols.bw ? `<td>${escapeHtml(fmtBwExact(v.latest_job_bw_bytes))}</td>` : ""}
-              ${cols.tpm ? `<td>${escapeHtml(fmtInt(v.latest_job_tpm))}</td>` : ""}
-              ${cols.nopm ? `<td>${escapeHtml(fmtInt(v.latest_job_nopm))}</td>` : ""}
-              ${
-                cols.error
-                  ? `<td class="muted">${escapeHtml(v.latest_job_error_message || "—")}</td>`
-                  : ""
-              }
-              <td>${hasJob ? `<a href="${href}">Payload</a>` : "—"}</td>
-            </tr>`;
 }
 
 /** Server-side VM table pages (GET /v1/batches/:id/vms?limit&offset&failed_only). */

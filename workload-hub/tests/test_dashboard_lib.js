@@ -50,6 +50,12 @@ describe("fmtInt / fmtBwExact", () => {
     assert.equal(lib.fmtBwExact(45678901), "45,678,901 B/s");
     assert.equal(lib.fmtBwExact(null), "—");
   });
+
+  it("fmtBwExact keeps fractions", () => {
+    assert.equal(lib.fmtBwExact(0.3), "0.3 B/s");
+    assert.equal(lib.fmtBwExact(1234567.25), "1,234,567.25 B/s");
+    assert.equal(lib.fmtBwExact("abc"), "—");
+  });
 });
 
 describe("jobMetricColumns", () => {
@@ -129,6 +135,33 @@ describe("vmsTheadHtml / vmsColumnCount", () => {
   it("counts 7 when no optional columns are enabled", () => {
     const cols = { iops: false, bw: false, tpm: false, nopm: false, error: false };
     assert.equal(lib.vmsColumnCount(cols), 7);
+  });
+});
+
+describe("vmRowHtml", () => {
+  const cols = { iops: true, bw: true, tpm: true, nopm: true, error: false };
+  const vm = {
+    vm_name: "vm-1",
+    latest_job_type: "fio",
+    latest_job_status: "ok",
+    latest_job_iops: 1111,
+    latest_job_bw_bytes: 2222,
+    latest_job_tpm: 3333,
+    latest_job_nopm: 4444,
+  };
+
+  it("fills each metric cell from its own latest_job field, in column order", () => {
+    const html = lib.vmRowHtml("b1", vm, cols);
+    assert.match(
+      html,
+      /<td>1,111<\/td>\s*<td>2,222 B\/s<\/td>\s*<td>3,333<\/td>\s*<td>4,444<\/td>/
+    );
+    assert.match(html, /href="#\/runs\/b1\/vms\/vm-1">Payload</);
+  });
+
+  it("has no link before any job reports", () => {
+    const html = lib.vmRowHtml("b1", { vm_name: "vm-2" }, cols);
+    assert.doesNotMatch(html, /href=|clickable/);
   });
 });
 
