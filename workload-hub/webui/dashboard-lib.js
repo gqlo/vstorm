@@ -68,14 +68,6 @@
     return fmtNum(bps, 1) + " B/s";
   }
 
-  /** Format MemTotal-style KiB as GiB (binary: / 1024^2). */
-  function fmtMemGiB(memTotalKb, digits = 2) {
-    if (memTotalKb == null || Number.isNaN(Number(memTotalKb))) return "—";
-    const gib = Number(memTotalKb) / (1024 * 1024);
-    if (!Number.isFinite(gib)) return "—";
-    return gib.toFixed(digits) + " GiB";
-  }
-
   /**
    * Which optional Jobs-table metric columns have at least one value.
    * Used to hide empty rc / IOPS / BW / TPM / NOPM / Error columns.
@@ -120,12 +112,12 @@
       cols.iops ? "<th>IOPS avg</th>" : ""
     }${cols.bw ? "<th>BW avg</th>" : ""}${cols.tpm ? "<th>TPM</th>" : ""}${
       cols.nopm ? "<th>NOPM</th>" : ""
-    }${cols.error ? "<th>Error</th>" : ""}</tr>`;
+    }${cols.error ? "<th>Error</th>" : ""}<th></th></tr>`;
   }
 
-  /** Total column count for the run-detail VMs table (6 fixed + optional ones). */
+  /** Total column count for the run-detail VMs table (7 fixed + optional ones). */
   function vmsColumnCount(cols) {
-    return 6 + Object.values(cols).filter(Boolean).length;
+    return 7 + Object.values(cols).filter(Boolean).length;
   }
 
   /** Summary-strip totals for the runs list: batch count, configured VMs, error records. */
@@ -202,36 +194,6 @@
   }
 
   /**
-   * Job-selection ids still present among `cycles` (by `result_id`) -- drops
-   * ids for jobs that were deleted or scrolled out since the selection was made.
-   */
-  function pruneJobSelection(selectedIds, cycles) {
-    const present = new Set(
-      (cycles || []).map((c) => c && c.result_id).filter(Boolean)
-    );
-    return [...(selectedIds || [])].filter((id) => present.has(id));
-  }
-
-  /**
-   * Newest-first job labels for a VM's cycles, parallel to `cycles`: result/cycle
-   * rows get a descending number (N … 1); error/event rows get "—" and consume
-   * no number, so they never shift numbering when they appear or are deleted.
-   */
-  function computeJobLabels(cycles) {
-    const rows = cycles || [];
-    let nextJobNum = rows.reduce(
-      (n, c) =>
-        n + (c && c.record_type !== "error" && c.record_type !== "event" ? 1 : 0),
-      0
-    );
-    return rows.map((c) => {
-      const rt = c && c.record_type;
-      if (rt === "error" || rt === "event") return "—";
-      return String(nextJobNum--);
-    });
-  }
-
-  /**
    * Workload-panel totals: sum of each VM's latest result metrics.
    * Reads only `latest_metrics` (`{metric: {sum, vms}}`) — no all-results avg fallback.
    */
@@ -251,14 +213,6 @@
     if (nopm != null) out.nopm = nopm;
     if (iops != null) out.iops = iops;
     return out;
-  }
-
-  /** True when any record is an exportable result/cycle — what the NDJSON export returns. */
-  function hasExportableResults(records) {
-    return (records || []).some((r) => {
-      const rt = r && r.record_type;
-      return rt == null || rt === "result" || rt === "cycle";
-    });
   }
 
   /** Human "x min/hours/days ago" for a unix-seconds timestamp; `nowSec` for tests. */
@@ -700,7 +654,6 @@
     fmtBw,
     fmtInt,
     fmtBwExact,
-    fmtMemGiB,
     jobMetricColumns,
     vmsJobColumns,
     vmsTheadHtml,
@@ -708,10 +661,7 @@
     summarizeBatchList,
     summarizeWorkload,
     compareJobsNewestFirst,
-    pruneJobSelection,
-    computeJobLabels,
     workloadMetricSums,
-    hasExportableResults,
     fmtRelativeTime,
     utcDateDaysAgo,
     resultsExportPath,

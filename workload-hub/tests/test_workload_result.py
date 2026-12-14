@@ -1730,7 +1730,7 @@ class TestStoreQueries(unittest.TestCase):
         self.assertIsNone(item["latest_job_tpm"])
         self.assertIsNone(item["latest_job_nopm"])
 
-    def test_list_batch_vms_hide_failed_filters_and_recomputes_total(self) -> None:
+    def test_list_batch_vms_failed_only_filters_and_recomputes_total(self) -> None:
         self.store.ingest(_fio_payload(batch_id="lj2", vm="vm-ok", fio_rc=0, status="ok"))
         self.store.ingest(
             _fio_payload(batch_id="lj2", vm="vm-bad", fio_rc=1, status="fio_error")
@@ -1741,12 +1741,12 @@ class TestStoreQueries(unittest.TestCase):
         names_all = {it["vm_name"] for it in page_all["items"]}
         self.assertEqual(names_all, {"vm-ok", "vm-bad"})
 
-        page_ok = self.store.list_batch_vms("lj2", limit=10, offset=0, hide_failed=True)
-        assert page_ok is not None
-        self.assertEqual(page_ok["total"], 1)
-        self.assertEqual(page_ok["items"][0]["vm_name"], "vm-ok")
+        page_failed = self.store.list_batch_vms("lj2", limit=10, offset=0, failed_only=True)
+        assert page_failed is not None
+        self.assertEqual(page_failed["total"], 1)
+        self.assertEqual(page_failed["items"][0]["vm_name"], "vm-bad")
 
-    def test_list_batch_vms_hide_failed_keeps_vms_without_a_job_yet(self) -> None:
+    def test_list_batch_vms_failed_only_excludes_vms_without_a_job_yet(self) -> None:
         self.store.ingest(
             {
                 "schema_version": 1,
@@ -1759,16 +1759,15 @@ class TestStoreQueries(unittest.TestCase):
                 "reported_at": "2026-07-22T05:50:00Z",
             }
         )
-        page = self.store.list_batch_vms("lj3", limit=10, offset=0, hide_failed=True)
+        page = self.store.list_batch_vms("lj3", limit=10, offset=0, failed_only=True)
         assert page is not None
-        self.assertEqual(page["total"], 1)
-        self.assertEqual(page["items"][0]["vm_name"], "vm-pending")
-        self.assertIsNone(page["items"][0]["latest_job_type"])
+        self.assertEqual(page["total"], 0)
+        self.assertEqual(page["items"], [])
 
-    def test_list_batch_vms_hide_failed_excludes_setup_error_with_no_result(self) -> None:
+    def test_list_batch_vms_failed_only_includes_setup_error_with_no_result(self) -> None:
         # A guest-side setup_error (record_type "error", no "result" row ever
-        # produced) must still be picked up as the VM's latest job, so Hide
-        # failed excludes it instead of showing it as having no job at all.
+        # produced) must still be picked up as the VM's latest job, so Failed
+        # only lists it instead of treating it as having no job at all.
         self.store.ingest(_fio_payload(batch_id="lj4", vm="vm-ok", fio_rc=0, status="ok"))
         self.store.ingest(
             {
@@ -1789,10 +1788,10 @@ class TestStoreQueries(unittest.TestCase):
         by_name = {it["vm_name"]: it for it in page_all["items"]}
         self.assertEqual(by_name["vm-setup-failed"]["latest_job_status"], "setup_error")
 
-        page_ok = self.store.list_batch_vms("lj4", limit=10, offset=0, hide_failed=True)
-        assert page_ok is not None
-        self.assertEqual(page_ok["total"], 1)
-        self.assertEqual(page_ok["items"][0]["vm_name"], "vm-ok")
+        page_failed = self.store.list_batch_vms("lj4", limit=10, offset=0, failed_only=True)
+        assert page_failed is not None
+        self.assertEqual(page_failed["total"], 1)
+        self.assertEqual(page_failed["items"][0]["vm_name"], "vm-setup-failed")
 
     def test_summary_recovers_from_corrupt_summary_json(self) -> None:
         self.store.ingest(

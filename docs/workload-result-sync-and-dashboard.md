@@ -457,10 +457,7 @@ Primary UX: **see every vstorm run**, skim **how many VMs are doing what**, dril
       |
       | click VM
       v
-  VM detail  ---- cycle history
-      |
-      v
-  Cycle / payload view
+  Payload view (the VM's newest job)
 ```
 
 ### 1. Batches list (home)
@@ -521,27 +518,23 @@ controls on Timestamps tables and the VM Cycles table when there are more than 1
 
 | Column | Meaning |
 |--------|---------|
-| VM | Link to VM detail |
+| VM | Link to the latest job's payload (plain text before any job reports) |
 | Type | `workload_kind` of the VM's latest job (fio / hammerdb / …); `—` before any job reports |
 | Status | Latest job's status badge (ok / error); `—` before any job reports |
 | job start / job stop | Latest job's start/stop timestamps |
 | Duration | Latest job's stop − start (seconds) |
 | rc | Latest job's return code |
 | TPM / NOPM | Latest job's HammerDB throughput metrics (blank for non-HammerDB workloads) |
+| Payload | Link to the latest job's payload; `—` before any job reports |
 
-A **Hide failed** checkbox filters out VMs whose latest job reported a non-ok
-status or non-zero rc (`GET …/vms?hide_failed=1`); VMs with no job yet are kept.
+A **Failed only** checkbox lists just the VMs whose latest job reported a non-ok
+status or non-zero rc (`GET …/vms?failed_only=1`); VMs with no job yet are left out.
 
 DV/PVC/boot provisioning timings moved to the dedicated **View object creation
 timestamps** page (not on the VMs table; see Boot timestamp above for the full
 CSV column list).
 
-### 3. VM detail
-
-- Identity: hostname, CPU/RAM, OS/kernel, boot timestamp when known.
-- **Cycles table:** cycle number, timing, fio_rc, IOPS/BW, status; click → payload view. Error/event records (e.g. a `setup_error`) appear here too but are **not** labelled "cycle N". **Download results (JSON)** saves this VM's result payloads as NDJSON (`GET …/results?export=1&record_type=result&vm=`).
-
-### 4. Cycle / payload view
+### 3. Payload view
 
 - Highlighted summary (command, timing, exit code).
 - Collapsible **`fio_group_reporting`**.
@@ -566,7 +559,7 @@ CSV column list).
 - Home = **vstorm batches first**, not a flat dump of cycle files.
 - VM status chips on run detail show only `running` or `idle`; the VMs table Status column reflects the latest job's actual ok/error outcome.
 - Every stored result is one click from its **full JSON**.
-- Deep links: `/#/runs/{batch_id}`, `/#/runs/{batch_id}/vms/{vm}`, payload routes.
+- Deep links: `/#/runs/{batch_id}`, `/#/runs/{batch_id}/vms/{vm}` (opens that VM's payload), payload routes.
 - Prefer skim-friendly tables; large JSON behind “View payload”.
 
 ## Example usage

@@ -52,18 +52,6 @@ describe("fmtInt / fmtBwExact", () => {
   });
 });
 
-describe("fmtMemGiB", () => {
-  it("converts MemTotal KiB to GiB", () => {
-    assert.equal(lib.fmtMemGiB(1024 * 1024), "1.00 GiB");
-    assert.equal(lib.fmtMemGiB(647000), "0.62 GiB");
-  });
-
-  it("returns em dash for missing values", () => {
-    assert.equal(lib.fmtMemGiB(null), "—");
-    assert.equal(lib.fmtMemGiB(undefined), "—");
-  });
-});
-
 describe("jobMetricColumns", () => {
   it("enables only columns that have at least one value", () => {
     assert.deepEqual(
@@ -126,7 +114,7 @@ describe("vmsJobColumns", () => {
 });
 
 describe("vmsTheadHtml / vmsColumnCount", () => {
-  it("includes only the headers for enabled columns, after the 6 fixed ones", () => {
+  it("includes only the headers for enabled columns, after the 7 fixed ones", () => {
     const cols = { iops: false, bw: false, tpm: true, nopm: true, error: false };
     const html = lib.vmsTheadHtml(cols);
     assert.doesNotMatch(html, /<th>rc<\/th>/);
@@ -135,12 +123,12 @@ describe("vmsTheadHtml / vmsColumnCount", () => {
     assert.doesNotMatch(html, /IOPS avg/);
     assert.doesNotMatch(html, /BW avg/);
     assert.doesNotMatch(html, /Error/);
-    assert.equal(lib.vmsColumnCount(cols), 8);
+    assert.equal(lib.vmsColumnCount(cols), 9);
   });
 
-  it("counts 6 when no optional columns are enabled", () => {
+  it("counts 7 when no optional columns are enabled", () => {
     const cols = { iops: false, bw: false, tpm: false, nopm: false, error: false };
-    assert.equal(lib.vmsColumnCount(cols), 6);
+    assert.equal(lib.vmsColumnCount(cols), 7);
   });
 });
 
@@ -296,73 +284,6 @@ describe("compareJobsNewestFirst", () => {
     assert.equal(lib.compareJobsNewestFirst(noTs, withTs) > 0, true);
     assert.equal(lib.compareJobsNewestFirst(withTs, noTs) < 0, true);
     assert.equal(lib.compareJobsNewestFirst(null, undefined), 0);
-  });
-});
-
-describe("pruneJobSelection", () => {
-  it("keeps only ids still present among the cycles' result_id", () => {
-    const cycles = [{ result_id: "a" }, { result_id: "b" }];
-    assert.deepEqual(lib.pruneJobSelection(["a", "b", "c"], cycles), ["a", "b"]);
-  });
-
-  it("drops a selected id whose job was deleted", () => {
-    const cycles = [{ result_id: "a" }];
-    assert.deepEqual(lib.pruneJobSelection(["a", "deleted"], cycles), ["a"]);
-  });
-
-  it("handles an empty selection or an empty/missing cycles list", () => {
-    assert.deepEqual(lib.pruneJobSelection([], [{ result_id: "a" }]), []);
-    assert.deepEqual(lib.pruneJobSelection(["a"], []), []);
-    assert.deepEqual(lib.pruneJobSelection(["a"], undefined), []);
-  });
-});
-
-describe("computeJobLabels", () => {
-  it("numbers result/cycle rows descending, newest first", () => {
-    const cycles = [
-      { record_type: "result" },
-      { record_type: "cycle" },
-      { record_type: "result" },
-    ];
-    assert.deepEqual(lib.computeJobLabels(cycles), ["3", "2", "1"]);
-  });
-
-  it("gives error/event rows a dash and does not consume a number", () => {
-    const cycles = [
-      { record_type: "result" },
-      { record_type: "error" },
-      { record_type: "result" },
-      { record_type: "event" },
-    ];
-    assert.deepEqual(lib.computeJobLabels(cycles), ["2", "—", "1", "—"]);
-  });
-
-  it("returns an empty array for an empty list", () => {
-    assert.deepEqual(lib.computeJobLabels([]), []);
-  });
-});
-
-describe("hasExportableResults", () => {
-  it("is true when a result or cycle record is present", () => {
-    assert.equal(lib.hasExportableResults([{ record_type: "result" }]), true);
-    assert.equal(lib.hasExportableResults([{ record_type: "cycle" }]), true);
-    // Missing record_type is treated as an exportable (legacy) result.
-    assert.equal(lib.hasExportableResults([{ cycle: 1 }]), true);
-  });
-
-  it("is false when only error/event records are present", () => {
-    assert.equal(
-      lib.hasExportableResults([
-        { record_type: "error" },
-        { record_type: "event" },
-      ]),
-      false
-    );
-  });
-
-  it("is false for empty or missing input", () => {
-    assert.equal(lib.hasExportableResults([]), false);
-    assert.equal(lib.hasExportableResults(null), false);
   });
 });
 

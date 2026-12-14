@@ -2284,7 +2284,7 @@ class Store:
         )
     """
     _LATEST_JOB_FAILED_CLAUSE = """
-        AND NOT (
+        AND (
             (lj.status IS NOT NULL AND lj.status != 'ok')
             OR (COALESCE(lj.rc, lj.fio_rc) IS NOT NULL AND COALESCE(lj.rc, lj.fio_rc) != 0)
         )
@@ -2298,7 +2298,7 @@ class Store:
         offset: int = 0,
         sort: str = "vm_name",
         order: str = "asc",
-        hide_failed: bool = False,
+        failed_only: bool = False,
     ) -> dict[str, Any] | None:
         """Paginated VM rows for a batch (from batch_vms index + live policy/status)."""
         with self._lock:
@@ -2316,8 +2316,8 @@ class Store:
             # Merge policy-only / result-only names into the index for complete paging.
             self._sync_extra_vm_names(batch_id)
 
-            failed_clause = self._LATEST_JOB_FAILED_CLAUSE if hide_failed else ""
-            if hide_failed:
+            failed_clause = self._LATEST_JOB_FAILED_CLAUSE if failed_only else ""
+            if failed_only:
                 total = self._conn.execute(
                     f"""
                     {self._LATEST_JOB_CTE}
@@ -2330,7 +2330,7 @@ class Store:
                     (batch_id, batch_id),
                 ).fetchone()["c"]
             else:
-                # Unfiltered: the join can only narrow matches (hide_failed), never
+                # Unfiltered: the join can only narrow matches (failed_only), never
                 # widen them (lj.rn = 1 is at most one row per vm_key), so the total
                 # is just the inventory count -- skip ranking/joining job history for it.
                 total = self._conn.execute(
@@ -3558,14 +3558,14 @@ def make_handler(app: App):
                 except ValueError:
                     self._json(400, {"error": "invalid limit/offset"})
                     return
-                hide_failed_param = (qs.get("hide_failed") or [""])[0].strip().lower()
+                failed_only_param = (qs.get("failed_only") or [""])[0].strip().lower()
                 detail = app.store.list_batch_vms(
                     m.group(1),
                     limit=max(1, min(limit, VM_LIST_PAGE_MAX)),
                     offset=max(0, offset),
                     sort=(qs.get("sort") or ["vm_name"])[0],
                     order=(qs.get("order") or ["asc"])[0],
-                    hide_failed=hide_failed_param in ("1", "true", "yes"),
+                    failed_only=failed_only_param in ("1", "true", "yes"),
                 )
                 if detail is None:
                     self._json(404, {"error": "batch not found"})
