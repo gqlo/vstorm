@@ -3599,6 +3599,8 @@ def make_handler(app: App):
                     offset = int((qs.get("offset") or ["0"])[0])
                     snapshot_param = (qs.get("snapshot") or [""])[0]
                     snapshot = int(snapshot_param) if snapshot_param else None
+                    if snapshot is not None and not 0 <= snapshot < 2**63:
+                        raise ValueError("snapshot outside SQLite's integer range")
                 except ValueError:
                     self._json(400, {"error": "invalid limit/offset/snapshot"})
                     return

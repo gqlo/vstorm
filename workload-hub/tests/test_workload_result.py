@@ -2820,8 +2820,9 @@ class TestHTTPApi(unittest.TestCase):
         status, pinned = self._json("GET", "/v1/batches/http-page/vms?limit=1&snapshot=7")
         self.assertEqual(status, 200)
         self.assertEqual(pinned["snapshot"], 7)
-        status, bad = self._json("GET", "/v1/batches/http-page/vms?snapshot=nope")
-        self.assertEqual(status, 400)
+        for value in ("nope", "-1", "99999999999999999999"):
+            status, bad = self._json("GET", f"/v1/batches/http-page/vms?snapshot={value}")
+            self.assertEqual(status, 400, value)
 
         status, missing = self._json("GET", "/v1/batches/no-such/vms")
         self.assertEqual(status, 404)
