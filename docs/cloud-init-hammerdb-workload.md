@@ -141,7 +141,8 @@ It also still writes `/root/hammerdb-result.txt` for humans. See
 calls, min/avg/max, p25–p99, standard deviation and time ratio for each
 transaction, taken from the all-virtual-user summary in HammerDB's time profile.
 The dashboard shows New Order p95/p99 (the mean across VMs in the Workload
-panel) and p50/p95/p99 for every transaction on a result's detail page.
+panel) and p50/p95/p99 for every transaction on a result's detail page and in
+the results CSV.
 Profiling adds some overhead, so compare NOPM/TPM only between runs with the
 same setting.
 

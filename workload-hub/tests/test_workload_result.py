@@ -187,8 +187,9 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual(wr.metric_names_for("fio"), ("iops", "bw_bytes", "lat_ns"))
         self.assertEqual(
             wr.metric_names_for("hammerdb"),
-            ("tpm", "nopm", "neword_p95_ms", "neword_p99_ms"),
+            ("tpm", "nopm", *wr.HAMMERDB_LATENCY_METRICS),
         )
+        self.assertEqual(len(wr.HAMMERDB_LATENCY_METRICS), 15)
         report = {"latency": {"NEWORD": {"p95_ms": 5.5, "p99_ms": 9.25}}}
         self.assertEqual(
             wr.extract_metrics("hammerdb", {"hammerdb_report": report}),
@@ -1725,6 +1726,19 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(item["latest_job_nopm"], 2000.0)
         self.assertIsNone(item["latest_job_iops"])
         self.assertIsNone(item["latest_job_bw_bytes"])
+
+    def test_list_batch_vms_exposes_latency_per_transaction(self) -> None:
+        payload = _hdb_payload(batch_id="lj5", vm="vm1")
+        payload["hammerdb_report"] = {
+            "latency": {"NEWORD": {"p50_ms": 1.5}, "OSTAT": {"p99_ms": 0.5}}
+        }
+        self.store.ingest(payload)
+        page = self.store.list_batch_vms("lj5", limit=10, offset=0)
+        assert page is not None
+        item = page["items"][0]
+        self.assertEqual(item["latest_job_neword_p50_ms"], 1.5)
+        self.assertEqual(item["latest_job_ostat_p99_ms"], 0.5)
+        self.assertIsNone(item["latest_job_payment_p95_ms"])
 
     def test_list_batch_vms_exposes_fio_metrics_and_error_message(self) -> None:
         self.store.ingest(

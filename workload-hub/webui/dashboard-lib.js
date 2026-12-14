@@ -411,9 +411,24 @@
     return csvEscape(/^[=+\-@]/.test(s) ? "'" + s : s);
   }
 
+  /** One CSV column per HammerDB transaction and percentile that any VM has. */
+  function latencyCsvColumns(items) {
+    const columns = [];
+    for (const txn of ["neword", "payment", "delivery", "slev", "ostat"]) {
+      for (const stat of ["p50", "p95", "p99"]) {
+        const key = `latest_job_${txn}_${stat}_ms`;
+        if ((items || []).some((v) => v && v[key] != null)) {
+          columns.push([`${txn.toUpperCase()} ${stat} (ms)`, (v) => csvEscape(v[key])]);
+        }
+      }
+    }
+    return columns;
+  }
+
   /**
    * The run-detail VMs table as CSV, without the Status, job start and job stop
-   * columns. Numbers are raw; optional columns follow the table's.
+   * columns. Numbers are raw; optional columns follow the table's, except that
+   * latency covers every transaction.
    */
   function buildVmsCsv(items) {
     const cols = vmsJobColumns(items);
@@ -425,8 +440,7 @@
       cols.bw && ["BW avg (B/s)", (v) => csvEscape(v.latest_job_bw_bytes)],
       cols.tpm && ["TPM", (v) => csvEscape(v.latest_job_tpm)],
       cols.nopm && ["NOPM", (v) => csvEscape(v.latest_job_nopm)],
-      cols.p95 && ["NewOrder p95 (ms)", (v) => csvEscape(v.latest_job_neword_p95_ms)],
-      cols.p99 && ["NewOrder p99 (ms)", (v) => csvEscape(v.latest_job_neword_p99_ms)],
+      ...latencyCsvColumns(items),
       cols.error && ["Error", (v) => csvText(v.latest_job_error_message)],
     ].filter(Boolean);
     const rows = [columns.map(([name]) => name)].concat(

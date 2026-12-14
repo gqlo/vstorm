@@ -387,6 +387,19 @@ describe("buildVmsCsv", () => {
     );
   });
 
+  it("adds a column per transaction and percentile, one row per VM", () => {
+    const csv = lib.buildVmsCsv([
+      { vm_name: "vm-1", latest_job_neword_p50_ms: 1.224, latest_job_neword_p95_ms: 2.34 },
+      { vm_name: "vm-2", latest_job_payment_p99_ms: 4.614 },
+    ]);
+    assert.equal(
+      csv,
+      "VM,Type,Duration (s),NEWORD p50 (ms),NEWORD p95 (ms),PAYMENT p99 (ms)\n" +
+        "vm-1,,,1.224,2.34,\n" +
+        "vm-2,,,,,4.614\n"
+    );
+  });
+
   it("quotes commas and disarms formula-like error text", () => {
     const csv = lib.buildVmsCsv([{ vm_name: "vm-1", latest_job_error_message: "=1+1,x" }]);
     assert.match(csv, /,Error\n/);

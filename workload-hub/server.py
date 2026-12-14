@@ -307,19 +307,24 @@ def _fio_metric_bag(payload: dict[str, Any]) -> dict[str, float]:
     return bag
 
 
+# Per-transaction latency metrics, named e.g. neword_p95_ms.
+HAMMERDB_LATENCY_METRICS = tuple(
+    f"{txn}_{stat}_ms"
+    for txn in ("neword", "payment", "delivery", "slev", "ostat")
+    for stat in ("p50", "p95", "p99")
+)
+
+
 def _hammerdb_metric_bag(payload: dict[str, Any]) -> dict[str, float]:
-    """HammerDB TPROC-C metrics: tpm, nopm, New Order latency (omit missing)."""
+    """HammerDB TPROC-C metrics: tpm, nopm, transaction latency (omit missing)."""
     bag: dict[str, float] = {}
-    try:
-        neword = dict(payload["hammerdb_report"]["latency"]["NEWORD"])
-    except (KeyError, TypeError, ValueError):
-        neword = {}
-    values = {
-        "tpm": payload.get("tpm"),
-        "nopm": payload.get("nopm"),
-        "neword_p95_ms": neword.get("p95_ms"),
-        "neword_p99_ms": neword.get("p99_ms"),
-    }
+    values = {"tpm": payload.get("tpm"), "nopm": payload.get("nopm")}
+    for name in HAMMERDB_LATENCY_METRICS:
+        txn, stat, _ = name.split("_")
+        try:
+            values[name] = dict(payload["hammerdb_report"]["latency"][txn.upper()]).get(f"{stat}_ms")
+        except (KeyError, TypeError, ValueError):
+            pass
     for key, val in values.items():
         if val is None:
             continue
@@ -343,7 +348,7 @@ WORKLOAD_SPECS: dict[str, dict[str, Any]] = {
         "rc_key": "fio_rc",
     },
     "hammerdb": {
-        "metrics": ("tpm", "nopm", "neword_p95_ms", "neword_p99_ms"),
+        "metrics": ("tpm", "nopm", *HAMMERDB_LATENCY_METRICS),
         "extract": _hammerdb_metric_bag,
         "rc_key": "hdb_rc",
     },
@@ -2453,8 +2458,7 @@ class Store:
                     ),
                     "latest_job_tpm": metrics.get("tpm"),
                     "latest_job_nopm": metrics.get("nopm"),
-                    "latest_job_neword_p95_ms": metrics.get("neword_p95_ms"),
-                    "latest_job_neword_p99_ms": metrics.get("neword_p99_ms"),
+                    **{f"latest_job_{name}": metrics.get(name) for name in HAMMERDB_LATENCY_METRICS},
                     "latest_job_error_message": r["lj_error_message"],
                 }
                 pol = self._conn.execute(
