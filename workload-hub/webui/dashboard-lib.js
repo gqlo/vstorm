@@ -68,6 +68,27 @@
     return fmtNum(bps, 1) + " B/s";
   }
 
+  /** Format MemTotal-style KiB as GiB (binary: / 1024^2). */
+  function fmtMemGiB(memTotalKb, digits = 2) {
+    if (memTotalKb == null || Number.isNaN(Number(memTotalKb))) return "—";
+    const gib = Number(memTotalKb) / (1024 * 1024);
+    if (!Number.isFinite(gib)) return "—";
+    return gib.toFixed(digits) + " GiB";
+  }
+
+  /**
+   * CPU/RAM and OS/kernel entries for the payload summary list; empty when the
+   * payload reports none of them (e.g. the batch manifest).
+   */
+  function systemInfoHtml(payload) {
+    const p = payload || {};
+    const keys = ["cpu_count", "mem_total_kb", "os_release", "kernel_version"];
+    if (keys.every((k) => p[k] == null || p[k] === "")) return "";
+    const text = (v) => escapeHtml(v == null || v === "" ? "—" : v);
+    return `<dt>CPU / RAM</dt><dd>${text(p.cpu_count)} / ${escapeHtml(fmtMemGiB(p.mem_total_kb))}</dd>
+        <dt>OS / Kernel</dt><dd>${text(p.os_release)} / ${text(p.kernel_version)}</dd>`;
+  }
+
   /**
    * Which optional Jobs-table metric columns have at least one value.
    * Used to hide empty rc / IOPS / BW / TPM / NOPM / Error columns.
@@ -279,22 +300,6 @@
     return d.toISOString().slice(0, 10);
   }
 
-  /** Build the NDJSON bulk-export request path for a batch (optionally one VM). */
-  function resultsExportPath(batchId, opts) {
-    const o = opts || {};
-    const qp = new URLSearchParams({
-      export: "1",
-      record_type: o.recordType || "result",
-    });
-    if (o.vm) qp.set("vm", o.vm);
-    return `/v1/batches/${encodeURIComponent(batchId)}/results?${qp.toString()}`;
-  }
-
-  /** Filename for a downloaded NDJSON export (batch- or VM-scoped). */
-  function resultsExportFilename(batchId, vm) {
-    return vm ? `results-${batchId}-${vm}.ndjson` : `results-${batchId}.ndjson`;
-  }
-
   /** Parse location hash (or a hash string) into a route object. */
   function parseRoute(hash) {
     const raw =
@@ -385,6 +390,37 @@
     const s = val == null ? "" : String(val);
     if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
     return s;
+  }
+
+  /** CSV cell for guest-reported text: a leading =, +, - or @ must not run as a formula. */
+  function csvText(val) {
+    const s = val == null ? "" : String(val);
+    return csvEscape(/^[=+\-@]/.test(s) ? "'" + s : s);
+  }
+
+  /**
+   * The run-detail VMs table as CSV, without the Status column. Numbers are raw
+   * and timestamps absolute UTC; optional columns follow the table's.
+   */
+  function buildVmsCsv(items) {
+    const cols = vmsJobColumns(items);
+    const ts = (t) => (t == null ? "" : fmtTs(t));
+    const columns = [
+      ["VM", (v) => csvText(v.vm_name)],
+      ["Type", (v) => csvText(v.latest_job_type)],
+      ["job start", (v) => csvEscape(ts(v.latest_job_started_at))],
+      ["job stop", (v) => csvEscape(ts(v.latest_job_stopped_at))],
+      ["Duration (s)", (v) => csvEscape(v.latest_job_duration_s)],
+      cols.iops && ["IOPS avg", (v) => csvEscape(v.latest_job_iops)],
+      cols.bw && ["BW avg (B/s)", (v) => csvEscape(v.latest_job_bw_bytes)],
+      cols.tpm && ["TPM", (v) => csvEscape(v.latest_job_tpm)],
+      cols.nopm && ["NOPM", (v) => csvEscape(v.latest_job_nopm)],
+      cols.error && ["Error", (v) => csvText(v.latest_job_error_message)],
+    ].filter(Boolean);
+    const rows = [columns.map(([name]) => name)].concat(
+      (items || []).map((v) => columns.map(([, cell]) => cell(v)))
+    );
+    return rows.map((r) => r.join(",")).join("\n") + "\n";
   }
 
   /** End − start in whole seconds; empty string if either side is missing. */
@@ -677,6 +713,8 @@
     displayTs,
     fmtNum,
     fmtBw,
+    fmtMemGiB,
+    systemInfoHtml,
     fmtInt,
     fmtBwExact,
     jobMetricColumns,
@@ -690,8 +728,7 @@
     workloadMetricSums,
     fmtRelativeTime,
     utcDateDaysAgo,
-    resultsExportPath,
-    resultsExportFilename,
+    buildVmsCsv,
     parseRoute,
     statusBadge,
     createAnchorUnix,

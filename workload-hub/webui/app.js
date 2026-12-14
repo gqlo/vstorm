@@ -38,10 +38,10 @@ const {
   compareJobsNewestFirst,
   fmtRelativeTime,
   utcDateDaysAgo,
-  resultsExportPath,
-  resultsExportFilename,
+  buildVmsCsv,
   parseRoute,
   statusBadge,
+  systemInfoHtml,
   durationSeconds,
   csvEscape,
   buildCrossBatchTimestampsCsv,
@@ -124,7 +124,7 @@ function currentApiBase() {
 
 async function api(path, opts = {}) {
   const method = (opts.method || "GET").toUpperCase();
-  const bypassCache = Boolean(opts.raw || opts.bypassCache || state.bypassCacheOnce);
+  const bypassCache = Boolean(opts.bypassCache || state.bypassCacheOnce);
   if (state.bypassCacheOnce) state.bypassCacheOnce = false;
   const apiBase = currentApiBase();
 
@@ -155,32 +155,26 @@ async function api(path, opts = {}) {
     }
     const text = await res.text();
     let data = null;
-    // Skip JSON.parse for a successful raw body (e.g. a large NDJSON export);
-    // still parse error responses so the error message surfaces.
-    if (!opts.raw || !res.ok) {
-      try {
-        data = text ? JSON.parse(text) : null;
-      } catch {
-        data = { error: text };
-      }
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { error: text };
     }
-    return { res, data, text };
+    return { res, data };
   };
 
-  let { res, data, text } = await doFetch(headers);
+  let { res, data } = await doFetch(headers);
   if (res.status === 401) {
     const entered = window.prompt("Collector requires a bearer token. Enter token:");
     if (entered != null && entered.trim()) {
       setStoredToken(entered.trim());
       headers.Authorization = `Bearer ${entered.trim()}`;
-      ({ res, data, text } = await doFetch(headers));
+      ({ res, data } = await doFetch(headers));
     }
   }
   if (!res.ok) {
     throw new Error((data && data.error) || res.statusText || "request failed");
   }
-  // Raw mode returns the unparsed body (e.g. NDJSON export); never cached.
-  if (opts.raw) return text;
   if (method === "GET") {
     apiCache.set(apiBase, method, path, data);
   } else {
@@ -576,9 +570,10 @@ function buildBatchTimestampsCsv(batchCtx, vms) {
 /** Max VMs per /vms request (server caps here; larger pages can crash the collector). */
 const EXPORT_PAGE_SIZE = 500;
 
-async function fetchAllBatchVms(batchId, onProgress) {
+async function fetchAllBatchVms(batchId, onProgress, { failedOnly } = {}) {
+  const filter = failedOnly ? "&failed_only=1" : "";
   const probe = await api(
-    `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=1&offset=0`
+    `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=1&offset=0${filter}`
   );
   const total = Number(probe.total || 0);
   if (!total) return [];
@@ -593,7 +588,7 @@ async function fetchAllBatchVms(batchId, onProgress) {
   while (offset < total) {
     const limit = Math.min(EXPORT_PAGE_SIZE, total - offset);
     const page = await api(
-      `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=${limit}&offset=${offset}`
+      `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=${limit}&offset=${offset}${filter}`
     );
     const chunk = page.items || [];
     if (!chunk.length) break;
@@ -1121,7 +1116,7 @@ async function renderRun(app, batchId) {
           <label class="row" style="gap:0.4rem;margin:0;align-items:center;font-weight:normal">
             <input type="checkbox" id="chk-failed-only-vms" ${state.vmsFailedOnly.value ? "checked" : ""} /> Failed only
           </label>
-          <button type="button" class="btn" id="btn-download-batch-results">Download results (JSON)</button>
+          <button type="button" class="btn" id="btn-download-batch-results">Download results (CSV)</button>
         </div>
       </div>
       <div class="pager" id="vms-pager-top" hidden></div>
@@ -1189,7 +1184,7 @@ async function renderRun(app, batchId) {
   };
   const batchDlBtn = $("#btn-download-batch-results");
   if (batchDlBtn) {
-    batchDlBtn.addEventListener("click", () => downloadResultsNdjson(batchId, null, batchDlBtn));
+    batchDlBtn.addEventListener("click", () => downloadResultsCsv(batchId, batchDlBtn));
   }
 
   await bindServerVmPager(batchId);
@@ -1290,23 +1285,21 @@ function downloadTextFile(filename, text, mime) {
 }
 
 /** Download all workload result JSON for a batch (or one VM) as NDJSON. */
-async function downloadResultsNdjson(batchId, vm, btn) {
+async function downloadResultsCsv(batchId, btn) {
   const label = btn && btn.textContent;
   if (btn) {
     btn.disabled = true;
     btn.textContent = "Downloading…";
   }
   try {
-    const text = await api(resultsExportPath(batchId, { vm }), { raw: true });
-    if (!text || !text.trim()) {
-      alert("No results to download yet.");
+    // Same rows as the table: every page, honouring "Failed only".
+    const failedOnly = state.vmsFailedOnly.value;
+    const vms = await fetchAllBatchVms(batchId, null, { failedOnly });
+    if (!vms.length) {
+      alert(failedOnly ? "No failed VMs." : "No results to download yet.");
       return;
     }
-    downloadTextFile(
-      resultsExportFilename(batchId, vm),
-      text,
-      "application/x-ndjson;charset=utf-8"
-    );
+    downloadTextFile(`${batchId}-results.csv`, buildVmsCsv(vms), "text/csv;charset=utf-8");
   } catch (err) {
     alert("Download failed: " + (err && err.message ? err.message : String(err)));
   } finally {
@@ -1371,6 +1364,7 @@ async function renderPayload(app, batchId, resultId) {
         </div>
       </div>
       <dl class="kv" style="margin-top:1rem">
+        ${systemInfoHtml(payload)}
         <dt>job start</dt><dd class="mono">${escapeHtml(displayTs(payload.fio_start, payload.fio_start_unix, payload.hdb_start, payload.started_at))}</dd>
         <dt>job stop</dt><dd class="mono" title="${escapeHtml(displayTs(payload.fio_stop, payload.fio_stop_unix, payload.hdb_stop, payload.stopped_at))}">${escapeHtml(fmtRelativeTime(payload.fio_stop_unix ?? payload.stopped_at ?? meta.stopped_at))}</dd>
         <dt>Reported</dt><dd class="mono">${escapeHtml(displayTs(payload.reported_at, payload.reported_at_unix))}</dd>

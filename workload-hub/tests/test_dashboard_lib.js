@@ -58,6 +58,25 @@ describe("fmtInt / fmtBwExact", () => {
   });
 });
 
+describe("systemInfoHtml", () => {
+  it("shows CPU/RAM and OS/kernel from the payload", () => {
+    const html = lib.systemInfoHtml({
+      cpu_count: 4,
+      mem_total_kb: 8 * 1024 * 1024,
+      os_release: "Fedora <41>",
+      kernel_version: "6.11.0",
+    });
+    assert.match(html, /<dt>CPU \/ RAM<\/dt><dd>4 \/ 8\.00 GiB<\/dd>/);
+    assert.match(html, /<dt>OS \/ Kernel<\/dt><dd>Fedora &lt;41&gt; \/ 6\.11\.0<\/dd>/);
+  });
+
+  it("dashes missing fields and is empty when none are reported", () => {
+    assert.match(lib.systemInfoHtml({ cpu_count: 2 }), /<dd>2 \/ —<\/dd>/);
+    assert.equal(lib.systemInfoHtml({ record_type: "manifest" }), "");
+    assert.equal(lib.systemInfoHtml(null), "");
+  });
+});
+
 describe("jobMetricColumns", () => {
   it("enables only columns that have at least one value", () => {
     assert.deepEqual(
@@ -366,36 +385,33 @@ describe("utcDateDaysAgo", () => {
   });
 });
 
-describe("resultsExportPath", () => {
-  it("builds a batch-scoped export path", () => {
+describe("buildVmsCsv", () => {
+  it("writes the table columns without Status, with raw numbers and UTC times", () => {
+    const csv = lib.buildVmsCsv([
+      {
+        vm_name: "vm-1",
+        latest_job_type: "hammerdb",
+        latest_job_status: "ok",
+        latest_job_started_at: 0,
+        latest_job_stopped_at: 90,
+        latest_job_duration_s: 90,
+        latest_job_tpm: 45000,
+        latest_job_nopm: 19000,
+      },
+      { vm_name: "vm-2" },
+    ]);
     assert.equal(
-      lib.resultsExportPath("a1b2c3"),
-      "/v1/batches/a1b2c3/results?export=1&record_type=result"
+      csv,
+      "VM,Type,job start,job stop,Duration (s),TPM,NOPM\n" +
+        "vm-1,hammerdb,1970-01-01T00:00:00Z,1970-01-01T00:01:30Z,90,45000,19000\n" +
+        "vm-2,,,,,,\n"
     );
   });
 
-  it("adds the vm filter when given", () => {
-    assert.equal(
-      lib.resultsExportPath("a1b2c3", { vm: "vm-1" }),
-      "/v1/batches/a1b2c3/results?export=1&record_type=result&vm=vm-1"
-    );
-  });
-
-  it("honors a custom record_type and encodes the batch id", () => {
-    assert.equal(
-      lib.resultsExportPath("a b/c", { recordType: "error" }),
-      "/v1/batches/a%20b%2Fc/results?export=1&record_type=error"
-    );
-  });
-});
-
-describe("resultsExportFilename", () => {
-  it("names batch and vm scopes", () => {
-    assert.equal(lib.resultsExportFilename("a1b2c3"), "results-a1b2c3.ndjson");
-    assert.equal(
-      lib.resultsExportFilename("a1b2c3", "vm-1"),
-      "results-a1b2c3-vm-1.ndjson"
-    );
+  it("quotes commas and disarms formula-like error text", () => {
+    const csv = lib.buildVmsCsv([{ vm_name: "vm-1", latest_job_error_message: "=1+1,x" }]);
+    assert.match(csv, /,Error\n/);
+    assert.match(csv, /,"'=1\+1,x"\n/);
   });
 });
 

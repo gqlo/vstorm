@@ -514,7 +514,7 @@ Example: `10 created · 8 contacted · 8 VMI running · 2 workload running · 4 
 
 **VMs table:** paginated at **100 rows / page** (First / Prev / Next / Last). Same
 controls on Timestamps tables and the VM Cycles table when there are more than 100 rows.
-**Download results (JSON)** on this page saves every VM's result payloads in the batch as NDJSON (`GET …/results?export=1&record_type=result`).
+**Download results (CSV)** on this page saves the VMs table (every page, honouring **Failed only**) without the Status column, with raw numbers and UTC timestamps.
 
 | Column | Meaning |
 |--------|---------|
@@ -536,7 +536,7 @@ CSV column list).
 
 ### 3. Payload view
 
-- Highlighted summary (command, timing, exit code).
+- Highlighted summary (CPU/RAM, OS/kernel, command, timing, exit code).
 - Collapsible **`fio_group_reporting`**.
 - Full raw JSON (copy / download).
 - Same viewer for the vstorm batch payload from run detail.
