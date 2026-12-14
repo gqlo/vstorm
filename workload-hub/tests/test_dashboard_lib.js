@@ -30,6 +30,28 @@ describe("fmtTs", () => {
   });
 });
 
+describe("fmtInt / fmtBwExact", () => {
+  it("shows exact integers with thousands separators, never k/M", () => {
+    assert.equal(lib.fmtInt(18432), "18,432");
+    assert.equal(lib.fmtInt(45000), "45,000");
+    assert.equal(lib.fmtInt(999), "999");
+    assert.equal(lib.fmtInt(1234567), "1,234,567");
+  });
+
+  it("rounds fractions and handles missing values", () => {
+    assert.equal(lib.fmtInt(18431.6), "18,432");
+    assert.equal(lib.fmtInt(0), "0");
+    assert.equal(lib.fmtInt(null), "—");
+    assert.equal(lib.fmtInt(undefined), "—");
+    assert.equal(lib.fmtInt("abc"), "—");
+  });
+
+  it("fmtBwExact appends B/s without abbreviating", () => {
+    assert.equal(lib.fmtBwExact(45678901), "45,678,901 B/s");
+    assert.equal(lib.fmtBwExact(null), "—");
+  });
+});
+
 describe("fmtMemGiB", () => {
   it("converts MemTotal KiB to GiB", () => {
     assert.equal(lib.fmtMemGiB(1024 * 1024), "1.00 GiB");

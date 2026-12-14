@@ -33,6 +33,8 @@ const {
   displayTs,
   fmtNum,
   fmtBw,
+  fmtInt,
+  fmtBwExact,
   fmtMemGiB,
   jobMetricColumns,
   vmsJobColumns,
@@ -1213,10 +1215,10 @@ function vmRowHtml(batchId, v, cols) {
               <td class="mono">${escapeHtml(fmtTs(v.latest_job_started_at))}</td>
               <td class="mono" title="${escapeHtml(fmtTs(v.latest_job_stopped_at))}">${escapeHtml(fmtRelativeTime(v.latest_job_stopped_at))}</td>
               <td>${escapeHtml(v.latest_job_duration_s != null ? v.latest_job_duration_s + "s" : "—")}</td>
-              ${cols.iops ? `<td>${escapeHtml(fmtNum(v.latest_job_iops, 0))}</td>` : ""}
-              ${cols.bw ? `<td>${escapeHtml(fmtBw(v.latest_job_bw_bytes))}</td>` : ""}
-              ${cols.tpm ? `<td>${escapeHtml(fmtNum(v.latest_job_tpm, 0))}</td>` : ""}
-              ${cols.nopm ? `<td>${escapeHtml(fmtNum(v.latest_job_nopm, 0))}</td>` : ""}
+              ${cols.iops ? `<td>${escapeHtml(fmtInt(v.latest_job_iops))}</td>` : ""}
+              ${cols.bw ? `<td>${escapeHtml(fmtBwExact(v.latest_job_bw_bytes))}</td>` : ""}
+              ${cols.tpm ? `<td>${escapeHtml(fmtInt(v.latest_job_tpm))}</td>` : ""}
+              ${cols.nopm ? `<td>${escapeHtml(fmtInt(v.latest_job_nopm))}</td>` : ""}
               ${
                 cols.error
                   ? `<td class="muted">${escapeHtml(v.latest_job_error_message || "—")}</td>`

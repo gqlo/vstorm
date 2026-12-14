@@ -51,6 +51,18 @@
     return x.toFixed(digits);
   }
 
+  /** Exact integer with thousands separators (no k/M/G abbreviation), e.g. 18432 -> "18,432". */
+  function fmtInt(n) {
+    if (n == null || Number.isNaN(Number(n))) return "—";
+    return Math.round(Number(n)).toLocaleString("en-US");
+  }
+
+  /** Exact bytes/s (no abbreviation) for tables where the full value matters. */
+  function fmtBwExact(bps) {
+    if (bps == null) return "—";
+    return fmtInt(bps) + " B/s";
+  }
+
   function fmtBw(bps) {
     if (bps == null) return "—";
     return fmtNum(bps, 1) + " B/s";
@@ -686,6 +698,8 @@
     displayTs,
     fmtNum,
     fmtBw,
+    fmtInt,
+    fmtBwExact,
     fmtMemGiB,
     jobMetricColumns,
     vmsJobColumns,
