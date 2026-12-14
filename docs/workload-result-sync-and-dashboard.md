@@ -514,7 +514,7 @@ Example: `10 created · 8 contacted · 8 VMI running · 2 workload running · 4 
 
 **VMs table:** paginated at **100 rows / page** (First / Prev / Next / Last). Same
 controls on Timestamps tables and the VM Cycles table when there are more than 100 rows.
-**Download results (CSV)** on this page saves the VMs table (every page, honouring **Failed only**) without the Status column, with raw numbers and UTC timestamps.
+**Download results (CSV)** on this page saves the VMs table (every page, honouring **Failed only**) without the Status, job start and job stop columns, with raw numbers.
 
 | Column | Meaning |
 |--------|---------|

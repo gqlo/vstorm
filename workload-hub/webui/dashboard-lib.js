@@ -379,17 +379,14 @@
   }
 
   /**
-   * The run-detail VMs table as CSV, without the Status column. Numbers are raw
-   * and timestamps absolute UTC; optional columns follow the table's.
+   * The run-detail VMs table as CSV, without the Status, job start and job stop
+   * columns. Numbers are raw; optional columns follow the table's.
    */
   function buildVmsCsv(items) {
     const cols = vmsJobColumns(items);
-    const ts = (t) => (t == null ? "" : fmtTs(t));
     const columns = [
       ["VM", (v) => csvText(v.vm_name)],
       ["Type", (v) => csvText(v.latest_job_type)],
-      ["job start", (v) => csvEscape(ts(v.latest_job_started_at))],
-      ["job stop", (v) => csvEscape(ts(v.latest_job_stopped_at))],
       ["Duration (s)", (v) => csvEscape(v.latest_job_duration_s)],
       cols.iops && ["IOPS avg", (v) => csvEscape(v.latest_job_iops)],
       cols.bw && ["BW avg (B/s)", (v) => csvEscape(v.latest_job_bw_bytes)],

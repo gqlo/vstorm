@@ -347,7 +347,7 @@ describe("utcDateDaysAgo", () => {
 });
 
 describe("buildVmsCsv", () => {
-  it("writes the table columns without Status, with raw numbers and UTC times", () => {
+  it("writes the table columns without Status or job times, with raw numbers", () => {
     const csv = lib.buildVmsCsv([
       {
         vm_name: "vm-1",
@@ -363,9 +363,9 @@ describe("buildVmsCsv", () => {
     ]);
     assert.equal(
       csv,
-      "VM,Type,job start,job stop,Duration (s),TPM,NOPM\n" +
-        "vm-1,hammerdb,1970-01-01T00:00:00Z,1970-01-01T00:01:30Z,90,45000,19000\n" +
-        "vm-2,,,,,,\n"
+      "VM,Type,Duration (s),TPM,NOPM\n" +
+        "vm-1,hammerdb,90,45000,19000\n" +
+        "vm-2,,,,\n"
     );
   });
 
