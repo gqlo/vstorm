@@ -57,13 +57,13 @@
     return Math.round(Number(n)).toLocaleString("en-US");
   }
 
-  /** Exact bytes/s (no abbreviation or rounding) for tables where the full value matters. */
   /** Latency in milliseconds, one decimal, never abbreviated. */
   function fmtMs(ms) {
     if (ms == null || Number.isNaN(Number(ms))) return "—";
     return Number(ms).toFixed(1);
   }
 
+  /** Exact bytes/s (no abbreviation or rounding) for tables where the full value matters. */
   function fmtBwExact(bps) {
     if (bps == null || Number.isNaN(Number(bps))) return "—";
     return Number(bps).toLocaleString("en-US", { maximumFractionDigits: 20 }) + " B/s";
