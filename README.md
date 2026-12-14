@@ -133,6 +133,23 @@ vstorm --cores=4 --memory=8Gi \
   --env DIRTY_RATE_FRACTION=0.4 --vms=1
 ```
 
+### HammerDB (database OLTP)
+
+Needs an image with HammerDB and the database already installed. This example
+uses 4 virtual users and 20 warehouses (1:5) per VM:
+
+```bash
+vstorm --batch-id=mem-tiering-proj --basename=tlb-2 \
+  --dv-url=http://storage.scalelab.redhat.com/lee/vm-images/rhel9-hammerdb.qcow2 \
+  --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+  --env HDB_VU=4 --env HDB_WAREHOUSES=20 \
+  --data-disk-size=50Gi --cores=4 --memory=8Gi --vms=3
+```
+
+**Pass `--batch-id` to keep all VMs in one batch**; without it, every run creates
+a new batch. To add a group, reuse the ID with a new `--basename`. See
+[several VM groups in one batch](docs/cloud-init-hammerdb-workload.md#example-several-vm-groups-in-one-batch).
+
 ### Combined examples (UDN / Service)
 
 ```bash
