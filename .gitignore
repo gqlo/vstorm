@@ -14,3 +14,5 @@ cluster-tools/node-drain-reboot/mcp-reboot-watch.kubeconfig
 __pycache__/
 *.pyc
 *.pyo
+# VM disk exports from cluster-tools/vm/vm-export
+*.qcow2
