@@ -67,7 +67,9 @@ MOCKEOF
     cat > "$_HDB_MOCK_BIN/mysql" << 'MOCKEOF'
 #!/bin/bash
 echo "MOCK mysql $*"
-cat
+# Like the real client, read SQL from stdin only without -e; otherwise the
+# script's `mysql -e "SELECT 1"` probe blocks on whatever stdin bats inherited.
+[[ " $* " == *" -e "* ]] || cat
 exit "${HDB_MOCK_MYSQL_EXIT:-0}"
 MOCKEOF
     printf '#!/bin/bash\necho "MOCK mysql_install_db $*"\nexit "${HDB_MOCK_INSTALLDB_EXIT:-0}"\n' \
