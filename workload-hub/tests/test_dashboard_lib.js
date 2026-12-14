@@ -150,6 +150,39 @@ describe("vmsJobColumns", () => {
   });
 });
 
+describe("vmsPagePath", () => {
+  it("asks for the latest job stop first", () => {
+    assert.equal(
+      lib.vmsPagePath("a b", { limit: 100, offset: 0, failedOnly: false, snapshot: null }),
+      "/v1/batches/a%20b/vms?limit=100&offset=0&sort=job_stop&order=desc"
+    );
+  });
+
+  it("adds the failed filter and the snapshot, including snapshot 0", () => {
+    const path = lib.vmsPagePath("b1", { limit: 100, offset: 100, failedOnly: true, snapshot: 0 });
+    assert.match(path, /&sort=job_stop&order=desc&failed_only=1&snapshot=0$/);
+  });
+});
+
+describe("payloadSummaryHtml", () => {
+  it("shows status and error but no TPM, NOPM or latency", () => {
+    const html = lib.payloadSummaryHtml(
+      {
+        hdb_rc: 1,
+        status: "error",
+        error_message: "<boom>",
+        tpm: 161047,
+        nopm: 70006,
+        hammerdb_report: { latency: { NEWORD: { p50_ms: 1, p95_ms: 2, p99_ms: 5 } } },
+      },
+      {}
+    );
+    assert.match(html, /<dt>Exit \/ status<\/dt><dd>1 /);
+    assert.match(html, /<dt>Error<\/dt><dd>&lt;boom&gt;<\/dd>/);
+    assert.doesNotMatch(html, /TPM|NOPM|NEWORD|p95/);
+  });
+});
+
 describe("vmsTheadHtml / vmsColumnCount", () => {
   it("includes only the headers for enabled columns, after the 7 fixed ones", () => {
     const cols = { iops: false, bw: false, tpm: true, nopm: true,

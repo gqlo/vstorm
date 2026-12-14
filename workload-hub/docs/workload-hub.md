@@ -131,7 +131,7 @@ inspection and full `GET /v1/batches/<id>` (timestamps / “View manifest”).
 | `POST` | `/v1/results` | Ingest one JSON record |
 | `GET` | `/v1/batches` | Filtered batch list + facets |
 | `GET` | `/v1/batches/<id>?view=summary\|full` | Batch detail (`summary` = light; default `full`) |
-| `GET` | `/v1/batches/<id>/vms?limit=&offset=&sort=&order=` | Paginated VM rows; `sort=job_stop&order=desc` (used by the run page) lists the latest job stop first |
+| `GET` | `/v1/batches/<id>/vms?limit=&offset=&sort=&order=` | Paginated VM rows; `sort=job_stop&order=desc` (used by the run page) lists the latest job stop first. Pass the returned `snapshot` back as `snapshot=` so later pages ignore results received since |
 | `GET` | `/v1/batches/<id>/vms/<vm>` | One VM + cycles |
 | `GET`/`PUT` | `/v1/batches/<id>/vms/<vm>/policy` | Per-VM policy |
 | `PUT` | `/v1/batches/<id>/policy` | Fan-out policy |

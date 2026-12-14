@@ -179,6 +179,31 @@
             </tr>`;
   }
 
+  /**
+   * API path for one page of the run-detail VMs table, latest job stop first.
+   * `snapshot` comes from the page 1 response and keeps later pages stable.
+   */
+  function vmsPagePath(batchId, { limit, offset, failedOnly, snapshot }) {
+    return `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=${limit}&offset=${offset}&sort=job_stop&order=desc${
+      failedOnly ? "&failed_only=1" : ""
+    }${snapshot != null ? `&snapshot=${encodeURIComponent(snapshot)}` : ""}`;
+  }
+
+  /** Entries of the payload view's summary list. */
+  function payloadSummaryHtml(payload, meta) {
+    const rc = payload.rc ?? payload.hdb_rc ?? payload.fio_rc;
+    const command = Array.isArray(payload.fio_command)
+      ? payload.fio_command.join(" ")
+      : (payload.cmdline || []).join?.(" ") || "—";
+    return `${systemInfoHtml(payload)}
+        <dt>job start</dt><dd class="mono">${escapeHtml(displayTs(payload.fio_start, payload.fio_start_unix, payload.hdb_start, payload.started_at))}</dd>
+        <dt>job stop</dt><dd class="mono" title="${escapeHtml(displayTs(payload.fio_stop, payload.fio_stop_unix, payload.hdb_stop, payload.stopped_at))}">${escapeHtml(fmtRelativeTime(payload.fio_stop_unix ?? payload.stopped_at ?? meta.stopped_at))}</dd>
+        <dt>Reported</dt><dd class="mono">${escapeHtml(displayTs(payload.reported_at, payload.reported_at_unix))}</dd>
+        <dt>Command</dt><dd class="mono">${escapeHtml(command)}</dd>
+        <dt>Exit / status</dt><dd>${escapeHtml(String(rc ?? "—"))} ${statusBadge(payload.status, rc)}</dd>
+        ${payload.error_message ? `<dt>Error</dt><dd>${escapeHtml(payload.error_message)}</dd>` : ""}`;
+  }
+
   /** Total column count for the run-detail VMs table (7 fixed + optional ones). */
   function vmsColumnCount(cols) {
     return 7 + Object.values(cols).filter(Boolean).length;
@@ -748,6 +773,8 @@
     vmsJobColumns,
     vmsTheadHtml,
     vmRowHtml,
+    vmsPagePath,
+    payloadSummaryHtml,
     vmsColumnCount,
     summarizeBatchList,
     summarizeWorkload,

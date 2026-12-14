@@ -27,12 +27,13 @@ const DEFAULT_API_BASE =
 const {
   escapeHtml,
   fmtTs,
-  displayTs,
   fmtInt,
   workloadLatencyStatsHtml,
   vmsJobColumns,
   vmsTheadHtml,
   vmRowHtml,
+  vmsPagePath,
+  payloadSummaryHtml,
   vmsColumnCount,
   summarizeBatchList,
   summarizeWorkload,
@@ -40,8 +41,6 @@ const {
   utcDateDaysAgo,
   buildVmsCsv,
   parseRoute,
-  statusBadge,
-  systemInfoHtml,
   durationSeconds,
   csvEscape,
   buildCrossBatchTimestampsCsv,
@@ -1204,6 +1203,7 @@ async function bindServerVmPager(batchId) {
   let current = 1;
   let inflight = 0;
   let colspan = 7;
+  let snapshot = null;
 
   const paint = async (nextPage, { scroll } = {}) => {
     const page = Math.max(1, nextPage || 1);
@@ -1216,11 +1216,13 @@ async function bindServerVmPager(batchId) {
     if (empty) empty.style.display = "none";
     tbody.innerHTML = `<tr><td colspan="${colspan}" class="muted">Loading…</td></tr>`;
     try {
-      const failedOnlyQs = failedOnlyChk && failedOnlyChk.checked ? "&failed_only=1" : "";
+      const failedOnly = Boolean(failedOnlyChk && failedOnlyChk.checked);
+      // Page 1 takes a fresh snapshot; the other pages reuse it.
       const data = await api(
-        `/v1/batches/${encodeURIComponent(batchId)}/vms?limit=${limit}&offset=${offset}&sort=job_stop&order=desc${failedOnlyQs}`
+        vmsPagePath(batchId, { limit, offset, failedOnly, snapshot: page > 1 ? snapshot : null })
       );
       if (req !== inflight) return;
+      snapshot = data.snapshot;
       const items = data.items || [];
       const total = Number(data.total || 0);
       current = page;
@@ -1233,7 +1235,7 @@ async function bindServerVmPager(batchId) {
           p.hidden = true;
         });
         if (empty) {
-          empty.textContent = failedOnlyQs ? "No failed VMs." : "No VMs listed yet.";
+          empty.textContent = failedOnly ? "No failed VMs." : "No VMs listed yet.";
           empty.style.display = "";
         }
         return;
@@ -1367,19 +1369,7 @@ async function renderPayload(app, batchId, resultId) {
         </div>
       </div>
       <dl class="kv" style="margin-top:1rem">
-        ${systemInfoHtml(payload)}
-        <dt>job start</dt><dd class="mono">${escapeHtml(displayTs(payload.fio_start, payload.fio_start_unix, payload.hdb_start, payload.started_at))}</dd>
-        <dt>job stop</dt><dd class="mono" title="${escapeHtml(displayTs(payload.fio_stop, payload.fio_stop_unix, payload.hdb_stop, payload.stopped_at))}">${escapeHtml(fmtRelativeTime(payload.fio_stop_unix ?? payload.stopped_at ?? meta.stopped_at))}</dd>
-        <dt>Reported</dt><dd class="mono">${escapeHtml(displayTs(payload.reported_at, payload.reported_at_unix))}</dd>
-        <dt>Command</dt><dd class="mono">${escapeHtml(
-          Array.isArray(payload.fio_command) ? payload.fio_command.join(" ") : (payload.cmdline || []).join?.(" ") || "—"
-        )}</dd>
-        <dt>Exit / status</dt><dd>${escapeHtml(String(payload.rc ?? payload.hdb_rc ?? payload.fio_rc ?? "—"))} ${statusBadge(payload.status, payload.rc ?? payload.hdb_rc ?? payload.fio_rc)}</dd>
-        ${
-          payload.error_message
-            ? `<dt>Error</dt><dd>${escapeHtml(payload.error_message)}</dd>`
-            : ""
-        }
+        ${payloadSummaryHtml(payload, meta)}
       </dl>
     </div>
     ${
