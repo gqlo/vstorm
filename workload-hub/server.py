@@ -129,6 +129,23 @@ def _merge_basename_subtotals(
     return merged_basename, merged_total_vms, merged_namespaces, json.dumps(subtotals)
 
 
+def _payload_run_meta_json(bp: dict[str, Any] | None) -> str | None:
+    """Per-run vstorm settings of a manifest (what differs between vstorm runs
+    that reuse a batch_id), as a JSON object string; None when it has none."""
+    if not bp:
+        return None
+    meta: dict[str, Any] = {}
+    cmdline = bp.get("cmdline")
+    if isinstance(cmdline, list) and cmdline:
+        meta["cmdline"] = [str(a) for a in cmdline]
+    for key in ("storage_class", "volume_mode"):
+        if bp.get(key):
+            meta[key] = str(bp[key])
+    if isinstance(bp.get("guest_env"), dict) and bp["guest_env"]:
+        meta["guest_env"] = bp["guest_env"]
+    return json.dumps(meta) if meta else None
+
+
 def _payload_api_server(bp: dict[str, Any] | None) -> str | None:
     if not bp:
         return None
@@ -532,6 +549,7 @@ class Store:
                     data_pvc_created_at INTEGER,
                     data_pvc_bound_at INTEGER,
                     ssh_ready_at INTEGER,
+                    run_meta_json TEXT,
                     PRIMARY KEY (batch_id, vm_name)
                 );
                 CREATE INDEX IF NOT EXISTS idx_batch_vms_batch ON batch_vms(batch_id, vm_name);
@@ -568,6 +586,15 @@ class Store:
             self._conn.execute("ALTER TABLE results ADD COLUMN os_release TEXT")
         if "kernel_version" not in cols:
             self._conn.execute("ALTER TABLE results ADD COLUMN kernel_version TEXT")
+        vm_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(batch_vms)")}
+        if "run_meta_json" not in vm_cols:
+            if "cmdline_json" in vm_cols:
+                # Same column, widened from the cmdline alone to all per-run settings.
+                self._conn.execute(
+                    "ALTER TABLE batch_vms RENAME COLUMN cmdline_json TO run_meta_json"
+                )
+            else:
+                self._conn.execute("ALTER TABLE batch_vms ADD COLUMN run_meta_json TEXT")
         batch_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(batches)")}
         # List-view metadata (avoid loading full manifest JSON on GET /v1/batches).
         if "api_server" not in batch_cols:
@@ -631,6 +658,33 @@ class Store:
             self._recount_all_error_counts()
             self._conn.execute("PRAGMA user_version = 1")
             self._conn.commit()
+        # One-time (user_version 1 -> 2): tag VMs with their manifest's run settings.
+        # Tracked apart from the column's existence so a startup interrupted after
+        # the ALTER retries the backfill; it only fills VMs still untagged.
+        if int(self._conn.execute("PRAGMA user_version").fetchone()[0]) < 2:
+            self._backfill_vm_run_meta()
+            self._conn.execute("PRAGMA user_version = 2")
+            self._conn.commit()
+
+    def _backfill_vm_run_meta(self) -> None:
+        """Tag each batch's VMs with the run settings of its surviving manifest.
+
+        Only the latest manifest per batch is kept, so VMs created by earlier
+        vstorm runs of a reused batch_id keep no settings (not recoverable).
+        """
+        for brow in self._conn.execute(
+            "SELECT batch_id, batch_result_id FROM batches WHERE batch_result_id IS NOT NULL"
+        ).fetchall():
+            bp = self._load_result_payload(brow["batch_result_id"])
+            run_meta = _payload_run_meta_json(bp)
+            if not run_meta or not isinstance(bp.get("vms"), list):
+                continue
+            names = [str(e).partition("/")[2] or str(e) for e in bp["vms"]]
+            self._conn.executemany(
+                "UPDATE batch_vms SET run_meta_json = ?"
+                " WHERE batch_id = ? AND vm_name = ? AND run_meta_json IS NULL",
+                [(run_meta, brow["batch_id"], n) for n in names],
+            )
 
     def _backfill_results_metrics_json(self) -> None:
         """Populate metrics_json for pre-existing rows from the legacy fio columns.
@@ -2227,7 +2281,22 @@ class Store:
             payload, "dv_bound_at"
         )
         batch_ssh = _payload_unix(payload, "ssh_ready_at")
+        run_meta_json = _payload_run_meta_json(payload)
 
+        listed = set(named)
+        # VMs this run found already existing were not recreated: their stored
+        # creation settings stay, not this invocation's.
+        skipped = (
+            {str(e).partition("/")[2] or str(e) for e in payload["skipped_vms"]}
+            if isinstance(payload.get("skipped_vms"), list)
+            else set()
+        )
+        kept_meta = {
+            r["vm_name"]: r["run_meta_json"]
+            for r in self._conn.execute(
+                "SELECT vm_name, run_meta_json FROM batch_vms WHERE batch_id = ?", (batch_id,)
+            )
+        }
         # Include map-only names (inventory missing) so timings stay queryable.
         for name in (
             set(vm_dv_map)
@@ -2256,6 +2325,10 @@ class Store:
                     vm_data_pvc_map.get(name),
                     vm_data_pvc_bound_map.get(name),
                     vm_ssh_ready_map.get(name, batch_ssh),
+                    # Only VMs this run created get its settings; others keep theirs.
+                    run_meta_json
+                    if name in listed and name not in skipped
+                    else kept_meta.get(name),
                 )
             )
         if rows:
@@ -2265,8 +2338,8 @@ class Store:
                     batch_id, vm_name, namespace,
                     dv_created_at, dv_ready_at, pvc_created_at, pvc_bound_at,
                     data_dv_created_at, data_dv_ready_at, data_pvc_created_at, data_pvc_bound_at,
-                    ssh_ready_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ssh_ready_at, run_meta_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )
@@ -2322,7 +2395,7 @@ class Store:
         WITH latest_job AS (
             SELECT
                 COALESCE(vm_name, hostname) AS vm_key,
-                workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
+                result_id, workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
                 iops, bw_bytes, error_message,
                 ROW_NUMBER() OVER (
                     PARTITION BY COALESCE(vm_name, hostname)
@@ -2450,6 +2523,7 @@ class Store:
                 f"""
                 {self._LATEST_JOB_CTE}
                 SELECT b.*,
+                       lj.result_id AS lj_result_id,
                        lj.workload_kind AS lj_workload_kind,
                        lj.status AS lj_status,
                        lj.rc AS lj_rc,
@@ -2495,6 +2569,7 @@ class Store:
                     "data_pvc_bound_at_unix": r["data_pvc_bound_at"],
                     "ssh_ready_at_unix": r["ssh_ready_at"],
                     "boot_timestamp_unix": boots.get(name),
+                    "latest_job_result_id": r["lj_result_id"],
                     "latest_job_type": r["lj_workload_kind"],
                     "latest_job_status": r["lj_status"],
                     "latest_job_rc": lj_rc,
@@ -3074,6 +3149,7 @@ class Store:
                 "cycles": cycles,
                 "cycle_count": len(cycles),
                 "policy": policy,
+                "vstorm_run": self._vm_run_settings(batch_id, vm_name),
             }
 
     def list_results(
@@ -3120,6 +3196,24 @@ class Store:
             ).fetchall()
             return {"total": total, "limit": limit, "offset": offset, "items": [dict(r) for r in rows]}
 
+    def _vm_run_settings(self, batch_id: str, vm_name: str | None) -> dict[str, Any] | None:
+        """Namespace plus the vstorm run settings stored for this VM (caller holds
+        the lock); None when the VM is not in the batch index."""
+        if not vm_name:
+            return None
+        vrow = self._conn.execute(
+            "SELECT namespace, run_meta_json FROM batch_vms WHERE batch_id = ? AND vm_name = ?",
+            (batch_id, vm_name),
+        ).fetchone()
+        if not vrow:
+            return None
+        run: dict[str, Any] = {"namespace": vrow["namespace"]}
+        if vrow["run_meta_json"]:
+            loaded = json.loads(vrow["run_meta_json"])
+            # Rows stored before the column held all settings are a bare cmdline list.
+            run.update(loaded if isinstance(loaded, dict) else {"cmdline": loaded})
+        return run
+
     def get_result(self, batch_id: str, result_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
@@ -3130,7 +3224,8 @@ class Store:
                 return None
             payload = self._load_result_payload(result_id)
             meta = dict(row)
-            return {"meta": meta, "payload": payload}
+            vstorm_run = self._vm_run_settings(batch_id, meta.get("vm_name"))
+            return {"meta": meta, "payload": payload, "vstorm_run": vstorm_run}
 
     def _result_filter_clauses(
         self,

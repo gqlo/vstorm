@@ -40,7 +40,7 @@ Dashboard is browse-first (batches → VMs → results → payload). No run-once
 - Pushing commands **into** the guest (no inbound HTTP/SSH/`virtctl` required)
 - Time-based fio as the only job definition (`FIO_TIME_BASED=1` remains supported as job length)
 - Embedding raw vstorm stdout into every guest result payload
-- Grafana / Prometheus wiring for guest workload JSON (CNV/descheduler dashboards: [`ocp-lab/templates/dashboard/json/`](../../ocp-lab/templates/dashboard/json/); provision via [`cluster-tools/grafana/provision-grafana-dashboards.sh`](../cluster-tools/grafana/provision-grafana-dashboards.sh))
+- Grafana / Prometheus wiring for guest workload JSON (CNV/descheduler dashboards: `ocp-lab/templates/dashboard/json/` (sibling `ocp-lab` checkout); provision via [`cluster-tools/grafana/provision-grafana-dashboards.sh`](../cluster-tools/grafana/provision-grafana-dashboards.sh))
 - Host-side harvest of guest journals via `virtctl` / `cluster-tools/vm/log-vm`
 - Multi-user RBAC or multi-tenant isolation
 - TLS / HTTPS for the collector (v1 is plain **HTTP** on a trusted/lab network)
@@ -510,7 +510,7 @@ Example: `10 created · 8 contacted · 8 VMI running · 2 workload running · 4 
 
 **Batch-wide controls:** not shown in the UI. Set `WORKLOAD_RUN_MODE` at create, or call `POST /v1/batches/{id}/policy` from a script if needed.
 
-**vstorm metadata panel:** API server, worker/master node counts, `oc version`, namespaces, cmdline, **guest_env (FIO launch params)**, storage — from `record_type: "manifest"`. Button: **View manifest**. Archive / Delete. (Notes/label are set via `PATCH /v1/batches/{id}`; not shown in this panel.)
+**Cluster info panel:** API server, worker/master node counts and `oc version` — from `record_type: "manifest"`. Namespace, storage, cmdline and guest env are per VM and shown on each VM's page. Button: **View manifest**. Archive / Delete. (Notes/label are set via `PATCH /v1/batches/{id}`; not shown in this panel.)
 
 **VMs table:** paginated at **100 rows / page** (First / Prev / Next / Last). Same
 controls on Timestamps tables and the VM Cycles table when there are more than 100 rows.

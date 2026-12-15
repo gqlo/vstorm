@@ -239,8 +239,7 @@ vstorm --vm-template=my-containerdisk-vm.yaml --cores=4 --memory=8Gi --vms=5
 
 Start from a copy of the relevant built-in in `templates/` and modify `spec.domain`. Keep the
 `{VM_CPU_CORES}`, `{VM_MEMORY}`, and other `{PLACEHOLDER}` lines so that `--cores`, `--memory`,
-and other flags still apply. See [docs/custom_template_support.md](docs/custom_template_support.md)
-for the full placeholder reference and design notes.
+and other flags still apply.
 
 VM and related YAML templates ship in the `templates/` directory next to the `vstorm` script; each resource type is picked by **content** (`kind:` and structure), not by filename.
 

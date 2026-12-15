@@ -183,6 +183,79 @@ describe("payloadSummaryHtml", () => {
   });
 });
 
+describe("vstormRunHtml / payloadSummaryHtml", () => {
+  const run = {
+    namespace: "ns-1",
+    storage_class: "sc",
+    volume_mode: "Block",
+    cmdline: ["vstorm", "--env", "A=<1>"],
+    guest_env: { HDB_VU: "4", RESULT_SERVER_URL: "http://x" },
+  };
+
+  it("lists namespace, storage, cmdline and guest env for the VM's run, escaped", () => {
+    const html = lib.payloadSummaryHtml({}, {}, run);
+    assert.match(html, /<dt>Namespace<\/dt><dd class="mono">ns-1<\/dd>/);
+    assert.match(html, /<dt>Storage<\/dt><dd class="mono">sc \/ Block<\/dd>/);
+    assert.match(html, /<dt>vstorm cmdline<\/dt><dd[^>]*>vstorm --env A=&lt;1&gt;<\/dd>/);
+    assert.match(html, /<dt>guest env<\/dt><dd[^>]*>RESULT_SERVER_URL=http:\/\/x\nHDB_VU=4<\/dd>/);
+  });
+
+  it("adds nothing when no run settings were recorded", () => {
+    for (const empty of [null, undefined, {}, { cmdline: [], guest_env: {} }]) {
+      assert.equal(lib.vstormRunHtml(empty), "");
+    }
+    assert.doesNotMatch(lib.payloadSummaryHtml({}, {}, null), /vstorm cmdline|Namespace|guest env/);
+  });
+});
+
+describe("vmIdentityHtml / vmJobsRowsHtml", () => {
+  it("lists the VM's sizing and OS, escaped, skipping unknown fields", () => {
+    const html = lib.vmIdentityHtml({ hostname: "h<1>", cpu_count: 4, mem_total_kb: 8388608 });
+    assert.match(html, /<dt>Hostname<\/dt><dd class="mono">h&lt;1&gt;<\/dd>/);
+    assert.match(html, /<dt>vCPUs<\/dt><dd class="mono">4<\/dd>/);
+    assert.match(html, /<dt>Memory<\/dt><dd class="mono">8.0 GiB<\/dd>/);
+    assert.doesNotMatch(html, /OS|Kernel/);
+    assert.equal(lib.vmIdentityHtml(null), "");
+  });
+
+  it("renders one row per job linking to its payload", () => {
+    const html = lib.vmJobsRowsHtml("b 1", [
+      { result_id: "r1", workload_kind: "hammerdb", status: "ok", rc: 0, duration_s: 30, tpm: 100, nopm: 40 },
+      { result_id: "r2", record_type: "error", status: "hammerdb_error", rc: 1 },
+    ]);
+    assert.equal((html.match(/<tr /g) || []).length, 2);
+    assert.match(html, /data-href="#\/runs\/b%201\/payload\/r1"/);
+    assert.match(html, /<td>30s<\/td>/);
+    assert.match(html, /hammerdb_error/);
+    assert.equal(lib.vmJobsRowsHtml("b", []), "");
+  });
+});
+
+describe("vmDetailsHtml", () => {
+  const identity = { hostname: "h1", cpu_count: 4, os_release: "RHEL" };
+  const run = { namespace: "ns", cmdline: ["vstorm", "--vms=2"], guest_env: { A: "1" } };
+
+  it("puts the vstorm cmdline right after the hostname", () => {
+    const labels = [...lib.vmDetailsHtml(identity, run).matchAll(/<dt>([^<]+)<\/dt>/g)].map((m) => m[1]);
+    assert.deepEqual(labels, ["Hostname", "vstorm cmdline", "vCPUs", "OS", "Namespace", "guest env"]);
+  });
+
+  it("still shows the cmdline first when there is no hostname, and works without a run", () => {
+    const labels = [...lib.vmDetailsHtml({ cpu_count: 2 }, run).matchAll(/<dt>([^<]+)<\/dt>/g)].map((m) => m[1]);
+    assert.deepEqual(labels.slice(0, 2), ["vstorm cmdline", "vCPUs"]);
+    assert.match(lib.vmDetailsHtml(identity, null), /<dt>Hostname<\/dt>/);
+    assert.equal(lib.vmDetailsHtml(null, null), "");
+  });
+});
+
+describe("formatGuestEnv", () => {
+  it("puts known knobs first, sorts the rest, skips blanks", () => {
+    assert.equal(lib.formatGuestEnv({ B: "2", A: "1", FIO_BS: "4k", E: "" }), "FIO_BS=4k\nA=1\nB=2");
+    assert.equal(lib.formatGuestEnv({}), "—");
+    assert.equal(lib.formatGuestEnv(null), "—");
+  });
+});
+
 describe("vmsTheadHtml / vmsColumnCount", () => {
   it("includes only the headers for enabled columns, after the 8 fixed ones", () => {
     const cols = { iops: false, bw: false, tpm: true, nopm: true,
@@ -212,6 +285,7 @@ describe("vmRowHtml", () => {
  p99: false, error: false };
   const vm = {
     vm_name: "vm-1",
+    latest_job_result_id: "r 1",
     latest_job_type: "fio",
     latest_job_status: "ok",
     latest_job_iops: 1111,
@@ -226,7 +300,9 @@ describe("vmRowHtml", () => {
       html,
       /<td>1,111<\/td>\s*<td>2,222 B\/s<\/td>\s*<td>3,333<\/td>\s*<td>4,444<\/td>/
     );
-    assert.match(html, /href="#\/runs\/b1\/vms\/vm-1">Payload</);
+    assert.doesNotMatch(html, />Details</);
+    assert.doesNotMatch(lib.vmRowHtml("b1", { ...vm, latest_job_result_id: null }, cols), />Payload</);
+    assert.match(html, /<a href="#\/runs\/b1\/payload\/r%201">Payload<\/a>/);
   });
 
   it("renders a select checkbox keyed by VM name, and a select-all header", () => {
@@ -234,9 +310,11 @@ describe("vmRowHtml", () => {
     assert.match(lib.vmsTheadHtml(cols), /id="vm-check-all"/);
   });
 
-  it("has no link before any job reports", () => {
+  it("links to the VM page before any job reports, but has no payload link", () => {
     const html = lib.vmRowHtml("b1", { vm_name: "vm-2" }, cols);
-    assert.doesNotMatch(html, /href=|clickable/);
+    assert.match(html, /class="clickable" data-href="#\/runs\/b1\/vms\/vm-2"/);
+    assert.match(html, /<a href="#\/runs\/b1\/vms\/vm-2">vm-2<\/a>/);
+    assert.doesNotMatch(html, /\/payload\/|>Payload</);
   });
 });
 

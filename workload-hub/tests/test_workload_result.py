@@ -847,6 +847,222 @@ class TestStoreIngest(unittest.TestCase):
         ).fetchone()["c"]
         self.assertEqual(count, 2)
 
+    def test_get_result_returns_each_vms_own_vstorm_cmdline(self) -> None:
+        # A batch_id reused across vstorm runs keeps only the latest manifest, so
+        # each VM's cmdline must be stored per VM when its manifest arrives.
+        for base, cmd in (
+            ("a", ["vstorm", "--env", "HDB_PG_SHARED_BUFFERS=2GB"]),
+            ("b", ["vstorm", "--env", "HDB_PG_SHARED_BUFFERS=4GB"]),
+        ):
+            self.store.ingest(
+                {
+                    "schema_version": 1,
+                    "record_type": "manifest",
+                    "source": "vstorm",
+                    "batch_id": "cmd1",
+                    "basename": base,
+                    "total_vms": 1,
+                    "vms": [f"ns1/{base}-vm"],
+                    "cmdline": cmd,
+                    "storage_class": f"sc-{base}",
+                    "volume_mode": "Block",
+                    "guest_env": {"HDB_VU": base},
+                    "reported_at": "2026-07-22T05:50:00Z",
+                    "started_at": "2026-07-22T05:48:00Z",
+                }
+            )
+        rids = {}
+        for base in ("a", "b"):
+            rec = self.store.ingest(
+                {
+                    "schema_version": 1,
+                    "record_type": "result",
+                    "source": "guest",
+                    "workload_kind": "hammerdb",
+                    "batch_id": "cmd1",
+                    "vm_name": f"{base}-vm",
+                    "hostname": f"{base}-vm",
+                    "status": "ok",
+                    "reported_at": "2026-07-22T06:00:00Z",
+                }
+            )
+            rids[base] = rec["result_id"]
+        got_a = self.store.get_result("cmd1", rids["a"])
+        got_b = self.store.get_result("cmd1", rids["b"])
+        self.assertEqual(got_a["vstorm_run"]["cmdline"][-1], "HDB_PG_SHARED_BUFFERS=2GB")
+        self.assertEqual(got_b["vstorm_run"]["cmdline"][-1], "HDB_PG_SHARED_BUFFERS=4GB")
+        self.assertEqual(got_a["vstorm_run"]["storage_class"], "sc-a")
+        self.assertEqual(got_b["vstorm_run"]["storage_class"], "sc-b")
+        self.assertEqual(got_a["vstorm_run"]["volume_mode"], "Block")
+        self.assertEqual(got_a["vstorm_run"]["guest_env"], {"HDB_VU": "a"})
+        self.assertEqual(got_b["vstorm_run"]["guest_env"], {"HDB_VU": "b"})
+        self.assertEqual(got_a["vstorm_run"]["namespace"], "ns1")
+
+    def test_backfill_vm_run_meta_tags_vms_of_the_surviving_manifest(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "cmd3",
+                "basename": "x",
+                "total_vms": 1,
+                "vms": ["ns1/x-vm"],
+                "cmdline": ["vstorm", "--vms=1"],
+                "reported_at": "2026-07-22T05:50:00Z",
+                "started_at": "2026-07-22T05:48:00Z",
+            }
+        )
+        self.store._conn.execute("UPDATE batch_vms SET run_meta_json = NULL")
+        self.store._backfill_vm_run_meta()
+        row = self.store._conn.execute(
+            "SELECT run_meta_json FROM batch_vms WHERE batch_id = 'cmd3' AND vm_name = 'x-vm'"
+        ).fetchone()
+        self.assertEqual(json.loads(row["run_meta_json"])["cmdline"], ["vstorm", "--vms=1"])
+
+    def test_skipped_existing_vms_keep_their_stored_run_meta(self) -> None:
+        base = {
+            "schema_version": 1,
+            "record_type": "manifest",
+            "source": "vstorm",
+            "batch_id": "cmd6",
+            "basename": "k",
+            "total_vms": 2,
+            "vms": ["ns1/k-1", "ns1/k-2"],
+            "reported_at": "2026-07-22T05:50:00Z",
+            "started_at": "2026-07-22T05:48:00Z",
+        }
+        self.store.ingest({**base, "cmdline": ["vstorm", "--first"]})
+        self.store.ingest(
+            {
+                **base,
+                "vms": ["ns1/k-1", "ns1/k-2", "ns1/k-3"],
+                "skipped_vms": ["ns1/k-1", "ns1/k-2"],
+                "cmdline": ["vstorm", "--second"],
+            }
+        )
+        got = {
+            r["vm_name"]: json.loads(r["run_meta_json"])["cmdline"][-1]
+            for r in self.store._conn.execute(
+                "SELECT vm_name, run_meta_json FROM batch_vms WHERE batch_id = 'cmd6'"
+            )
+        }
+        self.assertEqual(got, {"k-1": "--first", "k-2": "--first", "k-3": "--second"})
+
+    def test_map_only_vms_keep_their_stored_run_meta(self) -> None:
+        base = {
+            "schema_version": 1,
+            "record_type": "manifest",
+            "source": "vstorm",
+            "batch_id": "cmd8",
+            "basename": "m",
+            "total_vms": 1,
+            "reported_at": "2026-07-22T05:50:00Z",
+            "started_at": "2026-07-22T05:48:00Z",
+        }
+        self.store.ingest({**base, "vms": ["ns1/m-1"], "cmdline": ["vstorm", "--first"]})
+        self.store.ingest(
+            {
+                **base,
+                "vms": ["ns1/m-2"],
+                "vm_dv_created": {"m-1": 1784699280},
+                "cmdline": ["vstorm", "--second"],
+            }
+        )
+        row = self.store._conn.execute(
+            "SELECT run_meta_json FROM batch_vms WHERE batch_id = 'cmd8' AND vm_name = 'm-1'"
+        ).fetchone()
+        self.assertEqual(json.loads(row["run_meta_json"])["cmdline"], ["vstorm", "--first"])
+
+    def test_run_meta_backfill_retries_after_interrupted_migration(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "cmd7",
+                "basename": "r",
+                "total_vms": 1,
+                "vms": ["ns1/r-1"],
+                "cmdline": ["vstorm", "--vms=1"],
+                "reported_at": "2026-07-22T05:50:00Z",
+                "started_at": "2026-07-22T05:48:00Z",
+            }
+        )
+        # Column exists (ALTER done) but the backfill never finished.
+        self.store._conn.execute("UPDATE batch_vms SET run_meta_json = NULL")
+        self.store._conn.execute("PRAGMA user_version = 1")
+        self.store._conn.commit()
+        self.store.close()
+        store2 = wr.Store(Path(self._td.name))
+        try:
+            row = store2._conn.execute(
+                "SELECT run_meta_json FROM batch_vms WHERE vm_name = 'r-1'"
+            ).fetchone()
+            self.assertEqual(json.loads(row["run_meta_json"])["cmdline"], ["vstorm", "--vms=1"])
+        finally:
+            store2.close()
+
+    def test_get_result_reads_legacy_bare_cmdline_list(self) -> None:
+        rec = self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "result",
+                "source": "guest",
+                "workload_kind": "hammerdb",
+                "batch_id": "cmd4",
+                "vm_name": "old-vm",
+                "hostname": "old-vm",
+                "status": "ok",
+                "reported_at": "2026-07-22T06:00:00Z",
+            }
+        )
+        self.store._conn.execute(
+            "INSERT OR REPLACE INTO batch_vms (batch_id, vm_name, namespace, run_meta_json)"
+            " VALUES ('cmd4', 'old-vm', 'ns9', ?)",
+            (json.dumps(["vstorm", "--vms=1"]),),
+        )
+        run = self.store.get_result("cmd4", rec["result_id"])["vstorm_run"]
+        self.assertEqual(run, {"namespace": "ns9", "cmdline": ["vstorm", "--vms=1"]})
+
+    def test_get_vm_returns_the_vms_vstorm_run(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "cmd5",
+                "basename": "z",
+                "total_vms": 1,
+                "vms": ["ns2/z-vm"],
+                "cmdline": ["vstorm", "--vms=1"],
+                "storage_class": "sc-z",
+                "reported_at": "2026-07-22T05:50:00Z",
+                "started_at": "2026-07-22T05:48:00Z",
+            }
+        )
+        run = self.store.get_vm("cmd5", "z-vm")["vstorm_run"]
+        self.assertEqual(run["namespace"], "ns2")
+        self.assertEqual(run["storage_class"], "sc-z")
+        self.assertEqual(run["cmdline"], ["vstorm", "--vms=1"])
+        self.assertIsNone(self.store.get_vm("cmd5", "nope")["vstorm_run"])
+
+    def test_get_result_vstorm_run_is_none_for_unknown_vm(self) -> None:
+        rec = self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "result",
+                "source": "guest",
+                "workload_kind": "hammerdb",
+                "batch_id": "cmd2",
+                "vm_name": "lonely-vm",
+                "hostname": "lonely-vm",
+                "status": "ok",
+                "reported_at": "2026-07-22T06:00:00Z",
+            }
+        )
+        self.assertIsNone(self.store.get_result("cmd2", rec["result_id"])["vstorm_run"])
+
     def test_manifest_repost_without_stopped_at_keeps_stored_bounds(self) -> None:
         base = {
             "schema_version": 1,
@@ -1717,6 +1933,8 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(item["vm_name"], "vm1")
         # The hammerdb cycle (2) is newer than the fio cycle (1) -> it wins.
         self.assertEqual(item["latest_job_type"], "hammerdb")
+        newest = self.store.get_vm("lj1", "vm1")["cycles"][0]["result_id"]
+        self.assertEqual(item["latest_job_result_id"], newest)
         self.assertEqual(item["latest_job_status"], "ok")
         self.assertEqual(item["latest_job_rc"], 0)
         self.assertIsNotNone(item["latest_job_started_at"])
@@ -3269,7 +3487,7 @@ class TestGenericMetrics(unittest.TestCase):
             self.assertEqual(row["error_count"], 1)
             # Gate advanced so the recount does not run again.
             self.assertEqual(
-                int(store2._conn.execute("PRAGMA user_version").fetchone()[0]), 1
+                int(store2._conn.execute("PRAGMA user_version").fetchone()[0]), 2
             )
         finally:
             store2.close()

@@ -157,9 +157,11 @@
     // workload kind for them ("unknown" at least), so this covers setup errors.
     const hasJob = v.latest_job_type != null;
     const href = `#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(v.vm_name)}`;
-    return `<tr${hasJob ? ` class="clickable" data-href="${href}"` : ""}>
+    // The VM page needs only the manifest (cluster/run settings), so it opens
+    // before any job has reported.
+    return `<tr class="clickable" data-href="${href}">
               <td class="col-check"><input type="checkbox" class="vm-check" data-vm="${escapeHtml(v.vm_name)}" aria-label="Select ${escapeHtml(v.vm_name)}" /></td>
-              <td class="mono">${hasJob ? `<a href="${href}">${escapeHtml(v.vm_name)}</a>` : escapeHtml(v.vm_name)}</td>
+              <td class="mono"><a href="${href}">${escapeHtml(v.vm_name)}</a></td>
               <td class="mono">${escapeHtml(v.latest_job_type || "—")}</td>
               <td>${hasJob ? statusBadge(v.latest_job_status, rc) : "—"}</td>
               <td class="mono">${escapeHtml(fmtTs(v.latest_job_started_at))}</td>
@@ -176,7 +178,11 @@
                   ? `<td class="muted">${escapeHtml(v.latest_job_error_message || "—")}</td>`
                   : ""
               }
-              <td>${hasJob ? `<a href="${href}">Payload</a>` : "—"}</td>
+              <td>${
+                v.latest_job_result_id
+                  ? `<a href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(v.latest_job_result_id)}">Payload</a>`
+                  : "—"
+              }</td>
             </tr>`;
   }
 
@@ -190,8 +196,127 @@
     }${snapshot != null ? `&snapshot=${encodeURIComponent(snapshot)}` : ""}`;
   }
 
+  /** Launch-time guest env for display (FIO_* and related knobs first). */
+  function formatGuestEnv(env) {
+    if (!env || typeof env !== "object") return "—";
+    const prefer = [
+      "WORKLOAD_TYPE",
+      "FIO_SIZE",
+      "FIO_BS",
+      "FIO_IODEPTH",
+      "FIO_NUMJOBS",
+      "FIO_DIRECT",
+      "FIO_TIME_BASED",
+      "FIO_RUNTIME",
+      "FIO_DIRECTORY",
+      "FIO_RW",
+      "FIO_CUSTOM_OPTS",
+      "WORKLOAD_RUN_MODE",
+      "WORKLOAD_RUN_COUNT",
+      "WORKLOAD_MAX_JOBS",
+      "RESULT_SERVER_URL",
+    ];
+    const lines = [];
+    const seen = new Set();
+    for (const k of prefer) {
+      if (env[k] == null || String(env[k]).trim() === "") continue;
+      lines.push(`${k}=${env[k]}`);
+      seen.add(k);
+    }
+    for (const k of Object.keys(env).sort()) {
+      if (seen.has(k)) continue;
+      if (env[k] == null || String(env[k]).trim() === "") continue;
+      lines.push(`${k}=${env[k]}`);
+    }
+    return lines.length ? lines.join("\n") : "—";
+  }
+
+  /** `<dt>/<dd>` summary-list entries from [label, value, extraAttrs] rows. */
+  function dlRowsHtml(rows) {
+    return rows
+      .map(([k, v, attr]) => `<dt>${k}</dt><dd class="mono"${attr || ""}>${escapeHtml(v)}</dd>`)
+      .join("\n        ");
+  }
+
+  /** Rows for the settings of the vstorm run that created a VM; empty when none. */
+  function vstormRunRows(run) {
+    if (!run || typeof run !== "object") return [];
+    const rows = [];
+    if (run.namespace) rows.push(["Namespace", run.namespace, ""]);
+    if (run.storage_class || run.volume_mode) {
+      rows.push(["Storage", `${run.storage_class || "—"} / ${run.volume_mode || "—"}`, ""]);
+    }
+    if (Array.isArray(run.cmdline) && run.cmdline.length) {
+      rows.push(["vstorm cmdline", run.cmdline.join(" "), ' style="white-space:pre-wrap"']);
+    }
+    if (run.guest_env && Object.keys(run.guest_env).length) {
+      rows.push(["guest env", formatGuestEnv(run.guest_env), ' style="white-space:pre-wrap"']);
+    }
+    return rows;
+  }
+
+  /**
+   * Settings of the vstorm run that created a VM (namespace, storage, cmdline,
+   * guest env), as summary-list entries; empty when none were recorded.
+   */
+  function vstormRunHtml(run) {
+    return dlRowsHtml(vstormRunRows(run));
+  }
+
+  /** Rows for the VM's host, sizing and OS; empty when unknown. */
+  function vmIdentityRows(identity) {
+    const id = identity || {};
+    const rows = [];
+    if (id.hostname) rows.push(["Hostname", id.hostname]);
+    if (id.cpu_count != null) rows.push(["vCPUs", String(id.cpu_count)]);
+    if (id.mem_total_kb != null) {
+      rows.push(["Memory", `${(Number(id.mem_total_kb) / 1048576).toFixed(1)} GiB`]);
+    }
+    if (id.os_release) rows.push(["OS", id.os_release]);
+    if (id.kernel_version) rows.push(["Kernel", id.kernel_version]);
+    return rows;
+  }
+
+  /** Identity entries (host, sizing, OS) of the VM detail page; empty when unknown. */
+  function vmIdentityHtml(identity) {
+    return dlRowsHtml(vmIdentityRows(identity));
+  }
+
+  /**
+   * The VM detail page's summary list: identity first, with the vstorm cmdline
+   * straight after the hostname, then the rest of the run's settings.
+   */
+  function vmDetailsHtml(identity, run) {
+    const rows = vmIdentityRows(identity);
+    const runRows = vstormRunRows(run);
+    const cmd = runRows.find((r) => r[0] === "vstorm cmdline");
+    const rest = runRows.filter((r) => r !== cmd);
+    if (cmd) rows.splice(rows.findIndex((r) => r[0] === "Hostname") + 1, 0, cmd);
+    return dlRowsHtml([...rows, ...rest]);
+  }
+
+  /** Table rows of one VM's jobs (newest first), each linking to its payload. */
+  function vmJobsRowsHtml(batchId, cycles) {
+    return (cycles || [])
+      .map((c) => {
+        const href = `#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(c.result_id)}`;
+        const rc = c.rc ?? c.fio_rc;
+        return `<tr class="clickable" data-href="${href}">
+              <td class="mono">${escapeHtml(c.workload_kind || c.record_type || "—")}</td>
+              <td>${statusBadge(c.status, rc)}</td>
+              <td class="mono">${escapeHtml(fmtTs(c.started_at))}</td>
+              <td class="mono">${escapeHtml(fmtTs(c.stopped_at))}</td>
+              <td>${escapeHtml(c.duration_s != null ? c.duration_s + "s" : "—")}</td>
+              <td>${escapeHtml(fmtInt(c.tpm))}</td>
+              <td>${escapeHtml(fmtInt(c.nopm))}</td>
+              <td><a href="${href}">Payload</a></td>
+            </tr>`;
+      })
+      .join("");
+  }
+
   /** Entries of the payload view's summary list. */
-  function payloadSummaryHtml(payload, meta) {
+  function payloadSummaryHtml(payload, meta, vstormRun) {
     const rc = payload.rc ?? payload.hdb_rc ?? payload.fio_rc;
     const command = Array.isArray(payload.fio_command)
       ? payload.fio_command.join(" ")
@@ -201,6 +326,7 @@
         <dt>job stop</dt><dd class="mono" title="${escapeHtml(displayTs(payload.fio_stop, payload.fio_stop_unix, payload.hdb_stop, payload.stopped_at))}">${escapeHtml(fmtRelativeTime(payload.fio_stop_unix ?? payload.stopped_at ?? meta.stopped_at))}</dd>
         <dt>Reported</dt><dd class="mono">${escapeHtml(displayTs(payload.reported_at, payload.reported_at_unix))}</dd>
         <dt>Command</dt><dd class="mono">${escapeHtml(command)}</dd>
+        ${vstormRunHtml(vstormRun)}
         <dt>Exit / status</dt><dd>${escapeHtml(String(rc ?? "—"))} ${statusBadge(payload.status, rc)}</dd>
         ${payload.error_message ? `<dt>Error</dt><dd>${escapeHtml(payload.error_message)}</dd>` : ""}`;
   }
@@ -812,6 +938,11 @@
     vmRowHtml,
     vmsPagePath,
     payloadSummaryHtml,
+    formatGuestEnv,
+    vmIdentityHtml,
+    vmDetailsHtml,
+    vmJobsRowsHtml,
+    vstormRunHtml,
     vmsColumnCount,
     summarizeBatchList,
     summarizeWorkload,

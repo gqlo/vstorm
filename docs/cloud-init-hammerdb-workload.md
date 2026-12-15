@@ -155,6 +155,12 @@ then `jobs <jobid> save`), and `hammerdb_workload.sh` wraps NOPM/TPM plus the ra
 report into vstorm's canonical payload (`workload_kind: "hammerdb"`) and POSTs it
 to `RESULT_SERVER_URL` with retry + a pending spool — mirroring
 [`report_result` in workload/fio/fio_workload.sh](../workload/fio/fio_workload.sh).
+For `HDB_DB=pg`, the payload's `workload` object also lists every `HDB_PG_*` tuning
+variable in the table below: the string given when set, `null` when unset (engine
+default), so a result shows the settings it ran with. A top-level `pg_effective`
+object adds what PostgreSQL actually used for those parameters, defaults included, read
+from `pg_settings` after the server starts: `value`, `unit` and `source` (`default`,
+`configuration file`, ...). It is omitted when the query returns nothing.
 It also still writes `/root/hammerdb-result.txt` for humans. See
 [workload result sync and dashboard](workload-result-sync-and-dashboard.md). Set
 `RESULT_SERVER_URL` via `--env` (vstorm auto-injects `VSTORM_BATCH_ID`).
@@ -231,6 +237,42 @@ vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
   --env RESULT_SERVER_URL=http://<reachable-host>:8080/v1/results \
   --cores=8 --memory=16Gi --vms=5 --wait
 ```
+
+### PostgreSQL tuning (`HDB_DB=pg`)
+
+Optional. Leave a variable unset to keep PostgreSQL's own default. Values are
+applied before the server starts (a running server is restarted if needed), and the
+effective values are printed in the VM log.
+
+| Env var | PostgreSQL setting | Default | Example | Unit |
+|---------|--------------------|---------|---------|------|
+| `HDB_PG_SHARED_BUFFERS` | `shared_buffers` (DB page cache, allocates RAM) | 128 MB | `2GB` | size |
+| `HDB_PG_EFFECTIVE_CACHE_SIZE` | `effective_cache_size` (planner hint, allocates nothing) | 4 GB | `6GB` | size |
+| `HDB_PG_WORK_MEM` | `work_mem` (per sort or hash operation) | 4 MB | `16MB` | size |
+| `HDB_PG_MAINTENANCE_WORK_MEM` | `maintenance_work_mem` (VACUUM, CREATE INDEX) | 64 MB | `512MB` | size |
+| `HDB_PG_MAX_WORKER_PROCESSES` | `max_worker_processes` (pool for all parallel workers) | 8 | `16` | count |
+| `HDB_PG_MAX_PARALLEL_WORKERS` | `max_parallel_workers` (parallel workers system-wide) | 8 | `12` | count |
+| `HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER` | `max_parallel_workers_per_gather` (workers per query, `0` = off) | 2 | `4` | count |
+| `HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS` | `max_parallel_maintenance_workers` (workers for index build, `0` = off) | 2 | `4` | count |
+| `HDB_PG_AUTOVACUUM_MAX_WORKERS` | `autovacuum_max_workers` (concurrent autovacuum workers) | 3 | `5` | count |
+| `HDB_PG_JIT` | `jit` (JIT compilation of queries) | version-dependent | `on`, `off` | on/off |
+| `HDB_PG_MAX_CONNECTIONS` | `max_connections` (concurrent backends; keep at least `HDB_VU`) | 100 | `200` | count |
+
+```bash
+vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+  --env HDB_PG_SHARED_BUFFERS=4GB --env HDB_PG_EFFECTIVE_CACHE_SIZE=12GB \
+  --env HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER=4 \
+  --cores=8 --memory=16Gi --data-disk-size=50G --vms=1
+```
+
+- Sizes are a whole number plus `kB`, `MB`, `GB` or `TB` (case-sensitive), such as
+  `512MB`. Percentages and bare numbers are rejected.
+- Counts are whole numbers; `jit` takes `on` or `off`. A limit above the worker pool it draws from (a
+  `max_parallel_workers` above `max_worker_processes`, for instance) prints a warning,
+  because PostgreSQL silently caps it.
+- A bad value stops the run before the database is created.
+- Defaults, restart rules, and the official documentation links are in
+  [PostgreSQL memory and CPU tuning](hammerdb-tuning.md).
 
 ## The cloud-init profile
 
@@ -420,6 +462,7 @@ captured, it is just not yet rendered as HammerDB-specific metrics.
 ### References
 
 - [HammerDB CLI / pipeline automation](https://www.hammerdb.com/docs6.1/ch01s14.html#d0e755) — autopilot build/run commands
+- [PostgreSQL memory and CPU tuning](hammerdb-tuning.md) — tuning table, rules, and sources
 - [cloud-init and fio workload](cloud-init-fio-workload.md) — sibling storage workload (full result-sync boilerplate)
 - [cloud-init and stress-ng workload](cloud-init-stress-ng-workload.md) — sibling CPU/memory workload
 - [workload result sync and dashboard](workload-result-sync-and-dashboard.md) — result push + collector/dashboard
