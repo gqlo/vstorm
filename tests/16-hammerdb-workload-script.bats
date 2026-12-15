@@ -751,6 +751,32 @@ PY
     _hdb_cleanup
 }
 
+@test "HDB: result payload records the HDB_PG_* tuning that was set" {
+    _hdb_prepare
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
+    export VSTORM_BATCH_ID="hdbpgtune" RESULT_RETRY=1 RESULT_TIMEOUT=1
+    export HDB_PG_SHARED_BUFFERS=2GB HDB_PG_MAX_CONNECTIONS=200 HDB_PG_JIT=off
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    local payload="$HDB_RESULTS_DIR/tproc-c-payload.json"
+    grep -q '"HDB_PG_SHARED_BUFFERS": "2GB"' "$payload"
+    grep -q '"HDB_PG_MAX_CONNECTIONS": "200"' "$payload"
+    grep -q '"HDB_PG_JIT": "off"' "$payload"
+    # Settings left unset are not recorded.
+    ! grep -q 'HDB_PG_WORK_MEM' "$payload"
+    _hdb_cleanup
+}
+
+@test "HDB: result payload has no HDB_PG_* keys when no tuning is set" {
+    _hdb_prepare
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
+    export VSTORM_BATCH_ID="hdbpgnone" RESULT_RETRY=1 RESULT_TIMEOUT=1
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    ! grep -q 'HDB_PG_' "$HDB_RESULTS_DIR/tproc-c-payload.json"
+    _hdb_cleanup
+}
+
 @test "HDB: no HDB_PG_* memory vars leaves postgresql.auto.conf untouched" {
     _hdb_prepare
     unset HDB_PG_SHARED_BUFFERS HDB_PG_EFFECTIVE_CACHE_SIZE

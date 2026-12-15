@@ -364,6 +364,11 @@ payload = {
         "HDB_DURATION": duration,
     },
 }
+# Record the PostgreSQL tuning the run used (only the ones that were set).
+if db == "pg":
+    for key in sorted(os.environ):
+        if key.startswith("HDB_PG_") and os.environ[key].strip():
+            payload["workload"][key] = os.environ[key].strip()
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(payload, f)
     f.write("\n")
