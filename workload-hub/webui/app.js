@@ -1116,13 +1116,14 @@ async function renderRun(app, batchId) {
           <label class="row" style="gap:0.4rem;margin:0;align-items:center;font-weight:normal">
             <input type="checkbox" id="chk-failed-only-vms" ${state.vmsFailedOnly.value ? "checked" : ""} /> Failed only
           </label>
+          <button type="button" class="btn danger" id="btn-delete-vms" disabled>Delete selected (0)</button>
           <button type="button" class="btn" id="btn-download-batch-results">Download results (CSV)</button>
         </div>
       </div>
       <div class="pager" id="vms-pager-top" hidden></div>
       <div class="table-wrap"><table>
-        <thead id="vms-thead"><tr><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th><th></th></tr></thead>
-        <tbody id="vms-tbody"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody>
+        <thead id="vms-thead"><tr><th class="col-check"></th><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th><th></th></tr></thead>
+        <tbody id="vms-tbody"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
       </table></div>
       <div class="pager" id="vms-pager-bottom" hidden></div>
       <div class="empty" id="vms-empty" style="display:none">No VMs listed yet.</div>
@@ -1202,8 +1203,45 @@ async function bindServerVmPager(batchId) {
 
   let current = 1;
   let inflight = 0;
-  let colspan = 7;
+  let colspan = 8;
   let snapshot = null;
+  const selected = new Set();
+  const deleteBtn = $("#btn-delete-vms");
+
+  const syncSelection = () => {
+    if (deleteBtn) {
+      deleteBtn.disabled = selected.size === 0;
+      deleteBtn.textContent = `Delete selected (${selected.size})`;
+    }
+    const boxes = [...tbody.querySelectorAll(".vm-check")];
+    const all = $("#vm-check-all");
+    if (all) {
+      all.checked = boxes.length > 0 && boxes.every((cb) => cb.checked);
+      all.indeterminate = !all.checked && boxes.some((cb) => cb.checked);
+    }
+  };
+  const bindSelection = () => {
+    tbody.querySelectorAll(".vm-check").forEach((cb) => {
+      cb.checked = selected.has(cb.dataset.vm);
+      cb.onchange = () => {
+        if (cb.checked) selected.add(cb.dataset.vm);
+        else selected.delete(cb.dataset.vm);
+        syncSelection();
+      };
+    });
+    const all = $("#vm-check-all");
+    if (all) {
+      all.onchange = () => {
+        tbody.querySelectorAll(".vm-check").forEach((cb) => {
+          cb.checked = all.checked;
+          if (all.checked) selected.add(cb.dataset.vm);
+          else selected.delete(cb.dataset.vm);
+        });
+        syncSelection();
+      };
+    }
+    syncSelection();
+  };
 
   const paint = async (nextPage, { scroll } = {}) => {
     const page = Math.max(1, nextPage || 1);
@@ -1249,6 +1287,7 @@ async function bindServerVmPager(batchId) {
         renderPagerControls(pager, meta, (p) => paint(p, { scroll: true }));
       }
       bindClickableRows(tbody);
+      bindSelection();
       if (scroll && pagers[0]) {
         pagers[0].scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
@@ -1265,6 +1304,33 @@ async function bindServerVmPager(batchId) {
     failedOnlyChk.onchange = () => {
       state.vmsFailedOnly.value = failedOnlyChk.checked;
       paint(1);
+    };
+  }
+
+  if (deleteBtn) {
+    deleteBtn.onclick = async () => {
+      const names = [...selected];
+      if (!names.length) return;
+      if (
+        !confirm(
+          `Delete ${names.length} VM${names.length === 1 ? "" : "s"} (${names.join(", ")}) and all their stored results?`
+        )
+      ) {
+        return;
+      }
+      deleteBtn.disabled = true;
+      try {
+        for (const name of names) {
+          await api(
+            `/v1/batches/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(name)}`,
+            { method: "DELETE" }
+          );
+          selected.delete(name);
+        }
+      } catch (err) {
+        alert("Delete failed: " + (err && err.message ? err.message : err));
+      }
+      await paint(1);
     };
   }
 

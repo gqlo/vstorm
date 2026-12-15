@@ -141,7 +141,7 @@
 
   /** Header row for the run-detail VMs table, with optional columns per `cols`. */
   function vmsTheadHtml(cols) {
-    return `<tr><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th>${
+    return `<tr><th class="col-check"><input type="checkbox" id="vm-check-all" aria-label="Select all VMs" /></th><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th>${
       cols.iops ? "<th>IOPS avg</th>" : ""
     }${cols.bw ? "<th>BW avg</th>" : ""}${cols.tpm ? "<th>TPM</th>" : ""}${
       cols.nopm ? "<th>NOPM</th>" : ""
@@ -158,6 +158,7 @@
     const hasJob = v.latest_job_type != null;
     const href = `#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(v.vm_name)}`;
     return `<tr${hasJob ? ` class="clickable" data-href="${href}"` : ""}>
+              <td class="col-check"><input type="checkbox" class="vm-check" data-vm="${escapeHtml(v.vm_name)}" aria-label="Select ${escapeHtml(v.vm_name)}" /></td>
               <td class="mono">${hasJob ? `<a href="${href}">${escapeHtml(v.vm_name)}</a>` : escapeHtml(v.vm_name)}</td>
               <td class="mono">${escapeHtml(v.latest_job_type || "—")}</td>
               <td>${hasJob ? statusBadge(v.latest_job_status, rc) : "—"}</td>
@@ -204,9 +205,9 @@
         ${payload.error_message ? `<dt>Error</dt><dd>${escapeHtml(payload.error_message)}</dd>` : ""}`;
   }
 
-  /** Total column count for the run-detail VMs table (7 fixed + optional ones). */
+  /** Total column count for the run-detail VMs table (8 fixed + optional ones). */
   function vmsColumnCount(cols) {
-    return 7 + Object.values(cols).filter(Boolean).length;
+    return 8 + Object.values(cols).filter(Boolean).length;
   }
 
   /** Summary-strip totals for the runs list: batch count, configured VMs, error records. */

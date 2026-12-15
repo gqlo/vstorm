@@ -2526,6 +2526,18 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(batch["cycle_count"], 1)
         self.assertFalse(self.store.delete_result("del1", "missing-id"))
 
+    def test_delete_vm_removes_its_results_files_and_index_row(self) -> None:
+        a = self.store.ingest(_fio_payload(batch_id="delvm", vm="vm1", cycle=1))
+        self.store.ingest(_fio_payload(batch_id="delvm", vm="vm1", cycle=2))
+        self.store.ingest(_fio_payload(batch_id="delvm", vm="vm2", cycle=1))
+        path = self.store.data_dir / self.store.get_result("delvm", a["result_id"])["meta"]["file_path"]
+        self.assertTrue(self.store.delete_vm("delvm", "vm1"))
+        self.assertFalse(path.is_file())
+        names = [v["vm_name"] for v in self.store.list_batch_vms("delvm", limit=50, offset=0)["items"]]
+        self.assertEqual(names, ["vm2"])
+        self.assertEqual(self.store.get_vm("delvm", "vm1")["cycle_count"], 0)
+        self.assertFalse(self.store.delete_vm("delvm", "nope"))
+
     def test_delete_result_missing_payload_still_deletes_row(self) -> None:
         # An already-missing payload file counts as cleaned up: the row goes.
         r1 = self.store.ingest(_fio_payload(batch_id="delmiss", vm="vm1", cycle=1))
@@ -2859,6 +2871,14 @@ class TestHTTPApi(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=5) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
+
+    def test_delete_vm_http(self) -> None:
+        self._json("POST", "/v1/results", _fio_payload(batch_id="xdv", vm="vm1", cycle=1))
+        status, body = self._json("DELETE", "/v1/batches/xdv/vms/vm1")
+        self.assertEqual(status, 200)
+        self.assertEqual(body.get("vm_name"), "vm1")
+        status, _ = self._json("DELETE", "/v1/batches/xdv/vms/vm1")
+        self.assertEqual(status, 404)
 
     def test_delete_result_http(self) -> None:
         _, posted = self._json("POST", "/v1/results", _fio_payload(batch_id="xd1", cycle=1))
