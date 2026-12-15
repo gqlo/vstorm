@@ -674,6 +674,42 @@
     return { page: p, pageSize: size, total: n, totalPages, start, end };
   }
 
+  // Confirm prompt for deleting VMs: names are capped so a select-all on a big
+  // run does not produce an unreadable dialog.
+  function deleteVmsConfirmText(names, maxShown) {
+    const list = Array.isArray(names) ? names : [];
+    const max = Math.max(1, Math.floor(Number(maxShown) || 5));
+    const shown = list.slice(0, max).join(", ");
+    const more = list.length > max ? `, ... and ${list.length - max} more` : "";
+    const n = list.length;
+    return `Delete ${n} VM${n === 1 ? "" : "s"} (${shown}${more}) and all their stored results?`;
+  }
+
+  // Delete names one by one without stopping at the first failure. A 404 means
+  // the VM is already gone (another tab, a retry) and counts as deleted.
+  async function deleteVmsSequentially(names, deleteFn) {
+    const deleted = [];
+    const failed = [];
+    for (const name of names) {
+      try {
+        await deleteFn(name);
+        deleted.push(name);
+      } catch (err) {
+        if (err && err.status === 404) deleted.push(name);
+        else failed.push({ name, message: err && err.message ? err.message : String(err) });
+      }
+    }
+    return { deleted, failed };
+  }
+
+  function deleteVmsFailureText(failed) {
+    const list = Array.isArray(failed) ? failed : [];
+    return (
+      `Delete failed for ${list.length} VM${list.length === 1 ? "" : "s"}:\n` +
+      list.map((f) => `${f.name}: ${f.message}`).join("\n")
+    );
+  }
+
   function slicePage(items, page, pageSize) {
     const list = items || [];
     const meta = pagerMeta(list.length, page, pageSize);
@@ -795,6 +831,9 @@
     DEFAULT_PAGE_SIZE,
     pagerMeta,
     slicePage,
+    deleteVmsConfirmText,
+    deleteVmsSequentially,
+    deleteVmsFailureText,
     normalizeApiBase,
     apiUrl,
     DEFAULT_API_CACHE_TTL_MS,

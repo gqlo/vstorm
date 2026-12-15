@@ -2605,6 +2605,24 @@ class TestStoreQueries(unittest.TestCase):
         ).fetchall()
         self.assertEqual(rows, [])
 
+    def test_delete_vm_stays_deleted_after_late_error_record(self) -> None:
+        self.store.ingest(_fio_payload(batch_id="dve", vm="vm1", cycle=1))
+        self.assertTrue(self.store.delete_vm("dve", "vm1"))
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "error",
+                "source": "guest",
+                "workload_kind": "fio",
+                "batch_id": "dve",
+                "vm_name": "vm1",
+                "status": "post_error",
+                "reported_at": "2026-07-22T05:53:00Z",
+                "cycle": 2,
+            }
+        )
+        self.assertEqual(self._vm_names("dve"), [])
+
     def test_delete_vm_twice_returns_false(self) -> None:
         # The kept heartbeat row must not make a repeat DELETE succeed.
         self.store.ingest(_fio_payload(batch_id="dvt", vm="vm1", cycle=1))

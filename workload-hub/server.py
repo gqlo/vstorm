@@ -873,7 +873,7 @@ class Store:
                 )
                 self._replace_batch_vms(batch_id, payload)
             else:
-                if vm_name and not _is_heartbeat(record_type):
+                if vm_name and not (_is_heartbeat(record_type) or _is_error(record_type)):
                     # Fresh cycle data for a deleted VM name: it is live again.
                     self._conn.execute(
                         "DELETE FROM deleted_vms WHERE batch_id = ? AND vm_name = ?",

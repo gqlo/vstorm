@@ -849,3 +849,51 @@ describe("HammerDB latency", () => {
     assert.deepEqual(out, { neword_p95_ms: 10 });
   });
 });
+
+describe("deleteVmsConfirmText", () => {
+  it("lists a few names", () => {
+    assert.equal(
+      lib.deleteVmsConfirmText(["a", "b"]),
+      "Delete 2 VMs (a, b) and all their stored results?"
+    );
+    assert.match(lib.deleteVmsConfirmText(["a"]), /Delete 1 VM \(a\)/);
+  });
+
+  it("caps long lists", () => {
+    const names = Array.from({ length: 200 }, (_, i) => `vm${i}`);
+    const text = lib.deleteVmsConfirmText(names);
+    assert.ok(text.includes("vm4, ... and 195 more"));
+    assert.ok(!text.includes("vm5,"));
+  });
+});
+
+describe("deleteVmsSequentially", () => {
+  it("continues past failures and treats 404 as deleted", async () => {
+    const calls = [];
+    const res = await lib.deleteVmsSequentially(["a", "b", "c", "d"], async (n) => {
+      calls.push(n);
+      if (n === "b") throw Object.assign(new Error("not found"), { status: 404 });
+      if (n === "c") throw new Error("boom");
+    });
+    assert.deepEqual(calls, ["a", "b", "c", "d"]);
+    assert.deepEqual(res.deleted, ["a", "b", "d"]);
+    assert.deepEqual(res.failed, [{ name: "c", message: "boom" }]);
+  });
+
+  it("handles an empty list", async () => {
+    assert.deepEqual(await lib.deleteVmsSequentially([], async () => {}), {
+      deleted: [],
+      failed: [],
+    });
+  });
+});
+
+describe("deleteVmsFailureText", () => {
+  it("reports every failed VM", () => {
+    const text = lib.deleteVmsFailureText([
+      { name: "a", message: "x" },
+      { name: "b", message: "y" },
+    ]);
+    assert.equal(text, "Delete failed for 2 VMs:\na: x\nb: y");
+  });
+});

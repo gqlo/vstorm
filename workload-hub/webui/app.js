@@ -46,6 +46,9 @@ const {
   buildCrossBatchTimestampsCsv,
   DEFAULT_PAGE_SIZE,
   pagerMeta,
+  deleteVmsConfirmText,
+  deleteVmsSequentially,
+  deleteVmsFailureText,
   slicePage,
   normalizeApiBase,
   apiUrl,
@@ -172,7 +175,9 @@ async function api(path, opts = {}) {
     }
   }
   if (!res.ok) {
-    throw new Error((data && data.error) || res.statusText || "request failed");
+    const err = new Error((data && data.error) || res.statusText || "request failed");
+    err.status = res.status;
+    throw err;
   }
   if (method === "GET") {
     apiCache.set(apiBase, method, path, data);
@@ -1281,6 +1286,8 @@ async function bindServerVmPager(batchId) {
       if (empty) empty.style.display = "none";
       if (tableWrap) tableWrap.style.display = "";
       const meta = pagerMeta(total, page, limit);
+      // Deleting the last rows of the last page leaves it empty: step back.
+      if (!items.length && meta.page !== page) return paint(meta.page);
       current = meta.page;
       tbody.innerHTML = items.map((v) => vmRowHtml(batchId, v, cols)).join("");
       for (const pager of pagers) {
@@ -1303,6 +1310,7 @@ async function bindServerVmPager(batchId) {
     failedOnlyChk.dataset.bound = "1";
     failedOnlyChk.onchange = () => {
       state.vmsFailedOnly.value = failedOnlyChk.checked;
+      selected.clear(); // never delete VMs the filtered view no longer shows
       paint(1);
     };
   }
@@ -1311,26 +1319,17 @@ async function bindServerVmPager(batchId) {
     deleteBtn.onclick = async () => {
       const names = [...selected];
       if (!names.length) return;
-      if (
-        !confirm(
-          `Delete ${names.length} VM${names.length === 1 ? "" : "s"} (${names.join(", ")}) and all their stored results?`
-        )
-      ) {
-        return;
-      }
+      if (!confirm(deleteVmsConfirmText(names))) return;
       deleteBtn.disabled = true;
-      try {
-        for (const name of names) {
-          await api(
-            `/v1/batches/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(name)}`,
-            { method: "DELETE" }
-          );
-          selected.delete(name);
-        }
-      } catch (err) {
-        alert("Delete failed: " + (err && err.message ? err.message : err));
-      }
-      await paint(1);
+      const { deleted, failed } = await deleteVmsSequentially(names, (name) =>
+        api(
+          `/v1/batches/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(name)}`,
+          { method: "DELETE" }
+        )
+      );
+      deleted.forEach((name) => selected.delete(name));
+      if (failed.length) alert(deleteVmsFailureText(failed));
+      await paint(current);
     };
   }
 
