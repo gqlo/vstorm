@@ -310,9 +310,11 @@ describe("vmRowHtml", () => {
     assert.match(lib.vmsTheadHtml(cols), /id="vm-check-all"/);
   });
 
-  it("has no link before any job reports", () => {
+  it("links to the VM page before any job reports, but has no payload link", () => {
     const html = lib.vmRowHtml("b1", { vm_name: "vm-2" }, cols);
-    assert.doesNotMatch(html, /href=|clickable/);
+    assert.match(html, /class="clickable" data-href="#\/runs\/b1\/vms\/vm-2"/);
+    assert.match(html, /<a href="#\/runs\/b1\/vms\/vm-2">vm-2<\/a>/);
+    assert.doesNotMatch(html, /\/payload\/|>Payload</);
   });
 });
 

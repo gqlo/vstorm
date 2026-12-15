@@ -157,9 +157,11 @@
     // workload kind for them ("unknown" at least), so this covers setup errors.
     const hasJob = v.latest_job_type != null;
     const href = `#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(v.vm_name)}`;
-    return `<tr${hasJob ? ` class="clickable" data-href="${href}"` : ""}>
+    // The VM page needs only the manifest (cluster/run settings), so it opens
+    // before any job has reported.
+    return `<tr class="clickable" data-href="${href}">
               <td class="col-check"><input type="checkbox" class="vm-check" data-vm="${escapeHtml(v.vm_name)}" aria-label="Select ${escapeHtml(v.vm_name)}" /></td>
-              <td class="mono">${hasJob ? `<a href="${href}">${escapeHtml(v.vm_name)}</a>` : escapeHtml(v.vm_name)}</td>
+              <td class="mono"><a href="${href}">${escapeHtml(v.vm_name)}</a></td>
               <td class="mono">${escapeHtml(v.latest_job_type || "—")}</td>
               <td>${hasJob ? statusBadge(v.latest_job_status, rc) : "—"}</td>
               <td class="mono">${escapeHtml(fmtTs(v.latest_job_started_at))}</td>
