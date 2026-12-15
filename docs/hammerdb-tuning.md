@@ -50,6 +50,9 @@ vstorm --batch-id=mem-tiering-proj --basename=hammerdb-tuning \
   `autovacuum_worker_slots`. A parallel limit above the pool it draws from (for
   example `max_parallel_workers` above `max_worker_processes`) is capped silently by
   PostgreSQL, so vstorm prints a warning. Unset pools count as 8.
+- **Backend limit:** `max_connections`, `autovacuum_max_workers`, `max_worker_processes`
+  and the WAL senders together must stay within PostgreSQL's 262143 backend slots;
+  vstorm rejects a clear overrun. The exact accounting varies slightly by version.
 - **Bad values** stop the run before the database is created.
 - **Restart:** `shared_buffers`, `max_worker_processes` and `max_connections` are
   read only at server start. vstorm writes the values before the first start and restarts a server that

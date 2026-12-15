@@ -553,18 +553,18 @@ PG_TUNABLES=(
 	max_parallel_maintenance_workers:HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS:int
 )
 
-# Size in kB of a validated "<N><kB|MB|GB|TB>" value; 9 digits at most so the
-# TB multiplication cannot overflow 64-bit arithmetic (such values are far above
-# every PostgreSQL limit anyway).
+# Size in kB of a "<N><kB|MB|GB|TB>" value. The digit cap depends on the unit so
+# the multiplication cannot overflow 64-bit arithmetic (15 digits of kB, 12 of GB
+# and 9 of TB all stay below 2^63) while ten-digit kB values still convert.
 _pg_size_kb() {
 	local val="$1" num unit
-	[[ "$val" =~ ^([1-9][0-9]{0,8})(kB|MB|GB|TB)$ ]] || return 1
+	[[ "$val" =~ ^([1-9][0-9]*)(kB|MB|GB|TB)$ ]] || return 1
 	num="${BASH_REMATCH[1]}" unit="${BASH_REMATCH[2]}"
 	case "$unit" in
-		kB) echo "$num" ;;
-		MB) echo $((num * 1024)) ;;
-		GB) echo $((num * 1048576)) ;;
-		TB) echo $((num * 1073741824)) ;;
+		kB) (( ${#num} <= 15 )) || return 1; echo "$num" ;;
+		MB) (( ${#num} <= 15 )) || return 1; echo $((num * 1024)) ;;
+		GB) (( ${#num} <= 12 )) || return 1; echo $((num * 1048576)) ;;
+		TB) (( ${#num} <= 9 )) || return 1; echo $((num * 1073741824)) ;;
 	esac
 }
 
@@ -661,6 +661,15 @@ _pg_conf_lines() {
 	if [[ -n "${want[max_connections]:-}" ]] && (( want[max_connections] < HDB_VU )); then
 		echo "WARNING: HDB_PG_MAX_CONNECTIONS=${want[max_connections]} is below HDB_VU=$HDB_VU; virtual users will fail to connect" >&2
 	fi
+	# PostgreSQL refuses to start when connections, autovacuum workers (plus the
+	# launcher), background workers and WAL senders together exceed 262143
+	# (MAX_BACKENDS). Unset settings count at their defaults; the exact accounting
+	# varies slightly by PostgreSQL version, so this catches only clear overruns.
+	local backends=$(( ${want[max_connections]:-100} + ${want[autovacuum_max_workers]:-3} + 1 + pool + 10 ))
+	if (( backends > 262143 )); then
+		echo "ERROR: max_connections + autovacuum_max_workers + max_worker_processes (+ launcher and 10 WAL senders) = $backends exceeds PostgreSQL's limit of 262143" >&2
+		return 1
+	fi
 	for key in max_parallel_workers_per_gather max_parallel_maintenance_workers; do
 		if [[ -n "${want[$key]:-}" ]] && (( want[$key] > par || want[$key] > pool )); then
 			echo "WARNING: $key=${want[$key]} exceeds the available parallel worker pool (max_parallel_workers=$par, max_worker_processes=$pool); PostgreSQL will cap it" >&2
@@ -686,12 +695,13 @@ _apply_pg_conf() {
 		new+=${new:+$'\n'}$lines
 	fi
 	[[ "$new" == "$old" ]] && return 0
+	# Remember the settings are not live until a restart/start succeeds. Create the
+	# marker before writing, so a retry after an interruption (file possibly already
+	# updated) or a failed restart still restarts.
+	: > "$PG_RESTART_MARKER"
 	printf '%s\n' "$new" > "$conf"
 	chown "$DB_DATA_OWNER" "$conf"
 	PG_CONF_CHANGED=1
-	# Remember the settings are not live yet until a restart/start succeeds, so a
-	# retry after a failed restart (file now unchanged) still restarts.
-	: > "$PG_RESTART_MARKER"
 }
 
 init_postgres() {

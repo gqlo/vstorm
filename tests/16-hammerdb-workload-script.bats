@@ -982,6 +982,45 @@ PY
     _hdb_cleanup
 }
 
+@test "HDB: ten-digit kB sizes convert; huge TB sizes still abort" {
+    _hdb_prepare
+    export HDB_PG_EFFECTIVE_CACHE_SIZE=1073741824kB
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx "effective_cache_size = '1073741824kB'" "$PGDATA/postgresql.auto.conf"
+    export HDB_PG_EFFECTIVE_CACHE_SIZE=9999999999TB
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"invalid HDB_PG_EFFECTIVE_CACHE_SIZE=9999999999TB"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: combined backend allocation above PostgreSQL's limit aborts; zero workers is fine" {
+    _hdb_prepare
+    export HDB_PG_MAX_WORKER_PROCESSES=262143
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"exceeds PostgreSQL's limit of 262143"* ]]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
+    export HDB_PG_MAX_WORKER_PROCESSES=0
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx "max_worker_processes = 0" "$PGDATA/postgresql.auto.conf"
+    _hdb_cleanup
+}
+
+@test "HDB: the restart marker exists even if writing the config is interrupted" {
+    _hdb_prepare
+    : > "$PGDATA/postgresql.auto.conf"
+    chmod 444 "$PGDATA/postgresql.auto.conf"
+    export HDB_PG_SHARED_BUFFERS=1GB
+    run bash "$SCRIPT"
+    chmod 644 "$PGDATA/postgresql.auto.conf"
+    [ "$status" -ne 0 ] || skip "write succeeded (running as root)"
+    [ -e "$PGDATA/vstorm-pg-restart-pending" ]
+    _hdb_cleanup
+}
+
 @test "HDB: max_connections of 1-3 aborts before initdb (reserved superuser slots)" {
     _hdb_prepare
     local n
