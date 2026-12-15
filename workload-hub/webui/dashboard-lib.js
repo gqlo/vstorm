@@ -387,17 +387,6 @@
     };
   }
 
-  /** Workload-panel New Order latency tiles; empty without latency. */
-  function workloadLatencyStatsHtml(metrics) {
-    return ["p95", "p99"]
-      .filter((stat) => metrics && metrics[`neword_${stat}_ms`] != null)
-      .map(
-        (stat) =>
-          `<div class="stat" title="Mean of the New Order ${stat} from each VM's latest job"><span class="stat-label">NewOrder ${stat} ms (mean)</span><span class="stat-value">${escapeHtml(fmtMs(metrics[`neword_${stat}_ms`]))}</span></div>`
-      )
-      .join("");
-  }
-
   /**
    * Workload-panel totals: sum of each VM's latest result metrics.
    * Reads only `latest_metrics` (`{metric: {sum, vms}}`) — no all-results avg fallback.
@@ -416,11 +405,6 @@
     const iops = pick("iops");
     if (tpm != null) out.tpm = tpm;
     if (nopm != null) out.nopm = nopm;
-    // Latencies don't add up across VMs: report the mean of the VMs' percentiles.
-    for (const name of ["neword_p95_ms", "neword_p99_ms"]) {
-      const sum = pick(name);
-      if (sum != null && latest[name].vms > 0) out[name] = sum / latest[name].vms;
-    }
     if (iops != null) out.iops = iops;
     return out;
   }
@@ -931,7 +915,6 @@
     fmtInt,
     fmtBwExact,
     fmtMs,
-    workloadLatencyStatsHtml,
     jobMetricColumns,
     vmsJobColumns,
     vmsTheadHtml,

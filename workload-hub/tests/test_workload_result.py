@@ -425,7 +425,7 @@ class TestStoreIngest(unittest.TestCase):
         self.store.ingest(_hdb_payload(batch_id="wk2", vm="vm2"))
         summary = self.store.get_batch("wk2", view="summary")
         assert summary is not None
-        self.assertEqual(summary["workload_kind"], "fio/hammerdb")
+        self.assertEqual(summary["workload_kind"], "fio/hammerdb-pg")
 
     def test_summary_drops_boot_when_another_kind_present(self) -> None:
         self.store.ingest(
@@ -446,7 +446,7 @@ class TestStoreIngest(unittest.TestCase):
         self.store.ingest(_hdb_payload(batch_id="wk4", vm="vm2"))
         summary = self.store.get_batch("wk4", view="summary")
         assert summary is not None
-        self.assertEqual(summary["workload_kind"], "hammerdb")
+        self.assertEqual(summary["workload_kind"], "hammerdb-pg")
 
     def test_summary_workload_kind_boot_only(self) -> None:
         self.store.ingest(
@@ -1932,7 +1932,7 @@ class TestStoreQueries(unittest.TestCase):
         item = page["items"][0]
         self.assertEqual(item["vm_name"], "vm1")
         # The hammerdb cycle (2) is newer than the fio cycle (1) -> it wins.
-        self.assertEqual(item["latest_job_type"], "hammerdb")
+        self.assertEqual(item["latest_job_type"], "hammerdb-pg")
         newest = self.store.get_vm("lj1", "vm1")["cycles"][0]["result_id"]
         self.assertEqual(item["latest_job_result_id"], newest)
         self.assertEqual(item["latest_job_status"], "ok")
@@ -2392,7 +2392,7 @@ class TestStoreQueries(unittest.TestCase):
         assert detail is not None
         self.assertEqual(detail["cycle_count"], 1)
         job = detail["cycles"][0]
-        self.assertEqual(job["workload_kind"], "hammerdb")
+        self.assertEqual(job["workload_kind"], "hammerdb-pg")
         self.assertEqual(job["tpm"], 27000.0)
         self.assertEqual(job["nopm"], 12000.0)
         self.assertEqual(job["metrics"]["tpm"], 27000.0)
@@ -3592,6 +3592,64 @@ class TestGenericMetrics(unittest.TestCase):
             "SELECT batch_metrics_json FROM batches WHERE batch_id = 'gc2'"
         ).fetchone()
         self.assertIsNone(row["batch_metrics_json"])
+
+
+class DbEngineTypeTests(unittest.TestCase):
+    """Type carries the database engine for HammerDB results."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.store = wr.Store(Path(self._tmp.name))
+        self.addCleanup(lambda: self.store.close())
+
+    def _ingest(self, record_type: str = "result", db: str | None = "pg") -> None:
+        payload = {
+            "schema_version": 1,
+            "record_type": record_type,
+            "source": "guest",
+            "workload_kind": "hammerdb",
+            "batch_id": "db1",
+            "vm_name": "vm1",
+            "status": "ok",
+            "reported_at": "2026-07-22T06:00:00Z",
+        }
+        if db:
+            payload["workload"] = {"HDB_DB": db}
+        self.store.ingest(payload)
+
+    def _types(self) -> tuple:
+        return (
+            self.store._batch_workload_kind("db1"),
+            self.store.list_batch_vms("db1")["items"][0]["latest_job_type"],
+            self.store.get_vm("db1", "vm1")["cycles"][0]["workload_kind"],
+        )
+
+    def test_payload_db_engine(self) -> None:
+        self.assertEqual(wr.payload_db_engine({"workload": {"HDB_DB": "MSSQL"}}), "mssql")
+        self.assertIsNone(wr.payload_db_engine({"workload": {"HDB_DB": "a b"}}))
+        self.assertIsNone(wr.payload_db_engine({}))
+
+    def test_type_appends_engine(self) -> None:
+        self._ingest()
+        self.assertEqual(self._types(), ("hammerdb-pg",) * 3)
+
+    def test_type_without_engine_is_unchanged(self) -> None:
+        self._ingest(db=None)
+        self.assertEqual(self._types(), ("hammerdb",) * 3)
+
+    def test_batch_type_ignores_error_without_engine(self) -> None:
+        self._ingest()
+        self._ingest("error", db=None)
+        self.assertEqual(self.store._batch_workload_kind("db1"), "hammerdb-pg")
+
+    def test_existing_database_is_backfilled(self) -> None:
+        self._ingest()
+        self.store._conn.execute("ALTER TABLE results DROP COLUMN db_engine")
+        self.store._conn.commit()
+        self.store.close()
+        self.store = wr.Store(Path(self._tmp.name))
+        self.assertEqual(self._types(), ("hammerdb-pg",) * 3)
 
 
 if __name__ == "__main__":

@@ -456,6 +456,20 @@ def workload_fingerprint(payload: dict[str, Any]) -> str | None:
     return None
 
 
+def payload_db_engine(payload: dict[str, Any]) -> str | None:
+    """Database engine a HammerDB payload ran against (pg, mssql, ...)."""
+    wl = payload.get("workload")
+    name = str(wl.get("HDB_DB") or "") if isinstance(wl, dict) else ""
+    name = name.strip().lower()
+    return name if name.isascii() and name.isalnum() else None
+
+
+def _type_label_sql(prefix: str = "") -> str:
+    """SQL for the displayed Type: the workload kind, plus "-<db>" when known."""
+    kind, db = f"{prefix}workload_kind", f"{prefix}db_engine"
+    return f"CASE WHEN {db} IS NULL THEN {kind} ELSE {kind} || '-' || {db} END"
+
+
 class Store:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
@@ -508,6 +522,7 @@ class Store:
                     mem_total_kb INTEGER,
                     os_release TEXT,
                     kernel_version TEXT,
+                    db_engine TEXT,
                     fio_rc INTEGER,
                     status TEXT,
                     error_message TEXT,
@@ -586,6 +601,10 @@ class Store:
             self._conn.execute("ALTER TABLE results ADD COLUMN os_release TEXT")
         if "kernel_version" not in cols:
             self._conn.execute("ALTER TABLE results ADD COLUMN kernel_version TEXT")
+        if "db_engine" not in cols:
+            self._conn.execute("ALTER TABLE results ADD COLUMN db_engine TEXT")
+            self._backfill_results_db_engine()
+            self._conn.commit()
         vm_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(batch_vms)")}
         if "run_meta_json" not in vm_cols:
             if "cmdline_json" in vm_cols:
@@ -709,6 +728,24 @@ class Store:
                 (json.dumps(bag, sort_keys=True), row["result_id"]),
             )
 
+    def _backfill_results_db_engine(self) -> None:
+        """Read the database engine of pre-existing HammerDB rows from their payloads."""
+        rows = self._conn.execute(
+            "SELECT result_id, file_path FROM results WHERE workload_kind = 'hammerdb'"
+        ).fetchall()
+        for row in rows:
+            try:
+                raw = (self.data_dir / row["file_path"]).read_text(encoding="utf-8")
+                payload = json.loads(raw)
+            except (OSError, ValueError):
+                continue
+            engine = payload_db_engine(payload) if isinstance(payload, dict) else None
+            if engine:
+                self._conn.execute(
+                    "UPDATE results SET db_engine = ? WHERE result_id = ?",
+                    (engine, row["result_id"]),
+                )
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
@@ -810,8 +847,8 @@ class Store:
                     cycle, started_at, stopped_at, reported_at, boot_timestamp_unix,
                     cpu_count, mem_total_kb, os_release, kernel_version,
                     fio_rc, status, error_message, iops, bw_bytes, lat_ns,
-                    rc, metrics_json, fingerprint, file_path, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    rc, metrics_json, fingerprint, file_path, created_at, db_engine
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     result_id,
@@ -843,6 +880,7 @@ class Store:
                     fingerprint,
                     rel_path,
                     now,
+                    payload_db_engine(payload) if workload_kind == "hammerdb" else None,
                 ),
             )
 
@@ -2084,17 +2122,19 @@ class Store:
         present and only shown on its own for boot-only batches.
         """
         kinds = [
-            row["workload_kind"]
+            row["kind"]
             for row in self._conn.execute(
-                """
-                SELECT DISTINCT workload_kind FROM results
+                f"""
+                SELECT DISTINCT {_type_label_sql()} AS kind FROM results
                 WHERE batch_id = ? AND workload_kind IS NOT NULL
                   AND workload_kind != ''
-                ORDER BY workload_kind
+                ORDER BY kind
                 """,
                 (batch_id,),
             )
         ]
+        # Error records may not name the database; drop the bare kind then.
+        kinds = [k for k in kinds if not any(o.startswith(f"{k}-") for o in kinds)]
         non_boot_kinds = [k for k in kinds if k != "boot"]
         if non_boot_kinds:
             return "/".join(non_boot_kinds)
@@ -2391,11 +2431,11 @@ class Store:
 
     # One row per VM: its most recent fio/hammerdb result (the "latest job"),
     # newest-first by the same ordering get_vm() uses for a VM's cycles.
-    _LATEST_JOB_CTE = """
+    _LATEST_JOB_CTE = f"""
         WITH latest_job AS (
             SELECT
                 COALESCE(vm_name, hostname) AS vm_key,
-                result_id, workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
+                result_id, {_type_label_sql()} AS workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
                 iops, bw_bytes, error_message,
                 ROW_NUMBER() OVER (
                     PARTITION BY COALESCE(vm_name, hostname)
@@ -3069,9 +3109,9 @@ class Store:
                     {
                         "result_id": r["result_id"],
                         "record_type": r["record_type"],
-                        "workload_kind": r["workload_kind"]
-                        if "workload_kind" in r.keys()
-                        else None,
+                        "workload_kind": f'{r["workload_kind"]}-{r["db_engine"]}'
+                        if r["db_engine"]
+                        else r["workload_kind"],
                         "cycle": r["cycle"],
                         "started_at": r["started_at"],
                         "stopped_at": r["stopped_at"],
