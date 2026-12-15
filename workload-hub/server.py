@@ -464,11 +464,9 @@ def payload_db_engine(payload: dict[str, Any]) -> str | None:
     return name if name.isascii() and name.isalnum() else None
 
 
-# SQL for the displayed Type: the workload kind, plus "-<db>" when known.
-_TYPE_LABEL_SQL = (
-    "CASE WHEN db_engine IS NULL THEN workload_kind "
-    "ELSE workload_kind || '-' || db_engine END"
-)
+def type_label(workload_kind: str | None, db_engine: str | None) -> str | None:
+    """Displayed Type: the workload kind, plus "-<db>" when the engine is known."""
+    return f"{workload_kind}-{db_engine}" if db_engine else workload_kind
 
 
 class Store:
@@ -2137,7 +2135,7 @@ class Store:
         # Error records may not name the database; drop that bare kind then.
         with_engine = {r["workload_kind"] for r in rows if r["db_engine"]}
         kinds = sorted(
-            f'{r["workload_kind"]}-{r["db_engine"]}' if r["db_engine"] else r["workload_kind"]
+            type_label(r["workload_kind"], r["db_engine"])
             for r in rows
             if r["db_engine"] or r["workload_kind"] not in with_engine
         )
@@ -2437,11 +2435,11 @@ class Store:
 
     # One row per VM: its most recent fio/hammerdb result (the "latest job"),
     # newest-first by the same ordering get_vm() uses for a VM's cycles.
-    _LATEST_JOB_CTE = f"""
+    _LATEST_JOB_CTE = """
         WITH latest_job AS (
             SELECT
                 COALESCE(vm_name, hostname) AS vm_key,
-                result_id, {_TYPE_LABEL_SQL} AS workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
+                result_id, workload_kind, db_engine, status, rc, fio_rc, started_at, stopped_at, metrics_json,
                 iops, bw_bytes, error_message,
                 ROW_NUMBER() OVER (
                     PARTITION BY COALESCE(vm_name, hostname)
@@ -2571,6 +2569,7 @@ class Store:
                 SELECT b.*,
                        lj.result_id AS lj_result_id,
                        lj.workload_kind AS lj_workload_kind,
+                       lj.db_engine AS lj_db_engine,
                        lj.status AS lj_status,
                        lj.rc AS lj_rc,
                        lj.fio_rc AS lj_fio_rc,
@@ -2616,7 +2615,7 @@ class Store:
                     "ssh_ready_at_unix": r["ssh_ready_at"],
                     "boot_timestamp_unix": boots.get(name),
                     "latest_job_result_id": r["lj_result_id"],
-                    "latest_job_type": r["lj_workload_kind"],
+                    "latest_job_type": type_label(r["lj_workload_kind"], r["lj_db_engine"]),
                     "latest_job_status": r["lj_status"],
                     "latest_job_rc": lj_rc,
                     "latest_job_started_at": started_at,
@@ -3115,9 +3114,7 @@ class Store:
                     {
                         "result_id": r["result_id"],
                         "record_type": r["record_type"],
-                        "workload_kind": f'{r["workload_kind"]}-{r["db_engine"]}'
-                        if r["db_engine"]
-                        else r["workload_kind"],
+                        "workload_kind": type_label(r["workload_kind"], r["db_engine"]),
                         "cycle": r["cycle"],
                         "started_at": r["started_at"],
                         "stopped_at": r["stopped_at"],
