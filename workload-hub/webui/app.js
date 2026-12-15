@@ -1030,7 +1030,7 @@ async function renderRun(app, batchId) {
         <div class="stat"><span class="stat-label">PVCs</span><span class="stat-value">${escapeHtml(String(b.pvc_count ?? "—"))}</span></div>
       </div>
       <div style="margin-top:1rem">
-        <h3 style="margin-top:0">vstorm metadata</h3>
+        <h3 style="margin-top:0">Cluster info</h3>
         <dl class="kv">
           <dt>API server</dt><dd class="mono">${escapeHtml((bp.cluster && bp.cluster.api_server) || "—")}</dd>
           <dt>Nodes</dt><dd>${escapeHtml(
