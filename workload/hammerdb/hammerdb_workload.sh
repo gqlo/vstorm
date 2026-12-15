@@ -548,6 +548,39 @@ PG_TUNABLES=(
 	max_parallel_maintenance_workers:HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS:int
 )
 
+# Size in kB of a validated "<N><kB|MB|GB|TB>" value; 9 digits at most so the
+# TB multiplication cannot overflow 64-bit arithmetic (such values are far above
+# every PostgreSQL limit anyway).
+_pg_size_kb() {
+	local val="$1" num unit
+	[[ "$val" =~ ^([1-9][0-9]{0,8})(kB|MB|GB|TB)$ ]] || return 1
+	num="${BASH_REMATCH[1]}" unit="${BASH_REMATCH[2]}"
+	case "$unit" in
+		kB) echo "$num" ;;
+		MB) echo $((num * 1024)) ;;
+		GB) echo $((num * 1048576)) ;;
+		TB) echo $((num * 1073741824)) ;;
+	esac
+}
+
+# "<min_kB> <max_kB>" PostgreSQL accepts for a memory setting (8kB pages, 64-bit).
+_pg_mem_bounds_kb() {
+	case "$1" in
+		shared_buffers) echo "128 8589934588" ;;
+		effective_cache_size) echo "8 17179869176" ;;
+		work_mem) echo "64 2147483647" ;;
+		maintenance_work_mem) echo "1024 2147483647" ;;
+	esac
+}
+
+# Maximum PostgreSQL accepts for an integer setting.
+_pg_int_max() {
+	case "$1" in
+		max_parallel_workers|max_parallel_workers_per_gather|max_parallel_maintenance_workers) echo 1024 ;;
+		*) echo 262143 ;;
+	esac
+}
+
 # Print the postgresql.auto.conf lines for the requested PostgreSQL settings
 # (nothing when none are set). Exits non-zero with an ERROR on stderr for a
 # malformed value. Warns (does not fail) when a parallel-worker limit exceeds the
@@ -568,6 +601,12 @@ _pg_conf_lines() {
 					echo "ERROR: invalid $var=$val (want a size like 512MB or 2GB: a whole number plus kB, MB, GB or TB)" >&2
 					return 1
 				fi
+				local kb lo hi
+				read -r lo hi <<<"$(_pg_mem_bounds_kb "$key")"
+				if ! kb=$(_pg_size_kb "$val") || (( kb < lo || kb > hi )); then
+					echo "ERROR: invalid $var=$val (out of range: PostgreSQL accepts ${lo}kB to ${hi}kB for $key)" >&2
+					return 1
+				fi
 				printf "%s = '%s'\n" "$key" "$val"
 				;;
 			int)
@@ -575,10 +614,24 @@ _pg_conf_lines() {
 					echo "ERROR: invalid $var=$val (want a non-negative integer)" >&2
 					return 1
 				fi
-				want[$key]=$((10#$val))
+				# Strip leading zeros as text, then range-check before any arithmetic
+				# so a huge value cannot overflow into an accepted one.
+				local digits="${val#"${val%%[!0]*}"}" imax
+				imax=$(_pg_int_max "$key")
+				if (( ${#digits} > 6 )) || (( 10#${digits:-0} > imax )); then
+					echo "ERROR: invalid $var=$val (out of range: at most $imax)" >&2
+					return 1
+				fi
+				want[$key]=$((10#${digits:-0}))
 				# These two cannot be 0: the server would refuse to start.
 				if [[ "$key" == max_connections || "$key" == autovacuum_max_workers ]] && (( want[$key] < 1 )); then
 					echo "ERROR: invalid $var=$val (must be at least 1)" >&2
+					return 1
+				fi
+				# The server also reserves superuser_reserved_connections (3) slots
+				# and refuses to start unless max_connections exceeds them.
+				if [[ "$key" == max_connections ]] && (( want[$key] <= 3 )); then
+					echo "ERROR: invalid $var=$val (must be above the 3 reserved superuser connections, so at least 4)" >&2
 					return 1
 				fi
 				printf '%s = %s\n' "$key" "${want[$key]}"
@@ -617,6 +670,7 @@ _pg_conf_lines() {
 # PG_CONF_CHANGED=1 when the contents changed.
 _apply_pg_conf() {
 	local lines="$1" conf="$DB_DATADIR/postgresql.auto.conf" old new entry keys=""
+	PG_RESTART_MARKER="$DB_DATADIR/vstorm-pg-restart-pending"
 	for entry in "${PG_TUNABLES[@]}"; do
 		keys+="${keys:+|}${entry%%:*}"
 	done
@@ -630,6 +684,9 @@ _apply_pg_conf() {
 	printf '%s\n' "$new" > "$conf"
 	chown "$DB_DATA_OWNER" "$conf"
 	PG_CONF_CHANGED=1
+	# Remember the settings are not live yet until a restart/start succeeds, so a
+	# retry after a failed restart (file now unchanged) still restarts.
+	: > "$PG_RESTART_MARKER"
 }
 
 init_postgres() {
@@ -655,11 +712,13 @@ init_postgres() {
 	_apply_pg_conf "$pg_conf"
 	# A server that is already up (enabled at boot, or a rerun) keeps its old
 	# settings until restarted; shared_buffers is read only at server start.
-	if (( PG_CONF_CHANGED )) && systemctl is-active --quiet postgresql; then
+	if { (( PG_CONF_CHANGED )) || [[ -e "$PG_RESTART_MARKER" ]]; } \
+		&& systemctl is-active --quiet postgresql; then
 		systemctl restart postgresql
 	else
 		_start_db_unit postgresql
 	fi
+	rm -f "$PG_RESTART_MARKER"
 	if [[ -n "$pg_conf" ]]; then
 		echo "PostgreSQL tuning settings in effect:"
 		sudo -u postgres psql -tAc "SELECT name || ' = ' || setting || ' ' || coalesce(unit, '') || ' (' || source || ')' FROM pg_settings WHERE name IN ($pg_names) ORDER BY name;" || true

@@ -812,6 +812,21 @@ PY
     _hdb_cleanup
 }
 
+@test "HDB: a retry after a failed restart still restarts, then clears the marker" {
+    _hdb_prepare
+    export HDB_PG_SHARED_BUFFERS=1GB HDB_MOCK_ACTIVE_EXIT=0 HDB_MOCK_SYSTEMCTL_EXIT=1
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [ -e "$PGDATA/vstorm-pg-restart-pending" ]
+    # Rerun: file already holds the value, but the restart never happened.
+    export HDB_MOCK_SYSTEMCTL_EXIT=0
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MOCK systemctl restart postgresql"* ]]
+    [ ! -e "$PGDATA/vstorm-pg-restart-pending" ]
+    _hdb_cleanup
+}
+
 @test "HDB: an unchanged setting does not restart a running PostgreSQL" {
     _hdb_prepare
     printf "shared_buffers = '1GB'\n" > "$PGDATA/postgresql.auto.conf"
@@ -955,11 +970,54 @@ PY
     [ "$status" -ne 0 ]
     [[ "$output" == *"must be at least 1"* ]]
     [[ "$output" != *"MOCK postgresql-setup"* ]]
-    export HDB_PG_MAX_CONNECTIONS=2 HDB_VU=8
+    export HDB_PG_MAX_CONNECTIONS=4 HDB_VU=8
     run bash "$SCRIPT"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"HDB_PG_MAX_CONNECTIONS=2 is below HDB_VU=8"* ]]
-    grep -qx "max_connections = 2" "$PGDATA/postgresql.auto.conf"
+    [[ "$output" == *"HDB_PG_MAX_CONNECTIONS=4 is below HDB_VU=8"* ]]
+    grep -qx "max_connections = 4" "$PGDATA/postgresql.auto.conf"
+    _hdb_cleanup
+}
+
+@test "HDB: max_connections of 1-3 aborts before initdb (reserved superuser slots)" {
+    _hdb_prepare
+    local n
+    for n in 1 2 3; do
+        export HDB_PG_MAX_CONNECTIONS=$n
+        run bash "$SCRIPT"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"invalid HDB_PG_MAX_CONNECTIONS=$n"* ]]
+        [[ "$output" != *"MOCK postgresql-setup"* ]]
+    done
+    _hdb_cleanup
+}
+
+@test "HDB: out-of-range counts and sizes abort; boundaries and 08 are accepted" {
+    _hdb_prepare
+    local bad
+    for bad in 1025 99999999999999999999 18446744073709551624; do
+        export HDB_PG_MAX_PARALLEL_WORKERS="$bad"
+        run bash "$SCRIPT"
+        [ "$status" -ne 0 ] || { echo "accepted workers: $bad"; return 1; }
+        [[ "$output" == *"invalid HDB_PG_MAX_PARALLEL_WORKERS=$bad"* ]]
+    done
+    export HDB_PG_MAX_PARALLEL_WORKERS=08
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx "max_parallel_workers = 8" "$PGDATA/postgresql.auto.conf"
+    unset HDB_PG_MAX_PARALLEL_WORKERS
+    for bad in 63kB 99999999999TB 3TB; do
+        export HDB_PG_WORK_MEM="$bad"
+        run bash "$SCRIPT"
+        [ "$status" -ne 0 ] || { echo "accepted work_mem: $bad"; return 1; }
+        [[ "$output" == *"invalid HDB_PG_WORK_MEM=$bad"* ]]
+        [[ "$output" != *"MOCK postgresql-setup"* ]]
+    done
+    export HDB_PG_WORK_MEM=64kB HDB_PG_MAINTENANCE_WORK_MEM=1MB HDB_PG_SHARED_BUFFERS=128kB
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    export HDB_PG_MAINTENANCE_WORK_MEM=1023kB
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
     _hdb_cleanup
 }
 

@@ -22,8 +22,14 @@ Defaults and behavior were checked against the PostgreSQL 19 documentation on
 | Connections | `HDB_PG_MAX_CONNECTIONS` | [`max_connections`][mc]: concurrent backends, one process each | 100 | `200` |
 
 ```bash
-vstorm ... --env HDB_PG_SHARED_BUFFERS=4GB --env HDB_PG_EFFECTIVE_CACHE_SIZE=12GB \
-  --env HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER=4
+vstorm --batch-id=mem-tiering-proj --basename=hammerdb-tuning \
+  --storage-class=lvms-lvm-d37-h14-000-r660-ssd-storage \
+  --dv-url=http://storage.scalelab.redhat.com/lee/vm-images/rhel9-hammerdb-compressed.qcow2 \
+  --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+  --env HDB_VU=4 --env HDB_WAREHOUSES=20 \
+  --env HDB_PG_SHARED_BUFFERS=2GB \
+  --env HDB_PG_MAX_WORKER_PROCESSES=16 \
+  --data-disk-size=50Gi --cores=4 --memory=8Gi --vms=2
 ```
 
 ## Rules
@@ -31,8 +37,11 @@ vstorm ... --env HDB_PG_SHARED_BUFFERS=4GB --env HDB_PG_EFFECTIVE_CACHE_SIZE=12G
 - **Sizes:** a whole number plus `kB`, `MB`, `GB` or `TB` (case-sensitive), such as
   `512MB` or `2GB`. Percentages and bare numbers are rejected, because PostgreSQL
   would read a bare number as 8 kB pages or kB depending on the setting.
-- **Counts:** whole numbers; `0` is valid where PostgreSQL allows it (not for
-  `max_connections` or `autovacuum_max_workers`, which must be at least 1).
+- **Counts:** whole numbers within PostgreSQL's range; `0` is valid where PostgreSQL
+  allows it (not for `autovacuum_max_workers`, which must be at least 1, or
+  `max_connections`, which must be at least 4 because 3 slots are reserved for
+  superusers). Sizes outside PostgreSQL's range (for example `work_mem` below 64kB)
+  are rejected too.
 - **On/off:** `on`, `off`, `true` or `false` (any case), written as `on` or `off`.
 - **Limits:** the docs suggest `shared_buffers` of about 25% of RAM on a dedicated
   server and say more than 40% is unlikely to help; vstorm does not check the value
@@ -44,7 +53,8 @@ vstorm ... --env HDB_PG_SHARED_BUFFERS=4GB --env HDB_PG_EFFECTIVE_CACHE_SIZE=12G
 - **Bad values** stop the run before the database is created.
 - **Restart:** `shared_buffers`, `max_worker_processes` and `max_connections` are
   read only at server start. vstorm writes the values before the first start and restarts a server that
-  is already running.
+  is already running. A pending-restart marker in the data directory keeps a retry
+  restarting if an earlier restart failed.
 - **CPU:** PostgreSQL has no CPU cap. These limits only bound parallel workers; the
   VM's vCPUs and `HDB_VU` (one backend per virtual user) set the real load. TPROC-C is
   short OLTP transactions, so parallel query rarely matters; the maintenance setting
@@ -67,8 +77,8 @@ sudo -u postgres psql -c "SELECT name, setting, unit, source, sourcefile FROM pg
 
 `setting` is in `unit` (`8kB` pages for the two cache settings, `kB` for the work-memory ones). A tuned value shows
 `source = configuration file` with `sourcefile` ending in `postgresql.auto.conf`.
-Without tuning, `shared_buffers` still shows `postgresql.conf` as its source because
-`initdb` writes it there; the others show `default`. Unmodified lab VM:
+Without tuning, `shared_buffers` and `max_connections` still show `postgresql.conf` as
+their source because `initdb` writes them there; the others show `default`. Unmodified lab VM:
 `shared_buffers` 16384 × 8 kB (128 MB), `effective_cache_size` 524288 × 8 kB (4 GB).
 
 Cache hit ratio during a run, to judge whether `shared_buffers` is big enough:
