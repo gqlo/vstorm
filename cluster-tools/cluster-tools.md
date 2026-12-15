@@ -4,7 +4,7 @@ Cluster observability, perf-analysis, and ops scripts for OpenShift / CNV,
 grouped by domain: `prometheus/`, `live-migration/`, `descheduler/`, `odf/`,
 `grafana/`, `node/`, `cluster-config/`, `vm/`, and the self-contained
 `node-drain-reboot/`. Grafana dashboard JSON lives in
-[`ocp-lab/templates/dashboard/json/`](../../ocp-lab/templates/dashboard/json/)
+`ocp-lab/templates/dashboard/json/` (sibling `ocp-lab` checkout)
 (canonical copy).
 
 ## Contents
@@ -156,7 +156,7 @@ Dittybopper often does not mount ConfigMaps labeled `grafana_dashboard=1` by def
 
 - `oc` logged into the cluster
 - Dittybopper (Grafana) deployed (this doc uses namespace `dittybopper`; adjust if yours differs)
-- Dashboard JSON from [`ocp-lab/templates/dashboard/json/`](../../ocp-lab/templates/dashboard/json/) (e.g. `descheduler_cnv.json`) or exported from Grafana
+- Dashboard JSON from `ocp-lab/templates/dashboard/json/` (sibling `ocp-lab` checkout) (e.g. `descheduler_cnv.json`) or exported from Grafana
 
 ### Step 1: Dashboard provider ConfigMap
 

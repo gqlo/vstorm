@@ -40,7 +40,7 @@ Dashboard is browse-first (batches → VMs → results → payload). No run-once
 - Pushing commands **into** the guest (no inbound HTTP/SSH/`virtctl` required)
 - Time-based fio as the only job definition (`FIO_TIME_BASED=1` remains supported as job length)
 - Embedding raw vstorm stdout into every guest result payload
-- Grafana / Prometheus wiring for guest workload JSON (CNV/descheduler dashboards: [`ocp-lab/templates/dashboard/json/`](../../ocp-lab/templates/dashboard/json/); provision via [`cluster-tools/grafana/provision-grafana-dashboards.sh`](../cluster-tools/grafana/provision-grafana-dashboards.sh))
+- Grafana / Prometheus wiring for guest workload JSON (CNV/descheduler dashboards: `ocp-lab/templates/dashboard/json/` (sibling `ocp-lab` checkout); provision via [`cluster-tools/grafana/provision-grafana-dashboards.sh`](../cluster-tools/grafana/provision-grafana-dashboards.sh))
 - Host-side harvest of guest journals via `virtctl` / `cluster-tools/vm/log-vm`
 - Multi-user RBAC or multi-tenant isolation
 - TLS / HTTPS for the collector (v1 is plain **HTTP** on a trusted/lab network)

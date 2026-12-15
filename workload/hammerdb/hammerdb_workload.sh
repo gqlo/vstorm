@@ -28,7 +28,7 @@
 #   HDB_PG_MAX_WORKER_PROCESSES, HDB_PG_MAX_PARALLEL_WORKERS,
 #   HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER, HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS.
 #   On/off: HDB_PG_JIT. Written to postgresql.auto.conf before the server starts
-#   (see docs/hammerdb-memory-tuning.md).
+#   (see docs/hammerdb-tuning.md).
 
 set -euo pipefail
 

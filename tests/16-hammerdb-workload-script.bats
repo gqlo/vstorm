@@ -970,7 +970,7 @@ PY
         grep -qxF "	$entry" "$SCRIPT" || { echo "missing $entry"; return 1; }
         # ...and in both user-facing tuning tables, so the docs cannot drift.
         local var="${entry#*:}"; var="${var%%:*}"
-        grep -qF "\`$var\`" docs/hammerdb-memory-tuning.md || { echo "undocumented in tuning doc: $var"; return 1; }
+        grep -qF "\`$var\`" docs/hammerdb-tuning.md || { echo "undocumented in tuning doc: $var"; return 1; }
         grep -qF "\`$var\`" docs/cloud-init-hammerdb-workload.md || { echo "undocumented in workload doc: $var"; return 1; }
     done
 }

@@ -266,7 +266,7 @@ vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
   because PostgreSQL silently caps it.
 - A bad value stops the run before the database is created.
 - Defaults, restart rules, and the official documentation links are in
-  [PostgreSQL memory and CPU tuning](hammerdb-memory-tuning.md).
+  [PostgreSQL memory and CPU tuning](hammerdb-tuning.md).
 
 ## The cloud-init profile
 
@@ -456,7 +456,7 @@ captured, it is just not yet rendered as HammerDB-specific metrics.
 ### References
 
 - [HammerDB CLI / pipeline automation](https://www.hammerdb.com/docs6.1/ch01s14.html#d0e755) — autopilot build/run commands
-- [PostgreSQL memory and CPU tuning](hammerdb-memory-tuning.md) — tuning table, rules, and sources
+- [PostgreSQL memory and CPU tuning](hammerdb-tuning.md) — tuning table, rules, and sources
 - [cloud-init and fio workload](cloud-init-fio-workload.md) — sibling storage workload (full result-sync boilerplate)
 - [cloud-init and stress-ng workload](cloud-init-stress-ng-workload.md) — sibling CPU/memory workload
 - [workload result sync and dashboard](workload-result-sync-and-dashboard.md) — result push + collector/dashboard
