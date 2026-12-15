@@ -1434,7 +1434,7 @@ async function renderPayload(app, batchId, resultId) {
         </div>
       </div>
       <dl class="kv" style="margin-top:1rem">
-        ${payloadSummaryHtml(payload, meta)}
+        ${payloadSummaryHtml(payload, meta, data.vstorm_cmdline)}
       </dl>
     </div>
     ${

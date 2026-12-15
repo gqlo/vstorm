@@ -129,6 +129,16 @@ def _merge_basename_subtotals(
     return merged_basename, merged_total_vms, merged_namespaces, json.dumps(subtotals)
 
 
+def _payload_cmdline_json(bp: dict[str, Any] | None) -> str | None:
+    """The manifest's vstorm argv as a JSON list string, or None when absent."""
+    if not bp:
+        return None
+    cmdline = bp.get("cmdline")
+    if not isinstance(cmdline, list) or not cmdline:
+        return None
+    return json.dumps([str(a) for a in cmdline])
+
+
 def _payload_api_server(bp: dict[str, Any] | None) -> str | None:
     if not bp:
         return None
@@ -532,6 +542,7 @@ class Store:
                     data_pvc_created_at INTEGER,
                     data_pvc_bound_at INTEGER,
                     ssh_ready_at INTEGER,
+                    cmdline_json TEXT,
                     PRIMARY KEY (batch_id, vm_name)
                 );
                 CREATE INDEX IF NOT EXISTS idx_batch_vms_batch ON batch_vms(batch_id, vm_name);
@@ -568,6 +579,10 @@ class Store:
             self._conn.execute("ALTER TABLE results ADD COLUMN os_release TEXT")
         if "kernel_version" not in cols:
             self._conn.execute("ALTER TABLE results ADD COLUMN kernel_version TEXT")
+        vm_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(batch_vms)")}
+        if "cmdline_json" not in vm_cols:
+            self._conn.execute("ALTER TABLE batch_vms ADD COLUMN cmdline_json TEXT")
+            self._backfill_vm_cmdlines()
         batch_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(batches)")}
         # List-view metadata (avoid loading full manifest JSON on GET /v1/batches).
         if "api_server" not in batch_cols:
@@ -631,6 +646,25 @@ class Store:
             self._recount_all_error_counts()
             self._conn.execute("PRAGMA user_version = 1")
             self._conn.commit()
+
+    def _backfill_vm_cmdlines(self) -> None:
+        """Tag each batch's VMs with the cmdline of its surviving manifest.
+
+        Only the latest manifest per batch is kept, so VMs created by earlier
+        vstorm runs of a reused batch_id keep no cmdline (it is not recoverable).
+        """
+        for brow in self._conn.execute(
+            "SELECT batch_id, batch_result_id FROM batches WHERE batch_result_id IS NOT NULL"
+        ).fetchall():
+            bp = self._load_result_payload(brow["batch_result_id"])
+            cmdline = _payload_cmdline_json(bp)
+            if not cmdline or not isinstance(bp.get("vms"), list):
+                continue
+            names = [str(e).partition("/")[2] or str(e) for e in bp["vms"]]
+            self._conn.executemany(
+                "UPDATE batch_vms SET cmdline_json = ? WHERE batch_id = ? AND vm_name = ?",
+                [(cmdline, brow["batch_id"], n) for n in names],
+            )
 
     def _backfill_results_metrics_json(self) -> None:
         """Populate metrics_json for pre-existing rows from the legacy fio columns.
@@ -2227,7 +2261,9 @@ class Store:
             payload, "dv_bound_at"
         )
         batch_ssh = _payload_unix(payload, "ssh_ready_at")
+        cmdline_json = _payload_cmdline_json(payload)
 
+        listed = set(named)
         # Include map-only names (inventory missing) so timings stay queryable.
         for name in (
             set(vm_dv_map)
@@ -2256,6 +2292,8 @@ class Store:
                     vm_data_pvc_map.get(name),
                     vm_data_pvc_bound_map.get(name),
                     vm_ssh_ready_map.get(name, batch_ssh),
+                    # Only VMs this run lists get its cmdline; map-only names do not.
+                    cmdline_json if name in listed else None,
                 )
             )
         if rows:
@@ -2265,8 +2303,8 @@ class Store:
                     batch_id, vm_name, namespace,
                     dv_created_at, dv_ready_at, pvc_created_at, pvc_bound_at,
                     data_dv_created_at, data_dv_ready_at, data_pvc_created_at, data_pvc_bound_at,
-                    ssh_ready_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ssh_ready_at, cmdline_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )
@@ -3130,7 +3168,15 @@ class Store:
                 return None
             payload = self._load_result_payload(result_id)
             meta = dict(row)
-            return {"meta": meta, "payload": payload}
+            vstorm_cmdline = None
+            if meta.get("vm_name"):
+                vrow = self._conn.execute(
+                    "SELECT cmdline_json FROM batch_vms WHERE batch_id = ? AND vm_name = ?",
+                    (batch_id, meta["vm_name"]),
+                ).fetchone()
+                if vrow and vrow["cmdline_json"]:
+                    vstorm_cmdline = json.loads(vrow["cmdline_json"])
+            return {"meta": meta, "payload": payload, "vstorm_cmdline": vstorm_cmdline}
 
     def _result_filter_clauses(
         self,

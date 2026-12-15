@@ -847,6 +847,86 @@ class TestStoreIngest(unittest.TestCase):
         ).fetchone()["c"]
         self.assertEqual(count, 2)
 
+    def test_get_result_returns_each_vms_own_vstorm_cmdline(self) -> None:
+        # A batch_id reused across vstorm runs keeps only the latest manifest, so
+        # each VM's cmdline must be stored per VM when its manifest arrives.
+        for base, cmd in (
+            ("a", ["vstorm", "--env", "HDB_PG_SHARED_BUFFERS=2GB"]),
+            ("b", ["vstorm", "--env", "HDB_PG_SHARED_BUFFERS=4GB"]),
+        ):
+            self.store.ingest(
+                {
+                    "schema_version": 1,
+                    "record_type": "manifest",
+                    "source": "vstorm",
+                    "batch_id": "cmd1",
+                    "basename": base,
+                    "total_vms": 1,
+                    "vms": [f"ns1/{base}-vm"],
+                    "cmdline": cmd,
+                    "reported_at": "2026-07-22T05:50:00Z",
+                    "started_at": "2026-07-22T05:48:00Z",
+                }
+            )
+        rids = {}
+        for base in ("a", "b"):
+            rec = self.store.ingest(
+                {
+                    "schema_version": 1,
+                    "record_type": "result",
+                    "source": "guest",
+                    "workload_kind": "hammerdb",
+                    "batch_id": "cmd1",
+                    "vm_name": f"{base}-vm",
+                    "hostname": f"{base}-vm",
+                    "status": "ok",
+                    "reported_at": "2026-07-22T06:00:00Z",
+                }
+            )
+            rids[base] = rec["result_id"]
+        got_a = self.store.get_result("cmd1", rids["a"])
+        got_b = self.store.get_result("cmd1", rids["b"])
+        self.assertEqual(got_a["vstorm_cmdline"][-1], "HDB_PG_SHARED_BUFFERS=2GB")
+        self.assertEqual(got_b["vstorm_cmdline"][-1], "HDB_PG_SHARED_BUFFERS=4GB")
+
+    def test_backfill_vm_cmdlines_tags_vms_of_the_surviving_manifest(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "cmd3",
+                "basename": "x",
+                "total_vms": 1,
+                "vms": ["ns1/x-vm"],
+                "cmdline": ["vstorm", "--vms=1"],
+                "reported_at": "2026-07-22T05:50:00Z",
+                "started_at": "2026-07-22T05:48:00Z",
+            }
+        )
+        self.store._conn.execute("UPDATE batch_vms SET cmdline_json = NULL")
+        self.store._backfill_vm_cmdlines()
+        row = self.store._conn.execute(
+            "SELECT cmdline_json FROM batch_vms WHERE batch_id = 'cmd3' AND vm_name = 'x-vm'"
+        ).fetchone()
+        self.assertEqual(json.loads(row["cmdline_json"]), ["vstorm", "--vms=1"])
+
+    def test_get_result_vstorm_cmdline_is_none_without_manifest_cmdline(self) -> None:
+        rec = self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "result",
+                "source": "guest",
+                "workload_kind": "hammerdb",
+                "batch_id": "cmd2",
+                "vm_name": "lonely-vm",
+                "hostname": "lonely-vm",
+                "status": "ok",
+                "reported_at": "2026-07-22T06:00:00Z",
+            }
+        )
+        self.assertIsNone(self.store.get_result("cmd2", rec["result_id"])["vstorm_cmdline"])
+
     def test_manifest_repost_without_stopped_at_keeps_stored_bounds(self) -> None:
         base = {
             "schema_version": 1,

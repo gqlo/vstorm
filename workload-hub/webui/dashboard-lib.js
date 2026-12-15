@@ -191,7 +191,7 @@
   }
 
   /** Entries of the payload view's summary list. */
-  function payloadSummaryHtml(payload, meta) {
+  function payloadSummaryHtml(payload, meta, vstormCmdline) {
     const rc = payload.rc ?? payload.hdb_rc ?? payload.fio_rc;
     const command = Array.isArray(payload.fio_command)
       ? payload.fio_command.join(" ")
@@ -201,6 +201,11 @@
         <dt>job stop</dt><dd class="mono" title="${escapeHtml(displayTs(payload.fio_stop, payload.fio_stop_unix, payload.hdb_stop, payload.stopped_at))}">${escapeHtml(fmtRelativeTime(payload.fio_stop_unix ?? payload.stopped_at ?? meta.stopped_at))}</dd>
         <dt>Reported</dt><dd class="mono">${escapeHtml(displayTs(payload.reported_at, payload.reported_at_unix))}</dd>
         <dt>Command</dt><dd class="mono">${escapeHtml(command)}</dd>
+        ${
+          Array.isArray(vstormCmdline) && vstormCmdline.length
+            ? `<dt>vstorm cmdline</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml(vstormCmdline.join(" "))}</dd>`
+            : ""
+        }
         <dt>Exit / status</dt><dd>${escapeHtml(String(rc ?? "—"))} ${statusBadge(payload.status, rc)}</dd>
         ${payload.error_message ? `<dt>Error</dt><dd>${escapeHtml(payload.error_message)}</dd>` : ""}`;
   }

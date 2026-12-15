@@ -183,6 +183,15 @@ describe("payloadSummaryHtml", () => {
   });
 });
 
+describe("payloadSummaryHtml vstorm cmdline", () => {
+  it("shows the per-VM vstorm cmdline, escaped, only when present", () => {
+    const withCmd = lib.payloadSummaryHtml({}, {}, ["vstorm", "--env", "A=<1>"]);
+    assert.match(withCmd, /<dt>vstorm cmdline<\/dt><dd[^>]*>vstorm --env A=&lt;1&gt;<\/dd>/);
+    assert.doesNotMatch(lib.payloadSummaryHtml({}, {}, null), /vstorm cmdline/);
+    assert.doesNotMatch(lib.payloadSummaryHtml({}, {}, []), /vstorm cmdline/);
+  });
+});
+
 describe("vmsTheadHtml / vmsColumnCount", () => {
   it("includes only the headers for enabled columns, after the 8 fixed ones", () => {
     const cols = { iops: false, bw: false, tpm: true, nopm: true,
