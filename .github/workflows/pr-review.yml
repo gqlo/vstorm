@@ -18,6 +18,8 @@ env:
   VERTEX_PROJECT_ID: itpc-ca-f4da0836ff
   CLOUD_ML_REGION: global
   VERTEX_MODEL: claude-sonnet-5
+  # Used when VERTEX_MODEL fails (quota / usage limit, org policy, outage).
+  VERTEX_FALLBACK_MODEL: claude-haiku-4-5@20251001
 
 jobs:
   # Job 1: Claude narrative on open; Diff size on open and every push
@@ -66,6 +68,7 @@ jobs:
           VERTEX_PROJECT_ID: ${{ env.VERTEX_PROJECT_ID }}
           CLOUD_ML_REGION: ${{ env.CLOUD_ML_REGION }}
           VERTEX_MODEL: ${{ env.VERTEX_MODEL }}
+          VERTEX_FALLBACK_MODEL: ${{ env.VERTEX_FALLBACK_MODEL }}
         with:
           script: |
             const pull_number = context.payload.pull_request.number;
@@ -220,32 +223,38 @@ jobs:
 
                 const projectId = process.env.VERTEX_PROJECT_ID;
                 const region = process.env.CLOUD_ML_REGION || 'global';
-                const model = process.env.VERTEX_MODEL;
-                const vertexUrl = region === 'global'
-                  ? `https://aiplatform.googleapis.com/v1/projects/${projectId}/locations/global/publishers/anthropic/models/${model}:rawPredict`
-                  : `https://${region}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${region}/publishers/anthropic/models/${model}:rawPredict`;
+                const models = [process.env.VERTEX_MODEL, process.env.VERTEX_FALLBACK_MODEL];
+                const host = region === 'global'
+                  ? 'aiplatform.googleapis.com'
+                  : `${region}-aiplatform.googleapis.com`;
 
                 let apiResult;
-                try {
-                  const resp = await fetch(vertexUrl, {
-                    method: 'POST',
-                    headers: {
-                      'Content-Type': 'application/json',
-                      'Authorization': `Bearer ${process.env.GCP_ACCESS_TOKEN}`
-                    },
-                    body: JSON.stringify({
-                      anthropic_version: 'vertex-2023-10-16',
-                      max_tokens: 2048,
-                      messages: [{ role: 'user', content: prompt }]
-                    })
-                  });
-                  if (!resp.ok) {
-                    const errorText = await resp.text();
-                    throw new Error(`HTTP ${resp.status}: ${errorText}`);
+                for (const model of models) {
+                  const vertexUrl = `https://${host}/v1/projects/${projectId}/locations/${region}/publishers/anthropic/models/${model}:rawPredict`;
+                  try {
+                    const resp = await fetch(vertexUrl, {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${process.env.GCP_ACCESS_TOKEN}`
+                      },
+                      body: JSON.stringify({
+                        anthropic_version: 'vertex-2023-10-16',
+                        max_tokens: 2048,
+                        messages: [{ role: 'user', content: prompt }]
+                      })
+                    });
+                    if (!resp.ok) {
+                      const errorText = await resp.text();
+                      throw new Error(`HTTP ${resp.status}: ${errorText}`);
+                    }
+                    apiResult = await resp.json();
+                    failReason = null;
+                    break;
+                  } catch (e) {
+                    failReason = `Vertex Claude request (${model}) failed: ${e.message}`;
+                    core.warning(failReason);
                   }
-                  apiResult = await resp.json();
-                } catch (e) {
-                  failReason = `Vertex Claude request failed: ${e.message}`;
                 }
 
                 if (!failReason) {
@@ -324,16 +333,21 @@ jobs:
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
+      - name: Record review start time
+        id: start
+        run: echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Claude Code Review
         id: claude
+        continue-on-error: true
         uses: anthropics/claude-code-action@v1
-        env:
+        env: &claude_env
           ANTHROPIC_VERTEX_PROJECT_ID: ${{ env.VERTEX_PROJECT_ID }}
           CLOUD_ML_REGION: ${{ env.CLOUD_ML_REGION }}
         with:
           use_vertex: "true"
           track_progress: false
-          prompt: |
+          prompt: &review_prompt |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
 
@@ -430,16 +444,64 @@ jobs:
             --allowedTools "Read,Write,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git:*),Bash(grep:*),Bash(awk:*),Bash(cat:*),Bash(ls:*),Bash(find:*)"
             --disallowedTools "Bash(sudo:*),Bash(apt:*),Bash(apt-get:*),Bash(bats:*),Bash(shellcheck:*),Bash(yamllint:*),Bash(markdownlint:*),Bash(markdownlint-cli2:*),Bash(npx:*),Bash(npm:*),Bash(pip:*),Bash(pip3:*),Bash(python:*),Bash(python3:*),Bash(node:*),Bash(make:*),Bash(gcc:*),Bash(./vstorm:*),Bash(vstorm:*)"
 
+      - name: Upload primary log before the fallback runs
+        if: steps.claude.outcome == 'failure' && steps.claude.outputs.execution_file != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-execution-log-primary-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
+          path: ${{ steps.claude.outputs.execution_file }}
+          retention-days: 14
+          if-no-files-found: warn
+
+      # The primary can fail after publishing (e.g. --max-turns); do not pay for
+      # and post a second review in that case.
+      - name: Check whether the review was already posted
+        id: posted
+        if: steps.claude.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SINCE: ${{ steps.start.outputs.time }}
+          COMMENTS: >-
+            repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+        run: |
+          count=$(gh api "$COMMENTS?since=$SINCE&per_page=100" \
+            --jq '[.[] | select(.user.login == "claude[bot]"
+              and (.body | startswith("<!-- claude-review-summary -->")))] | length')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [[ "$count" != "0" ]]; then
+            echo "::warning::Primary review failed after posting; skipping the fallback."
+          fi
+
+      - name: Claude Code Review (fallback model)
+        id: claude_fallback
+        if: steps.posted.outputs.count == '0'
+        uses: anthropics/claude-code-action@v1
+        env: *claude_env
+        with:
+          use_vertex: "true"
+          track_progress: false
+          prompt: *review_prompt
+          claude_args: |
+            --model ${{ env.VERTEX_FALLBACK_MODEL }}
+            --max-turns 30
+            --allowedTools "Read,Write,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git:*),Bash(grep:*),Bash(awk:*),Bash(cat:*),Bash(ls:*),Bash(find:*)"
+            --disallowedTools "Bash(sudo:*),Bash(apt:*),Bash(apt-get:*),Bash(bats:*),Bash(shellcheck:*),Bash(yamllint:*),Bash(markdownlint:*),Bash(markdownlint-cli2:*),Bash(npx:*),Bash(npm:*),Bash(pip:*),Bash(pip3:*),Bash(python:*),Bash(python3:*),Bash(node:*),Bash(make:*),Bash(gcc:*),Bash(./vstorm:*),Bash(vstorm:*)"
+
       # Capture the full per-turn execution log (tool calls, per-turn token
       # usage, final result). Uploaded even when the review hits --max-turns or
       # otherwise fails, so the turn breakdown is always inspectable. Kept as a
       # private artifact rather than echoed to the public log, since it contains
       # raw Claude messages and tool output.
       - name: Upload Claude execution log
-        if: always() && steps.claude.outputs.execution_file != ''
+        if: >
+          always() &&
+          (steps.claude_fallback.outputs.execution_file ||
+           steps.claude.outputs.execution_file) != ''
         uses: actions/upload-artifact@v4
         with:
           name: claude-execution-log-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
-          path: ${{ steps.claude.outputs.execution_file }}
+          path: >-
+            ${{ steps.claude_fallback.outputs.execution_file ||
+            steps.claude.outputs.execution_file }}
           retention-days: 14
           if-no-files-found: warn
