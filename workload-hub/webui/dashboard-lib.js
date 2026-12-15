@@ -176,7 +176,11 @@
                   ? `<td class="muted">${escapeHtml(v.latest_job_error_message || "—")}</td>`
                   : ""
               }
-              <td>${hasJob ? `<a href="${href}">Details</a>` : "—"}</td>
+              <td>${
+                v.latest_job_result_id
+                  ? `<a href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(v.latest_job_result_id)}">Payload</a>`
+                  : "—"
+              }</td>
             </tr>`;
   }
 

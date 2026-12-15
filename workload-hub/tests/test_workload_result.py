@@ -1850,6 +1850,8 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(item["vm_name"], "vm1")
         # The hammerdb cycle (2) is newer than the fio cycle (1) -> it wins.
         self.assertEqual(item["latest_job_type"], "hammerdb")
+        newest = self.store.get_vm("lj1", "vm1")["cycles"][0]["result_id"]
+        self.assertEqual(item["latest_job_result_id"], newest)
         self.assertEqual(item["latest_job_status"], "ok")
         self.assertEqual(item["latest_job_rc"], 0)
         self.assertIsNotNone(item["latest_job_started_at"])

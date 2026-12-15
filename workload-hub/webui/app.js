@@ -1009,7 +1009,6 @@ async function renderRun(app, batchId) {
       <div class="row" style="justify-content:space-between">
         <div>
           <h2 style="margin:0">${escapeHtml(summaryTitle)} ${b.archived ? '<span class="badge archived">archived</span>' : ""}</h2>
-          <div class="muted">${escapeHtml(b.basename || "")}</div>
         </div>
         <div class="actions">
           ${batchResultId ? `<a class="btn" href="#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(batchResultId)}">View manifest</a>` : ""}

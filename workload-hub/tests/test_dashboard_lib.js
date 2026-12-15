@@ -285,6 +285,7 @@ describe("vmRowHtml", () => {
  p99: false, error: false };
   const vm = {
     vm_name: "vm-1",
+    latest_job_result_id: "r 1",
     latest_job_type: "fio",
     latest_job_status: "ok",
     latest_job_iops: 1111,
@@ -299,7 +300,9 @@ describe("vmRowHtml", () => {
       html,
       /<td>1,111<\/td>\s*<td>2,222 B\/s<\/td>\s*<td>3,333<\/td>\s*<td>4,444<\/td>/
     );
-    assert.match(html, /href="#\/runs\/b1\/vms\/vm-1">Details</);
+    assert.doesNotMatch(html, />Details</);
+    assert.doesNotMatch(lib.vmRowHtml("b1", { ...vm, latest_job_result_id: null }, cols), />Payload</);
+    assert.match(html, /<a href="#\/runs\/b1\/payload\/r%201">Payload<\/a>/);
   });
 
   it("renders a select checkbox keyed by VM name, and a select-all header", () => {

@@ -2373,7 +2373,7 @@ class Store:
         WITH latest_job AS (
             SELECT
                 COALESCE(vm_name, hostname) AS vm_key,
-                workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
+                result_id, workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
                 iops, bw_bytes, error_message,
                 ROW_NUMBER() OVER (
                     PARTITION BY COALESCE(vm_name, hostname)
@@ -2501,6 +2501,7 @@ class Store:
                 f"""
                 {self._LATEST_JOB_CTE}
                 SELECT b.*,
+                       lj.result_id AS lj_result_id,
                        lj.workload_kind AS lj_workload_kind,
                        lj.status AS lj_status,
                        lj.rc AS lj_rc,
@@ -2546,6 +2547,7 @@ class Store:
                     "data_pvc_bound_at_unix": r["data_pvc_bound_at"],
                     "ssh_ready_at_unix": r["ssh_ready_at"],
                     "boot_timestamp_unix": boots.get(name),
+                    "latest_job_result_id": r["lj_result_id"],
                     "latest_job_type": r["lj_workload_kind"],
                     "latest_job_status": r["lj_status"],
                     "latest_job_rc": lj_rc,
