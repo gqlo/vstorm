@@ -927,7 +927,7 @@ PY
     export HDB_PG_MAX_CONNECTIONS=0
     run bash "$SCRIPT"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"needs at least 1 connection"* ]]
+    [[ "$output" == *"must be at least 1"* ]]
     [[ "$output" != *"MOCK postgresql-setup"* ]]
     export HDB_PG_MAX_CONNECTIONS=2 HDB_VU=8
     run bash "$SCRIPT"
@@ -992,5 +992,15 @@ PY
         [ "$status" -eq 0 ] || { echo "rejected: $good"; return 1; }
         grep -qx "work_mem = '$good'" "$PGDATA/postgresql.auto.conf"
     done
+    _hdb_cleanup
+}
+
+@test "HDB: autovacuum_max_workers of 0 aborts before initdb (the server would not start)" {
+    _hdb_prepare
+    export HDB_PG_AUTOVACUUM_MAX_WORKERS=0
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"invalid HDB_PG_AUTOVACUUM_MAX_WORKERS=0 (must be at least 1)"* ]]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
     _hdb_cleanup
 }

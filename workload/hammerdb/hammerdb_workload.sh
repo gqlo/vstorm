@@ -571,8 +571,9 @@ _pg_conf_lines() {
 					return 1
 				fi
 				want[$key]=$((10#$val))
-				if [[ "$key" == max_connections ]] && (( want[$key] < 1 )); then
-					echo "ERROR: invalid $var=$val (PostgreSQL needs at least 1 connection)" >&2
+				# These two cannot be 0: the server would refuse to start.
+				if [[ "$key" == max_connections || "$key" == autovacuum_max_workers ]] && (( want[$key] < 1 )); then
+					echo "ERROR: invalid $var=$val (must be at least 1)" >&2
 					return 1
 				fi
 				printf '%s = %s\n' "$key" "${want[$key]}"
@@ -656,7 +657,7 @@ init_postgres() {
 	fi
 	if [[ -n "$pg_conf" ]]; then
 		echo "PostgreSQL tuning settings in effect:"
-		sudo -u postgres psql -tAc "SELECT name || ' = ' || setting || coalesce(unit, '') || ' (' || source || ')' FROM pg_settings WHERE name IN ($pg_names) ORDER BY name;" || true
+		sudo -u postgres psql -tAc "SELECT name || ' = ' || setting || ' ' || coalesce(unit, '') || ' (' || source || ')' FROM pg_settings WHERE name IN ($pg_names) ORDER BY name;" || true
 	fi
 	# Passwords must match build.tcl / run.tcl.
 	sudo -u postgres psql -c "ALTER ROLE postgres WITH PASSWORD 'postgres';"

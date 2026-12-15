@@ -32,7 +32,7 @@ vstorm ... --env HDB_PG_SHARED_BUFFERS=4GB --env HDB_PG_EFFECTIVE_CACHE_SIZE=12G
   `512MB` or `2GB`. Percentages and bare numbers are rejected, because PostgreSQL
   would read a bare number as 8 kB pages or kB depending on the setting.
 - **Counts:** whole numbers; `0` is valid where PostgreSQL allows it (not for
-  `max_connections`).
+  `max_connections` or `autovacuum_max_workers`, which must be at least 1).
 - **On/off:** `on`, `off`, `true` or `false` (any case), written as `on` or `off`.
 - **Limits:** the docs suggest `shared_buffers` of about 25% of RAM on a dedicated
   server and say more than 40% is unlikely to help; vstorm does not check the value
