@@ -942,6 +942,28 @@ class TestStoreIngest(unittest.TestCase):
         run = self.store.get_result("cmd4", rec["result_id"])["vstorm_run"]
         self.assertEqual(run, {"namespace": "ns9", "cmdline": ["vstorm", "--vms=1"]})
 
+    def test_get_vm_returns_the_vms_vstorm_run(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "cmd5",
+                "basename": "z",
+                "total_vms": 1,
+                "vms": ["ns2/z-vm"],
+                "cmdline": ["vstorm", "--vms=1"],
+                "storage_class": "sc-z",
+                "reported_at": "2026-07-22T05:50:00Z",
+                "started_at": "2026-07-22T05:48:00Z",
+            }
+        )
+        run = self.store.get_vm("cmd5", "z-vm")["vstorm_run"]
+        self.assertEqual(run["namespace"], "ns2")
+        self.assertEqual(run["storage_class"], "sc-z")
+        self.assertEqual(run["cmdline"], ["vstorm", "--vms=1"])
+        self.assertIsNone(self.store.get_vm("cmd5", "nope")["vstorm_run"])
+
     def test_get_result_vstorm_run_is_none_for_unknown_vm(self) -> None:
         rec = self.store.ingest(
             {

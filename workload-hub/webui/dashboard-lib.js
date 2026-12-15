@@ -176,7 +176,7 @@
                   ? `<td class="muted">${escapeHtml(v.latest_job_error_message || "—")}</td>`
                   : ""
               }
-              <td>${hasJob ? `<a href="${href}">Payload</a>` : "—"}</td>
+              <td>${hasJob ? `<a href="${href}">Details</a>` : "—"}</td>
             </tr>`;
   }
 
@@ -245,6 +245,40 @@
     return rows
       .map(([k, v, attr]) => `<dt>${k}</dt><dd class="mono"${attr}>${escapeHtml(v)}</dd>`)
       .join("\n        ");
+  }
+
+  /** Identity entries (host, sizing, OS) of the VM detail page; empty when unknown. */
+  function vmIdentityHtml(identity) {
+    const id = identity || {};
+    const rows = [];
+    if (id.hostname) rows.push(["Hostname", id.hostname]);
+    if (id.cpu_count != null) rows.push(["vCPUs", String(id.cpu_count)]);
+    if (id.mem_total_kb != null) {
+      rows.push(["Memory", `${(Number(id.mem_total_kb) / 1048576).toFixed(1)} GiB`]);
+    }
+    if (id.os_release) rows.push(["OS", id.os_release]);
+    if (id.kernel_version) rows.push(["Kernel", id.kernel_version]);
+    return rows.map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("\n        ");
+  }
+
+  /** Table rows of one VM's jobs (newest first), each linking to its payload. */
+  function vmJobsRowsHtml(batchId, cycles) {
+    return (cycles || [])
+      .map((c) => {
+        const href = `#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(c.result_id)}`;
+        const rc = c.rc ?? c.fio_rc;
+        return `<tr class="clickable" data-href="${href}">
+              <td class="mono">${escapeHtml(c.workload_kind || c.record_type || "—")}</td>
+              <td>${statusBadge(c.status, rc)}</td>
+              <td class="mono">${escapeHtml(fmtTs(c.started_at))}</td>
+              <td class="mono">${escapeHtml(fmtTs(c.stopped_at))}</td>
+              <td>${escapeHtml(c.duration_s != null ? c.duration_s + "s" : "—")}</td>
+              <td>${escapeHtml(fmtInt(c.tpm))}</td>
+              <td>${escapeHtml(fmtInt(c.nopm))}</td>
+              <td><a href="${href}">Payload</a></td>
+            </tr>`;
+      })
+      .join("");
   }
 
   /** Entries of the payload view's summary list. */
@@ -871,6 +905,8 @@
     vmsPagePath,
     payloadSummaryHtml,
     formatGuestEnv,
+    vmIdentityHtml,
+    vmJobsRowsHtml,
     vstormRunHtml,
     vmsColumnCount,
     summarizeBatchList,

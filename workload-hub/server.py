@@ -3125,6 +3125,7 @@ class Store:
                 "cycles": cycles,
                 "cycle_count": len(cycles),
                 "policy": policy,
+                "vstorm_run": self._vm_run_settings(batch_id, vm_name),
             }
 
     def list_results(
@@ -3171,6 +3172,24 @@ class Store:
             ).fetchall()
             return {"total": total, "limit": limit, "offset": offset, "items": [dict(r) for r in rows]}
 
+    def _vm_run_settings(self, batch_id: str, vm_name: str | None) -> dict[str, Any] | None:
+        """Namespace plus the vstorm run settings stored for this VM (caller holds
+        the lock); None when the VM is not in the batch index."""
+        if not vm_name:
+            return None
+        vrow = self._conn.execute(
+            "SELECT namespace, run_meta_json FROM batch_vms WHERE batch_id = ? AND vm_name = ?",
+            (batch_id, vm_name),
+        ).fetchone()
+        if not vrow:
+            return None
+        run: dict[str, Any] = {"namespace": vrow["namespace"]}
+        if vrow["run_meta_json"]:
+            loaded = json.loads(vrow["run_meta_json"])
+            # Rows stored before the column held all settings are a bare cmdline list.
+            run.update(loaded if isinstance(loaded, dict) else {"cmdline": loaded})
+        return run
+
     def get_result(self, batch_id: str, result_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
@@ -3181,21 +3200,7 @@ class Store:
                 return None
             payload = self._load_result_payload(result_id)
             meta = dict(row)
-            vstorm_run = None
-            if meta.get("vm_name"):
-                vrow = self._conn.execute(
-                    "SELECT namespace, run_meta_json FROM batch_vms"
-                    " WHERE batch_id = ? AND vm_name = ?",
-                    (batch_id, meta["vm_name"]),
-                ).fetchone()
-                if vrow:
-                    vstorm_run = {"namespace": vrow["namespace"]}
-                    if vrow["run_meta_json"]:
-                        loaded = json.loads(vrow["run_meta_json"])
-                        # Rows stored before the column held all settings are a bare cmdline list.
-                        vstorm_run.update(
-                            loaded if isinstance(loaded, dict) else {"cmdline": loaded}
-                        )
+            vstorm_run = self._vm_run_settings(batch_id, meta.get("vm_name"))
             return {"meta": meta, "payload": payload, "vstorm_run": vstorm_run}
 
     def _result_filter_clauses(

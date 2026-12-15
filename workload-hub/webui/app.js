@@ -34,6 +34,9 @@ const {
   vmRowHtml,
   vmsPagePath,
   payloadSummaryHtml,
+  vmIdentityHtml,
+  vmJobsRowsHtml,
+  vstormRunHtml,
   vmsColumnCount,
   summarizeBatchList,
   summarizeWorkload,
@@ -218,7 +221,7 @@ async function render() {
     else if (route.name === "timestamps") await renderTimestamps(app);
     else if (route.name === "batch-timestamps") await renderBatchTimestamps(app, route.batchId);
     else if (route.name === "run") await renderRun(app, route.batchId);
-    else if (route.name === "vm") await renderVmPayload(app, route.batchId, route.vm);
+    else if (route.name === "vm") await renderVm(app, route.batchId, route.vm);
     else if (route.name === "cycle") await renderCycle(app, route.batchId, route.vm, route.cycle);
     else if (route.name === "payload") await renderPayload(app, route.batchId, route.resultId);
     else await renderRuns(app);
@@ -1338,21 +1341,42 @@ async function downloadResultsCsv(batchId, btn) {
   }
 }
 
-/** Each VM runs its workload once: open the payload of its newest job. */
-async function renderVmPayload(app, batchId, vm) {
-  const requestApiBase = currentApiBase();
-  const requestHash = location.hash;
+/** One VM: where and how it was created, its sizing, and its jobs (each opens a payload). */
+async function renderVm(app, batchId, vm) {
   const data = await api(
     `/v1/batches/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(vm)}`
   );
-  // A late response must not pull the user back after they navigated away
-  // or switched the collector.
-  if (location.hash !== requestHash || currentApiBase() !== requestApiBase) return;
-  // Keep the server's order: it matches the table row, including error records
-  // that carry no start/stop time.
-  const newest = (data.cycles || [])[0];
-  if (!newest) throw new Error(`no payload yet for ${vm}`);
-  location.replace(`#/runs/${encodeURIComponent(batchId)}/payload/${encodeURIComponent(newest.result_id)}`);
+  setCrumbs([
+    { label: "Batches", href: "#/runs" },
+    { label: batchId, href: `#/runs/${encodeURIComponent(batchId)}` },
+    { label: vm },
+  ]);
+  const details = [vmIdentityHtml(data.identity), vstormRunHtml(data.vstorm_run)]
+    .filter(Boolean)
+    .join("\n");
+  const jobs = vmJobsRowsHtml(batchId, data.cycles);
+  app.innerHTML = `
+    <div class="panel">
+      <h2 style="margin:0">${escapeHtml(vm)}</h2>
+      <div class="muted">${escapeHtml(batchId)}</div>
+      <dl class="kv" style="margin-top:1rem">
+        ${details || '<dt>Details</dt><dd class="muted">—</dd>'}
+      </dl>
+    </div>
+    <div class="panel">
+      <h3 style="margin-top:0">Jobs</h3>
+      ${
+        jobs
+          ? `<div class="table-wrap"><table><thead><tr><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th><th>TPM</th><th>NOPM</th><th></th></tr></thead><tbody id="vm-jobs">${jobs}</tbody></table></div>`
+          : '<div class="muted">No jobs reported yet.</div>'
+      }
+    </div>`;
+  document.querySelectorAll("#vm-jobs tr[data-href]").forEach((tr) => {
+    tr.addEventListener("click", (e) => {
+      if (e.target.closest("a")) return;
+      location.hash = tr.dataset.href;
+    });
+  });
 }
 
 async function renderCycle(app, batchId, vm, cycle) {
@@ -1376,7 +1400,10 @@ async function renderPayload(app, batchId, resultId) {
     { label: "Batches", href: "#/runs" },
     { label: batchId, href: `#/runs/${encodeURIComponent(batchId)}` },
     ...(meta.vm_name
-      ? [{ label: meta.vm_name }]
+      ? [{
+          label: meta.vm_name,
+          href: `#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(meta.vm_name)}`,
+        }]
       : []),
     { label: "Payload" },
   ]);
