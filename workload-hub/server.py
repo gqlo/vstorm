@@ -969,6 +969,10 @@ class Store:
                 "SELECT * FROM vm_policies WHERE batch_id = ? AND vm_name = ?",
                 (batch_id, vm_name),
             ).fetchone()
+            if row is None and vm_name in self._deleted_vm_names(batch_id):
+                # A still-running agent polls a deleted VM: answer idle, but
+                # do not recreate the vm_policies row.
+                return self._policy_row_to_dict(None, batch_id, vm_name)
             if row is None:
                 mode = (default_mode or "idle").strip().lower()
                 if mode not in ("idle", "once", "count", "forever", "stop"):
@@ -1033,6 +1037,8 @@ class Store:
                 "SELECT revision FROM vm_policies WHERE batch_id = ? AND vm_name = ?",
                 (batch_id, vm_name),
             ).fetchone()
+            if row is None and vm_name in self._deleted_vm_names(batch_id):
+                return  # deleted from the run page; heartbeats must not revive it
             if row is None:
                 self._conn.execute(
                     """
@@ -3337,7 +3343,12 @@ class Store:
                 """,
                 (batch_id, vm_name, batch_id, vm_name),
             ).fetchone()
-            if not rows and not known:
+            owned = [
+                r for r in rows
+                if _normalize_record_type(str(r["record_type"] or ""))
+                not in ("manifest", "heartbeat")
+            ]
+            if not owned and not known:
                 return False
             root = self.data_dir.resolve()
             doomed = []

@@ -2589,6 +2589,29 @@ class TestStoreQueries(unittest.TestCase):
         self.store.ingest(self._manifest("dvr", ["ns/vm1", "ns/vm2"]))
         self.assertEqual(self._vm_names("dvr"), ["vm1", "vm2"])
 
+    def test_delete_vm_is_not_revived_by_agent_poll_or_heartbeat(self) -> None:
+        # Review finding: a guest agent that keeps polling/heartbeating after
+        # the delete must not recreate vm_policies and ghost the VM back.
+        self.store.ingest(_fio_payload(batch_id="dvg", vm="vm1", cycle=1))
+        self.store.ingest(self._heartbeat("dvg", "vm1"))
+        self.assertTrue(self.store.delete_vm("dvg", "vm1"))
+        pol = self.store.get_policy("dvg", "vm1", default_mode="forever")
+        self.assertEqual(pol["mode"], "idle")
+        self.assertFalse(pol["run"])
+        self.store.ingest(self._heartbeat("dvg", "vm1"))
+        self.assertEqual(self._vm_names("dvg"), [])
+        rows = self.store._conn.execute(
+            "SELECT 1 FROM vm_policies WHERE batch_id = ? AND vm_name = ?", ("dvg", "vm1")
+        ).fetchall()
+        self.assertEqual(rows, [])
+
+    def test_delete_vm_twice_returns_false(self) -> None:
+        # The kept heartbeat row must not make a repeat DELETE succeed.
+        self.store.ingest(_fio_payload(batch_id="dvt", vm="vm1", cycle=1))
+        self.store.ingest(self._heartbeat("dvt", "vm1"))
+        self.assertTrue(self.store.delete_vm("dvt", "vm1"))
+        self.assertFalse(self.store.delete_vm("dvt", "vm1"))
+
     def test_delete_vm_failed_unlink_still_removes_rows(self) -> None:
         # Rows are committed before files are unlinked: an unlink error leaves
         # at worst an orphaned file, never rows pointing at missing files.
