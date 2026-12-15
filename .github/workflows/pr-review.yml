@@ -19,7 +19,7 @@ env:
   CLOUD_ML_REGION: global
   VERTEX_MODEL: claude-sonnet-5
   # Used when VERTEX_MODEL fails (quota / usage limit, org policy, outage).
-  VERTEX_FALLBACK_MODEL: claude-haiku-5-5
+  VERTEX_FALLBACK_MODEL: claude-haiku-4-5@20251001
 
 jobs:
   # Job 1: Claude narrative on open; Diff size on open and every push
