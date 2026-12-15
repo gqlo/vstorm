@@ -157,7 +157,10 @@ to `RESULT_SERVER_URL` with retry + a pending spool — mirroring
 [`report_result` in workload/fio/fio_workload.sh](../workload/fio/fio_workload.sh).
 For `HDB_DB=pg`, the payload's `workload` object also lists every `HDB_PG_*` tuning
 variable in the table below: the string given when set, `null` when unset (engine
-default), so a result shows the settings it ran with.
+default), so a result shows the settings it ran with. A top-level `pg_effective`
+object adds what PostgreSQL actually used for those parameters, defaults included, read
+from `pg_settings` after the server starts: `value`, `unit` and `source` (`default`,
+`configuration file`, ...). It is omitted when the query returns nothing.
 It also still writes `/root/hammerdb-result.txt` for humans. See
 [workload result sync and dashboard](workload-result-sync-and-dashboard.md). Set
 `RESULT_SERVER_URL` via `--env` (vstorm auto-injects `VSTORM_BATCH_ID`).

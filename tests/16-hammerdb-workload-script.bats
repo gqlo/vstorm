@@ -48,9 +48,18 @@ case "$script" in
 esac
 exit 0
 MOCKEOF
-    for _b in sudo psql chown; do
+    for _b in psql chown; do
         printf '#!/bin/bash\nexit 0\n' > "$_HDB_MOCK_BIN/$_b"
     done
+    # sudo answers the pg_settings snapshot query from HDB_MOCK_PG_SETTINGS
+    # (name|setting|unit|source lines) so tests can assert the payload carries it.
+    cat > "$_HDB_MOCK_BIN/sudo" << 'MOCKEOF'
+#!/bin/bash
+if [[ "$*" == *"FROM pg_settings"* && -n "${HDB_MOCK_PG_SETTINGS:-}" ]]; then
+    printf '%s\n' "$HDB_MOCK_PG_SETTINGS"
+fi
+exit "${HDB_MOCK_SUDO_EXIT:-0}"
+MOCKEOF
     # systemctl logs each invocation so tests can assert which unit was started.
     # HDB_MOCK_SYSTEMCTL_SILENT_LIST makes list-unit-files print nothing, so a
     # test can simulate a guest without the mariadb unit (detection is by
@@ -764,6 +773,33 @@ PY
     grep -q '"HDB_PG_JIT": "off"' "$payload"
     # Settings left unset are still listed, as null (engine default).
     grep -q '"HDB_PG_WORK_MEM": null' "$payload"
+    _hdb_cleanup
+}
+
+@test "HDB: result payload carries the live pg_settings (defaults included) as pg_effective" {
+    _hdb_prepare
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
+    export VSTORM_BATCH_ID="hdbpgeff" RESULT_RETRY=1 RESULT_TIMEOUT=1
+    export HDB_MOCK_PG_SETTINGS=$'shared_buffers|16384|8kB|configuration file\njit|on||default'
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    local payload="$HDB_RESULTS_DIR/tproc-c-payload.json"
+    python3 - "$payload" << 'PY'
+import json, sys
+eff = json.load(open(sys.argv[1]))["pg_effective"]
+assert eff["shared_buffers"] == {"value": "16384", "unit": "8kB", "source": "configuration file"}, eff
+assert eff["jit"] == {"value": "on", "unit": None, "source": "default"}, eff
+PY
+    _hdb_cleanup
+}
+
+@test "HDB: pg_effective is omitted when the pg_settings query returns nothing" {
+    _hdb_prepare
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
+    export VSTORM_BATCH_ID="hdbpgnoeff" RESULT_RETRY=1 RESULT_TIMEOUT=1
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    ! grep -q pg_effective "$HDB_RESULTS_DIR/tproc-c-payload.json"
     _hdb_cleanup
 }
 

@@ -66,6 +66,8 @@ BUILD_MARKER="${HDB_BUILD_MARKER:-/var/lib/vstorm-hammerdb-build.done}"
 HDB_BUILD_LOG="${HDB_BUILD_LOG:-/root/hammerdb-build.log}"
 HDB_RESULT_TXT="${HDB_RESULT_TXT:-/root/hammerdb-result.txt}"
 HDB_RESULTS_DIR="${HDB_RESULTS_DIR:-/root/hammerdb-results}"
+# Live pg_settings snapshot taken after the server starts (pg only).
+PG_EFFECTIVE_FILE="${HDB_RESULTS_DIR}/pg-effective-settings.txt"
 
 # Optional dedicated DB disk. Defaults to VSTORM_DATA_DISK (the by-id path vstorm
 # injects for --data-disk-size); both empty leaves the engine on the root filesystem.
@@ -283,6 +285,7 @@ report_result() {
         pg_vars+="${pg_vars:+ }${var%%:*}"
     done
     if ! RESULT_STATUS="$status" RESULT_ERROR_MESSAGE="$error_message" HDB_PG_VARS="$pg_vars" \
+    HDB_PG_EFFECTIVE_FILE="$PG_EFFECTIVE_FILE" \
     python3 - "${hdb_json:-}" "$payload_file" \
         "$reported_at_unix" "$started_at" "$stopped_at" \
         "$BOOT_TIMESTAMP_UNIX" "$SERVICE_START_UNIX" \
@@ -374,6 +377,22 @@ if db == "pg":
     # Every tunable is listed; null means unset (the engine default applied).
     for key in os.environ.get("HDB_PG_VARS", "").split():
         payload["workload"][key] = os.environ.get(key, "").strip() or None
+    # What the server actually used (defaults included), from pg_settings:
+    # name|setting|unit|source per line. Omitted when the query did not run.
+    eff_path = os.environ.get("HDB_PG_EFFECTIVE_FILE", "")
+    if eff_path and os.path.isfile(eff_path):
+        effective = {}
+        with open(eff_path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("|")
+                if len(parts) == 4 and parts[0]:
+                    effective[parts[0]] = {
+                        "value": parts[1],
+                        "unit": parts[2] or None,
+                        "source": parts[3],
+                    }
+        if effective:
+            payload["pg_effective"] = effective
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(payload, f)
     f.write("\n")
@@ -738,6 +757,11 @@ init_postgres() {
 		echo "PostgreSQL tuning settings in effect:"
 		sudo -u postgres psql -tAc "SELECT name || ' = ' || setting || ' ' || coalesce(unit, '') || ' (' || source || ')' FROM pg_settings WHERE name IN ($pg_names) ORDER BY name;" || true
 	fi
+	# Record what the server actually runs with (defaults included) for the result
+	# payload. Best effort: a failed query just leaves the payload without it.
+	rm -f "$PG_EFFECTIVE_FILE"
+	sudo -u postgres psql -tAF '|' -c "SELECT name, setting, coalesce(unit, ''), source FROM pg_settings WHERE name IN ($pg_names) ORDER BY name;" \
+		> "$PG_EFFECTIVE_FILE" 2>/dev/null || rm -f "$PG_EFFECTIVE_FILE"
 	# Passwords must match build.tcl / run.tcl.
 	sudo -u postgres psql -c "ALTER ROLE postgres WITH PASSWORD 'postgres';"
 	sudo -u postgres psql -tc "SELECT 1 FROM pg_roles WHERE rolname='tpcc'" \

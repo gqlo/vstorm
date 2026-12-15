@@ -43,7 +43,7 @@ vstorm --batch-id=mem-tiering-proj --basename=hammerdb-tuning \
   superusers). Sizes outside PostgreSQL's range (for example `work_mem` below 64kB)
   are rejected too.
 - **On/off:** `on`, `off`, `true` or `false` (any case), written as `on` or `off`.
-- **Limits:** the docs suggest `shared_buffers` of about 25% of RAM on a dedicated
+- **Limits:** the docs suggest [`shared_buffers`][sb] of about 25% of RAM on a dedicated
   server and say more than 40% is unlikely to help; vstorm does not check the value
   against the VM's RAM. `max_connections` below `HDB_VU` prints a warning, since
   virtual users would fail to connect. `autovacuum_max_workers` is itself capped by
