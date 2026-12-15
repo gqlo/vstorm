@@ -70,7 +70,7 @@ the `HDB_*` parameters at boot, so one image can serve every schema size and
 clusters with no outbound network — a first-boot HammerDB download is the slowest
 and most failure-prone step, and this avoids it.
 
-Pick `HDB_DB` to match what the image contains (`pg`, `mysql`, or `maria`).
+Pick `HDB_DB` to match what the image contains (`pg`, `mysql`, `maria`, or `mssql`).
 Server packages alone are not enough — HammerDB’s drivers load the client `.so`
 at schema build / run time:
 
@@ -79,6 +79,7 @@ at schema build / run time:
 | `pg` (default) | `postgresql-server` | `postgresql-libs` / `libpq` (`libpq.so.5`) |
 | `mysql` | MySQL server (`mysqld`) | HammerDB 6.1 needs **`libmysqlclient.so.24`** (MySQL **8.4** client). MySQL 8.0’s `.so.21` is not enough — bake 8.4 libs (or a 8.4 tarball lib dir + `/etc/ld.so.conf.d/`) |
 | `maria` | `mariadb-server` | `libmariadb.so.3` (MariaDB client) |
+| `mssql` | `mssql-server` | `msodbcsql18` (ODBC Driver 18), plus `mssql-tools18` for `sqlcmd`/`bcp` and `unixODBC-devel`. See [SQL Server](#sql-server-hdb_dbmssql) |
 
 Missing client libs fail every virtual user (e.g. Postgres: `Failed to load Pgtcl` /
 `libpq.so.5: cannot open shared object file`).
@@ -201,7 +202,7 @@ Override with `--env KEY=VAL` (repeat as needed):
 
 | Parameter | Description |
 |-----------|-------------|
-| `HDB_DB` | HammerDB target prefix: `pg` (default), `mysql`, `maria` |
+| `HDB_DB` | Database: `pg` (default), `mysql`, `maria`, `mssql` |
 | `HDB_WAREHOUSES` | TPROC-C schema size in warehouses (default `4`) |
 | `HDB_VU` | Virtual users (benchmark clients; default `4`) |
 | `HDB_RAMPUP` | Ramp-up minutes before measurement (default `2`) |
@@ -209,7 +210,7 @@ Override with `--env KEY=VAL` (repeat as needed):
 | `HDB_TIMEPROFILE` | Per-transaction latency via HammerDB's time profiler: `true` (default) or `false` |
 | `HDB_DATA_DISK` | Block device for the engine datadir; defaults to `VSTORM_DATA_DISK` (auto-injected for `--data-disk-size`); both unset = root disk |
 | `HDB_DATA_FSTYPE` | Filesystem for the data disk (default `xfs`) |
-| `HDB_DATA_MOUNT` | Mount point for the data disk (Postgres default: `PGDATA`'s parent; others: `/var/lib/vstorm-dbdata`); datadir is a subdirectory of it |
+| `HDB_DATA_MOUNT` | Mount point for the data disk (Postgres default: `PGDATA`'s parent; MySQL/MariaDB: `/var/lib/vstorm-dbdata`; SQL Server: `/var/opt/mssql`, not changeable with a data disk); datadir is a subdirectory of it |
 | `RESULT_SERVER_URL` | Collector results URL for the post-run JSON POST |
 | `VSTORM_BATCH_ID` / `VSTORM_VM_NAME` | Auto-injected by vstorm for result join |
 
@@ -274,6 +275,45 @@ vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
 - Defaults, restart rules, and the official documentation links are in
   [PostgreSQL memory and CPU tuning](hammerdb-tuning.md).
 
+### SQL Server (`HDB_DB=mssql`)
+
+The image needs HammerDB, `mssql-server`, `mssql-tools18` and `unixODBC-devel`.
+On RHEL 9:
+
+```bash
+curl -fsSL https://packages.microsoft.com/config/rhel/9/mssql-server-2025.repo \
+  -o /etc/yum.repos.d/mssql-server-2025.repo
+curl -fsSL https://packages.microsoft.com/config/rhel/9/prod.repo \
+  -o /etc/yum.repos.d/mssql-release.repo
+dnf install -y mssql-server
+ACCEPT_EULA=Y dnf install -y mssql-tools18 unixODBC-devel
+```
+
+Do not run `mssql-conf setup` in the image: the workload runs it at first boot.
+If the image is already configured and you use no data disk, set
+`HDB_MSSQL_SA_PASSWORD` to the image's `sa` password.
+
+| Env var | Meaning | Default |
+|---------|---------|---------|
+| `HDB_MSSQL_ACCEPT_EULA` | Must be `Y`: accepts Microsoft's [license terms](https://aka.ms/useterms) | unset (run stops) |
+| `HDB_MSSQL_SA_PASSWORD` | `sa` password; at least 8 characters from 3 of 4 character classes | `Vstorm-Hdb-1` |
+| `HDB_MSSQL_PID` | Edition. SQL Server 2022 images need `Developer` | `EnterpriseDeveloper` |
+| `HDB_MSSQL_MEMORY_MB` | Server memory limit in MB (at least 2048) | 60% of the VM's RAM |
+
+```bash
+vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+  --dv-url=<url-of-your-mssql-image> \
+  --env HDB_DB=mssql --env HDB_MSSQL_ACCEPT_EULA=Y \
+  --data-disk-size=50Gi --cores=4 --memory=8Gi --vms=1
+```
+
+For memory, parallelism and `tempdb` settings, see
+[SQL Server tuning](hammerdb-tuning.md#sql-server).
+
+With a data disk, the whole of `/var/opt/mssql` (system databases, `tempdb`,
+`tpcc` and logs) is on that disk. Developer editions are for non-production use,
+and Microsoft's license terms may restrict publishing benchmark results.
+
 ## The cloud-init profile
 
 The profile is
@@ -314,7 +354,7 @@ Notes:
   automate in a pipeline.
 - `$env(HDB_*)` reads the values vstorm injected into
   `/etc/default/vstorm-guest-env` (exported by `hammerdb_workload.sh`).
-- `diset` keys are **DB-specific** (`pg_*`, `mysql_*`, `maria_*`).
+- `diset` keys are **DB-specific** (`pg_*`, `mysql_*`, `maria_*`, `mssqls_*`).
   `build.tcl` / `run.tcl` branch on `$env(HDB_DB)`; `hammerdb_workload.sh`
   initializes, starts, and drops `tpcc` for that engine.
 - **Job JSON.** `run.tcl` parses the hex job id and prints `VSTORM_JOBID …`.

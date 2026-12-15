@@ -1,7 +1,8 @@
-# HammerDB workload: PostgreSQL memory and CPU tuning
+# HammerDB workload: database memory and CPU tuning
 
 Settings you can pass to the [HammerDB workload](cloud-init-hammerdb-workload.md)
-with `--env` when `HDB_DB=pg`. Leave a variable unset to keep PostgreSQL's default.
+with `--env`. The sections below up to [SQL Server](#sql-server) apply to
+`HDB_DB=pg`; leave a variable unset to keep PostgreSQL's default.
 Defaults and behavior were checked against the PostgreSQL 19 documentation on
 2026-12-15.
 
@@ -93,6 +94,41 @@ sudo -u postgres psql -d tpcc -c "SELECT round(100*sum(blks_hit)/nullif(sum(blks
 A block that misses `shared_buffers` may still come from the OS page cache. This
 reading of `blks_hit` and `blks_read` was not checked against the statistics docs.
 
+## SQL Server
+
+These apply when `HDB_DB=mssql`. Leave a variable unset to keep the server's
+value. Each takes a whole number. Guidance was checked against Microsoft Learn
+on 2026-12-15.
+
+| Area | Env var | Setting | Default | Microsoft's guidance |
+|------|---------|---------|---------|----------------------|
+| Memory | `HDB_MSSQL_MEMORY_MB` | [`memory.memorylimitmb`][mconf]: whole server | vstorm: 60% of RAM | Below physical RAM |
+| Memory | `HDB_MSSQL_MAX_SERVER_MEMORY_MB` | [`max server memory (MB)`][mmem]: buffer pool, at least 128 | 2147483647 | Below the memory limit |
+| Memory | `HDB_MSSQL_MIN_SERVER_MEMORY_MB` | [`min server memory (MB)`][mmem] | 0 | Set it in VMs; no value given |
+| CPU | `HDB_MSSQL_MAXDOP` | [`max degree of parallelism`][mdop]: 0 to 32767 | see the page | One NUMA node: up to the vCPU count, at most 8 |
+| CPU | `HDB_MSSQL_COST_THRESHOLD` | [`cost threshold for parallelism`][mcost]: 0 to 32767 | 5 | Raise in small steps for OLTP |
+| CPU | `HDB_MSSQL_MAX_WORKER_THREADS` | [`max worker threads`][mthr]: 0 (automatic) or 128 to 65535 | 0 | Keep the default for most systems |
+| tempdb | `HDB_MSSQL_TEMPDB_FILES` | [data files][mos]: 1 to 64 | set by setup | One per logical CPU, up to 8 |
+
+```bash
+vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+  --dv-url=<url-of-your-mssql-image> \
+  --env HDB_DB=mssql --env HDB_MSSQL_ACCEPT_EULA=Y \
+  --env HDB_MSSQL_MAXDOP=4 --env HDB_MSSQL_TEMPDB_FILES=4 \
+  --data-disk-size=50Gi --cores=4 --memory=8Gi --vms=1
+```
+
+The workload applies these after the server starts, with `sp_configure` and
+`ALTER DATABASE tempdb ADD FILE`. They persist in the server: removing a
+variable does not restore the default on an existing VM, and
+`HDB_MSSQL_TEMPDB_FILES` only ever adds files, sized like the first one. Each
+result carries the values in use under `mssql_effective`.
+
+Not set by vstorm, because they change the guest beyond the database:
+write-through (`control.writethrough`, `control.alternatewritethrough` and trace
+flag 3979, for storage that supports FUA), `noatime` on the data filesystem, and
+the TuneD `mssql` profile. See the [Linux performance guidance][mos].
+
 ## References
 
 - [Resource consumption][res]: memory and worker-process settings
@@ -114,3 +150,9 @@ reading of `blks_hit` and `blks_read` was not checked against the statistics doc
 [mpmw]: https://www.postgresql.org/docs/current/runtime-config-resource.html#GUC-MAX-PARALLEL-MAINTENANCE-WORKERS
 [setting]: https://www.postgresql.org/docs/current/config-setting.html
 [alter]: https://www.postgresql.org/docs/current/sql-altersystem.html
+[mconf]: https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-configure-mssql-conf
+[mmem]: https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/server-memory-server-configuration-options
+[mdop]: https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/configure-the-max-degree-of-parallelism-server-configuration-option
+[mcost]: https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/configure-the-cost-threshold-for-parallelism-server-configuration-option
+[mthr]: https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/configure-the-max-worker-threads-server-configuration-option
+[mos]: https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-performance-best-practices

@@ -1,9 +1,14 @@
 # TPROC-C timed run. HDB_DB selects the HammerDB target prefix:
-#   pg | mysql | maria
-dbset db $env(HDB_DB)
+#   pg | mysql | maria | mssql
+# HammerDB calls SQL Server "mssqls"; the other names match HDB_DB.
+set target $env(HDB_DB)
+if {$target eq "mssql"} {
+    set target mssqls
+}
+dbset db $target
 dbset bm TPC-C
 # Per-transaction latency report; must be set before loadscript.
-diset tpcc $env(HDB_DB)_timeprofile $env(HDB_TIMEPROFILE)
+diset tpcc ${target}_timeprofile $env(HDB_TIMEPROFILE)
 
 switch -- $env(HDB_DB) {
     pg {
@@ -40,8 +45,22 @@ switch -- $env(HDB_DB) {
         diset tpcc maria_rampup $env(HDB_RAMPUP)
         diset tpcc maria_duration $env(HDB_DURATION)
     }
+    mssql {
+        diset connection mssqls_linux_server localhost
+        diset connection mssqls_linux_authent sql
+        diset connection mssqls_linux_odbc {ODBC Driver 18 for SQL Server}
+        diset connection mssqls_uid sa
+        diset connection mssqls_pass $env(HDB_MSSQL_SA_PASSWORD)
+        diset connection mssqls_encrypt_connection true
+        # The guest's server uses a self-signed certificate.
+        diset connection mssqls_trust_server_cert true
+        diset tpcc mssqls_dbase tpcc
+        diset tpcc mssqls_driver timed
+        diset tpcc mssqls_rampup $env(HDB_RAMPUP)
+        diset tpcc mssqls_duration $env(HDB_DURATION)
+    }
     default {
-        error "unsupported HDB_DB=$env(HDB_DB) (want pg|mysql|maria)"
+        error "unsupported HDB_DB=$env(HDB_DB) (want pg|mysql|maria|mssql)"
     }
 }
 
