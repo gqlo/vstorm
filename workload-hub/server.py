@@ -535,6 +535,12 @@ class Store:
                     PRIMARY KEY (batch_id, vm_name)
                 );
                 CREATE INDEX IF NOT EXISTS idx_batch_vms_batch ON batch_vms(batch_id, vm_name);
+
+                CREATE TABLE IF NOT EXISTS deleted_vms (
+                    batch_id TEXT NOT NULL,
+                    vm_name TEXT NOT NULL,
+                    PRIMARY KEY (batch_id, vm_name)
+                );
                 """
             )
             self._conn.commit()
@@ -867,6 +873,12 @@ class Store:
                 )
                 self._replace_batch_vms(batch_id, payload)
             else:
+                if vm_name and not (_is_heartbeat(record_type) or _is_error(record_type)):
+                    # Fresh cycle data for a deleted VM name: it is live again.
+                    self._conn.execute(
+                        "DELETE FROM deleted_vms WHERE batch_id = ? AND vm_name = ?",
+                        (batch_id, str(vm_name)),
+                    )
                 # Ensure batch row exists even if only cycles arrived
                 self._conn.execute(
                     """
@@ -957,6 +969,10 @@ class Store:
                 "SELECT * FROM vm_policies WHERE batch_id = ? AND vm_name = ?",
                 (batch_id, vm_name),
             ).fetchone()
+            if row is None and vm_name in self._deleted_vm_names(batch_id):
+                # A still-running agent polls a deleted VM: answer idle, but
+                # do not recreate the vm_policies row.
+                return self._policy_row_to_dict(None, batch_id, vm_name)
             if row is None:
                 mode = (default_mode or "idle").strip().lower()
                 if mode not in ("idle", "once", "count", "forever", "stop"):
@@ -1021,6 +1037,8 @@ class Store:
                 "SELECT revision FROM vm_policies WHERE batch_id = ? AND vm_name = ?",
                 (batch_id, vm_name),
             ).fetchone()
+            if row is None and vm_name in self._deleted_vm_names(batch_id):
+                return  # deleted from the run page; heartbeats must not revive it
             if row is None:
                 self._conn.execute(
                     """
@@ -2218,6 +2236,9 @@ class Store:
             | set(vm_ssh_ready_map)
         ):
             named.setdefault(name, None)
+        # Names deleted from the run page stay deleted across manifest re-posts.
+        for dname in self._deleted_vm_names(batch_id):
+            named.pop(dname, None)
 
         rows = []
         for name, ns in named.items():
@@ -2249,6 +2270,14 @@ class Store:
                 """,
                 rows,
             )
+
+    def _deleted_vm_names(self, batch_id: str) -> set[str]:
+        return {
+            r["vm_name"]
+            for r in self._conn.execute(
+                "SELECT vm_name FROM deleted_vms WHERE batch_id = ?", (batch_id,)
+            )
+        }
 
     def _ensure_batch_vm_index(self, batch_id: str) -> None:
         """Backfill batch_vms from manifest once for legacy rows."""
@@ -2511,6 +2540,7 @@ class Store:
                 "SELECT vm_name FROM batch_vms WHERE batch_id = ?", (batch_id,)
             )
         }
+        existing |= self._deleted_vm_names(batch_id)
         extras: set[str] = set()
         for r in self._conn.execute(
             "SELECT vm_name FROM vm_policies WHERE batch_id = ?", (batch_id,)
@@ -3231,6 +3261,7 @@ class Store:
             self._conn.execute("DELETE FROM batches WHERE batch_id = ?", (batch_id,))
             self._conn.execute("DELETE FROM vm_policies WHERE batch_id = ?", (batch_id,))
             self._conn.execute("DELETE FROM batch_vms WHERE batch_id = ?", (batch_id,))
+            self._conn.execute("DELETE FROM deleted_vms WHERE batch_id = ?", (batch_id,))
             self._conn.commit()
         batch_dir = self.results_dir / _safe_name(batch_id)
         if batch_dir.is_dir():
@@ -3282,6 +3313,88 @@ class Store:
                 (batch_id, result_id),
             )
             self._conn.commit()
+
+        self._refresh_batch_list_stats(batch_id)
+        return True
+
+    def delete_vm(self, batch_id: str, vm_name: str) -> bool:
+        """Delete one VM's stored results, payload files, policy and index row.
+
+        Returns False when the batch has no such VM. Rows are deleted and
+        committed first, then payload files are unlinked best-effort, so a
+        failed unlink can never leave rows pointing at missing files. The name
+        is recorded in deleted_vms so heartbeat rows and the kept manifest do
+        not bring the VM back; new cycle data for the name clears that record.
+        Manifest/heartbeat records are batch-level and are kept.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT result_id, file_path, record_type FROM results
+                WHERE batch_id = ? AND COALESCE(vm_name, hostname) = ?
+                """,
+                (batch_id, vm_name),
+            ).fetchall()
+            known = self._conn.execute(
+                """
+                SELECT 1 FROM batch_vms WHERE batch_id = ? AND vm_name = ?
+                UNION ALL
+                SELECT 1 FROM vm_policies WHERE batch_id = ? AND vm_name = ?
+                """,
+                (batch_id, vm_name, batch_id, vm_name),
+            ).fetchone()
+            owned = [
+                r for r in rows
+                if _normalize_record_type(str(r["record_type"] or ""))
+                not in ("manifest", "heartbeat")
+            ]
+            if not owned and not known:
+                return False
+            root = self.data_dir.resolve()
+            doomed = []
+            paths = []
+            for row in rows:
+                rt = _normalize_record_type(str(row["record_type"] or ""))
+                if rt in ("manifest", "heartbeat"):
+                    continue
+                if row["file_path"]:
+                    path = (self.data_dir / row["file_path"]).resolve()
+                    try:
+                        path.relative_to(root)
+                    except ValueError:
+                        pass  # outside the data dir: not ours to delete
+                    else:
+                        paths.append(path)
+                doomed.append(row["result_id"])
+            self._conn.executemany(
+                "DELETE FROM results WHERE batch_id = ? AND result_id = ?",
+                [(batch_id, rid) for rid in doomed],
+            )
+            self._conn.executemany(
+                """
+                UPDATE batches SET batch_result_id = NULL
+                WHERE batch_id = ? AND batch_result_id = ?
+                """,
+                [(batch_id, rid) for rid in doomed],
+            )
+            self._conn.execute(
+                "DELETE FROM vm_policies WHERE batch_id = ? AND vm_name = ?",
+                (batch_id, vm_name),
+            )
+            self._conn.execute(
+                "DELETE FROM batch_vms WHERE batch_id = ? AND vm_name = ?",
+                (batch_id, vm_name),
+            )
+            self._conn.execute(
+                "INSERT OR IGNORE INTO deleted_vms (batch_id, vm_name) VALUES (?, ?)",
+                (batch_id, vm_name),
+            )
+            self._conn.commit()
+            for path in paths:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass  # row is gone; an orphaned file is harmless
 
         self._refresh_batch_list_stats(batch_id)
         return True
@@ -3508,6 +3621,20 @@ def make_handler(app: App):
                     )
                 except ValueError as exc:
                     self._json(400, {"error": str(exc)})
+                except Exception as exc:  # noqa: BLE001
+                    self._json(500, {"error": str(exc)})
+                return
+
+            m = re.fullmatch(r"/v1/batches/([^/]+)/vms/([^/]+)", path)
+            if m:
+                try:
+                    if not app.store.delete_vm(m.group(1), m.group(2)):
+                        self._json(404, {"error": "batch/vm not found"})
+                        return
+                    self._json(
+                        200,
+                        {"deleted": True, "batch_id": m.group(1), "vm_name": m.group(2)},
+                    )
                 except Exception as exc:  # noqa: BLE001
                     self._json(500, {"error": str(exc)})
                 return

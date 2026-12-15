@@ -184,7 +184,7 @@ describe("payloadSummaryHtml", () => {
 });
 
 describe("vmsTheadHtml / vmsColumnCount", () => {
-  it("includes only the headers for enabled columns, after the 7 fixed ones", () => {
+  it("includes only the headers for enabled columns, after the 8 fixed ones", () => {
     const cols = { iops: false, bw: false, tpm: true, nopm: true,
  p95: false,
  p99: false, error: false };
@@ -195,14 +195,14 @@ describe("vmsTheadHtml / vmsColumnCount", () => {
     assert.doesNotMatch(html, /IOPS avg/);
     assert.doesNotMatch(html, /BW avg/);
     assert.doesNotMatch(html, /Error/);
-    assert.equal(lib.vmsColumnCount(cols), 9);
+    assert.equal(lib.vmsColumnCount(cols), 10);
   });
 
-  it("counts 7 when no optional columns are enabled", () => {
+  it("counts 8 when no optional columns are enabled", () => {
     const cols = { iops: false, bw: false, tpm: false, nopm: false,
  p95: false,
  p99: false, error: false };
-    assert.equal(lib.vmsColumnCount(cols), 7);
+    assert.equal(lib.vmsColumnCount(cols), 8);
   });
 });
 
@@ -227,6 +227,11 @@ describe("vmRowHtml", () => {
       /<td>1,111<\/td>\s*<td>2,222 B\/s<\/td>\s*<td>3,333<\/td>\s*<td>4,444<\/td>/
     );
     assert.match(html, /href="#\/runs\/b1\/vms\/vm-1">Payload</);
+  });
+
+  it("renders a select checkbox keyed by VM name, and a select-all header", () => {
+    assert.match(lib.vmRowHtml("b1", vm, cols), /class="vm-check" data-vm="vm-1"/);
+    assert.match(lib.vmsTheadHtml(cols), /id="vm-check-all"/);
   });
 
   it("has no link before any job reports", () => {
@@ -842,5 +847,53 @@ describe("HammerDB latency", () => {
       latest_metrics: { neword_p95_ms: { sum: 30, vms: 3 } },
     });
     assert.deepEqual(out, { neword_p95_ms: 10 });
+  });
+});
+
+describe("deleteVmsConfirmText", () => {
+  it("lists a few names", () => {
+    assert.equal(
+      lib.deleteVmsConfirmText(["a", "b"]),
+      "Delete 2 VMs (a, b) and all their stored results?"
+    );
+    assert.match(lib.deleteVmsConfirmText(["a"]), /Delete 1 VM \(a\)/);
+  });
+
+  it("caps long lists", () => {
+    const names = Array.from({ length: 200 }, (_, i) => `vm${i}`);
+    const text = lib.deleteVmsConfirmText(names);
+    assert.ok(text.includes("vm4, ... and 195 more"));
+    assert.ok(!text.includes("vm5,"));
+  });
+});
+
+describe("deleteVmsSequentially", () => {
+  it("continues past failures and treats 404 as deleted", async () => {
+    const calls = [];
+    const res = await lib.deleteVmsSequentially(["a", "b", "c", "d"], async (n) => {
+      calls.push(n);
+      if (n === "b") throw Object.assign(new Error("not found"), { status: 404 });
+      if (n === "c") throw new Error("boom");
+    });
+    assert.deepEqual(calls, ["a", "b", "c", "d"]);
+    assert.deepEqual(res.deleted, ["a", "b", "d"]);
+    assert.deepEqual(res.failed, [{ name: "c", message: "boom" }]);
+  });
+
+  it("handles an empty list", async () => {
+    assert.deepEqual(await lib.deleteVmsSequentially([], async () => {}), {
+      deleted: [],
+      failed: [],
+    });
+  });
+});
+
+describe("deleteVmsFailureText", () => {
+  it("reports every failed VM", () => {
+    const text = lib.deleteVmsFailureText([
+      { name: "a", message: "x" },
+      { name: "b", message: "y" },
+    ]);
+    assert.equal(text, "Delete failed for 2 VMs:\na: x\nb: y");
   });
 });

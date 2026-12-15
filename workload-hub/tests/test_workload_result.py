@@ -2526,6 +2526,126 @@ class TestStoreQueries(unittest.TestCase):
         self.assertEqual(batch["cycle_count"], 1)
         self.assertFalse(self.store.delete_result("del1", "missing-id"))
 
+    def test_delete_vm_removes_its_results_files_and_index_row(self) -> None:
+        a = self.store.ingest(_fio_payload(batch_id="delvm", vm="vm1", cycle=1))
+        self.store.ingest(_fio_payload(batch_id="delvm", vm="vm1", cycle=2))
+        self.store.ingest(_fio_payload(batch_id="delvm", vm="vm2", cycle=1))
+        path = self.store.data_dir / self.store.get_result("delvm", a["result_id"])["meta"]["file_path"]
+        self.assertTrue(self.store.delete_vm("delvm", "vm1"))
+        self.assertFalse(path.is_file())
+        names = [v["vm_name"] for v in self.store.list_batch_vms("delvm", limit=50, offset=0)["items"]]
+        self.assertEqual(names, ["vm2"])
+        self.assertEqual(self.store.get_vm("delvm", "vm1")["cycle_count"], 0)
+        self.assertFalse(self.store.delete_vm("delvm", "nope"))
+
+    def _manifest(self, batch_id: str, vms: list[str]) -> dict:
+        return {
+            "schema_version": 1,
+            "record_type": "batch",
+            "source": "vstorm",
+            "batch_id": batch_id,
+            "basename": "b",
+            "total_vms": len(vms),
+            "vms": vms,
+            "reported_at": "2026-07-22T05:50:00Z",
+        }
+
+    def _heartbeat(self, batch_id: str, vm: str) -> dict:
+        return {
+            "schema_version": 1,
+            "record_type": "heartbeat",
+            "source": "guest",
+            "workload_kind": "fio",
+            "batch_id": batch_id,
+            "vm_name": vm,
+            "agent_state": "idle",
+            "reported_at": "2026-07-22T05:54:00Z",
+        }
+
+    def _vm_names(self, batch_id: str) -> list[str]:
+        items = self.store.list_batch_vms(batch_id, limit=50, offset=0)["items"]
+        return sorted(v["vm_name"] for v in items)
+
+    def test_delete_vm_stays_deleted_with_heartbeat_and_manifest(self) -> None:
+        # Review finding: heartbeat rows (kept) must not re-add the VM via
+        # _sync_extra_vm_names, and an emptied batch must not be rebuilt from
+        # the kept manifest by _ensure_batch_vm_index.
+        self.store.ingest(self._manifest("dvk", ["ns/vm1", "ns/vm2"]))
+        self.store.ingest(self._heartbeat("dvk", "vm1"))
+        self.store.ingest(_fio_payload(batch_id="dvk", vm="vm1", cycle=1))
+        self.assertEqual(self._vm_names("dvk"), ["vm1", "vm2"])
+        self.assertTrue(self.store.delete_vm("dvk", "vm1"))
+        self.assertEqual(self._vm_names("dvk"), ["vm2"])
+        self.assertTrue(self.store.delete_vm("dvk", "vm2"))
+        self.assertEqual(self._vm_names("dvk"), [])
+
+    def test_delete_vm_survives_manifest_repost_and_revives_on_new_cycle(self) -> None:
+        self.store.ingest(self._manifest("dvr", ["ns/vm1", "ns/vm2"]))
+        self.assertTrue(self.store.delete_vm("dvr", "vm1"))
+        self.store.ingest(self._manifest("dvr", ["ns/vm1", "ns/vm2"]))
+        self.assertEqual(self._vm_names("dvr"), ["vm2"])
+        # Fresh cycle data for the same name makes it live again.
+        self.store.ingest(_fio_payload(batch_id="dvr", vm="vm1", cycle=1))
+        self.store.ingest(self._manifest("dvr", ["ns/vm1", "ns/vm2"]))
+        self.assertEqual(self._vm_names("dvr"), ["vm1", "vm2"])
+
+    def test_delete_vm_is_not_revived_by_agent_poll_or_heartbeat(self) -> None:
+        # Review finding: a guest agent that keeps polling/heartbeating after
+        # the delete must not recreate vm_policies and ghost the VM back.
+        self.store.ingest(_fio_payload(batch_id="dvg", vm="vm1", cycle=1))
+        self.store.ingest(self._heartbeat("dvg", "vm1"))
+        self.assertTrue(self.store.delete_vm("dvg", "vm1"))
+        pol = self.store.get_policy("dvg", "vm1", default_mode="forever")
+        self.assertEqual(pol["mode"], "idle")
+        self.assertFalse(pol["run"])
+        self.store.ingest(self._heartbeat("dvg", "vm1"))
+        self.assertEqual(self._vm_names("dvg"), [])
+        rows = self.store._conn.execute(
+            "SELECT 1 FROM vm_policies WHERE batch_id = ? AND vm_name = ?", ("dvg", "vm1")
+        ).fetchall()
+        self.assertEqual(rows, [])
+
+    def test_delete_vm_stays_deleted_after_late_error_record(self) -> None:
+        self.store.ingest(_fio_payload(batch_id="dve", vm="vm1", cycle=1))
+        self.assertTrue(self.store.delete_vm("dve", "vm1"))
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "error",
+                "source": "guest",
+                "workload_kind": "fio",
+                "batch_id": "dve",
+                "vm_name": "vm1",
+                "status": "post_error",
+                "reported_at": "2026-07-22T05:53:00Z",
+                "cycle": 2,
+            }
+        )
+        self.assertEqual(self._vm_names("dve"), [])
+
+    def test_delete_vm_twice_returns_false(self) -> None:
+        # The kept heartbeat row must not make a repeat DELETE succeed.
+        self.store.ingest(_fio_payload(batch_id="dvt", vm="vm1", cycle=1))
+        self.store.ingest(self._heartbeat("dvt", "vm1"))
+        self.assertTrue(self.store.delete_vm("dvt", "vm1"))
+        self.assertFalse(self.store.delete_vm("dvt", "vm1"))
+
+    def test_delete_vm_failed_unlink_still_removes_rows(self) -> None:
+        # Rows are committed before files are unlinked: an unlink error leaves
+        # at worst an orphaned file, never rows pointing at missing files.
+        self.store.ingest(_fio_payload(batch_id="dvu", vm="vm1", cycle=1))
+        with mock.patch.object(Path, "unlink", side_effect=OSError("permission denied")):
+            self.assertTrue(self.store.delete_vm("dvu", "vm1"))
+        self.assertEqual(self.store.get_vm("dvu", "vm1")["cycle_count"], 0)
+        self.assertEqual(self._vm_names("dvu"), [])
+
+    def test_delete_batch_clears_deleted_vm_records(self) -> None:
+        self.store.ingest(self._manifest("dvb", ["ns/vm1"]))
+        self.assertTrue(self.store.delete_vm("dvb", "vm1"))
+        self.assertTrue(self.store.delete_batch("dvb"))
+        self.store.ingest(self._manifest("dvb", ["ns/vm1"]))
+        self.assertEqual(self._vm_names("dvb"), ["vm1"])
+
     def test_delete_result_missing_payload_still_deletes_row(self) -> None:
         # An already-missing payload file counts as cleaned up: the row goes.
         r1 = self.store.ingest(_fio_payload(batch_id="delmiss", vm="vm1", cycle=1))
@@ -2859,6 +2979,14 @@ class TestHTTPApi(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=5) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
+
+    def test_delete_vm_http(self) -> None:
+        self._json("POST", "/v1/results", _fio_payload(batch_id="xdv", vm="vm1", cycle=1))
+        status, body = self._json("DELETE", "/v1/batches/xdv/vms/vm1")
+        self.assertEqual(status, 200)
+        self.assertEqual(body.get("vm_name"), "vm1")
+        status, _ = self._json("DELETE", "/v1/batches/xdv/vms/vm1")
+        self.assertEqual(status, 404)
 
     def test_delete_result_http(self) -> None:
         _, posted = self._json("POST", "/v1/results", _fio_payload(batch_id="xd1", cycle=1))

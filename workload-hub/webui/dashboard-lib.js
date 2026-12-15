@@ -141,7 +141,7 @@
 
   /** Header row for the run-detail VMs table, with optional columns per `cols`. */
   function vmsTheadHtml(cols) {
-    return `<tr><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th>${
+    return `<tr><th class="col-check"><input type="checkbox" id="vm-check-all" aria-label="Select all VMs" /></th><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th>${
       cols.iops ? "<th>IOPS avg</th>" : ""
     }${cols.bw ? "<th>BW avg</th>" : ""}${cols.tpm ? "<th>TPM</th>" : ""}${
       cols.nopm ? "<th>NOPM</th>" : ""
@@ -158,6 +158,7 @@
     const hasJob = v.latest_job_type != null;
     const href = `#/runs/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(v.vm_name)}`;
     return `<tr${hasJob ? ` class="clickable" data-href="${href}"` : ""}>
+              <td class="col-check"><input type="checkbox" class="vm-check" data-vm="${escapeHtml(v.vm_name)}" aria-label="Select ${escapeHtml(v.vm_name)}" /></td>
               <td class="mono">${hasJob ? `<a href="${href}">${escapeHtml(v.vm_name)}</a>` : escapeHtml(v.vm_name)}</td>
               <td class="mono">${escapeHtml(v.latest_job_type || "—")}</td>
               <td>${hasJob ? statusBadge(v.latest_job_status, rc) : "—"}</td>
@@ -204,9 +205,9 @@
         ${payload.error_message ? `<dt>Error</dt><dd>${escapeHtml(payload.error_message)}</dd>` : ""}`;
   }
 
-  /** Total column count for the run-detail VMs table (7 fixed + optional ones). */
+  /** Total column count for the run-detail VMs table (8 fixed + optional ones). */
   function vmsColumnCount(cols) {
-    return 7 + Object.values(cols).filter(Boolean).length;
+    return 8 + Object.values(cols).filter(Boolean).length;
   }
 
   /** Summary-strip totals for the runs list: batch count, configured VMs, error records. */
@@ -673,6 +674,42 @@
     return { page: p, pageSize: size, total: n, totalPages, start, end };
   }
 
+  // Confirm prompt for deleting VMs: names are capped so a select-all on a big
+  // run does not produce an unreadable dialog.
+  function deleteVmsConfirmText(names, maxShown) {
+    const list = Array.isArray(names) ? names : [];
+    const max = Math.max(1, Math.floor(Number(maxShown) || 5));
+    const shown = list.slice(0, max).join(", ");
+    const more = list.length > max ? `, ... and ${list.length - max} more` : "";
+    const n = list.length;
+    return `Delete ${n} VM${n === 1 ? "" : "s"} (${shown}${more}) and all their stored results?`;
+  }
+
+  // Delete names one by one without stopping at the first failure. A 404 means
+  // the VM is already gone (another tab, a retry) and counts as deleted.
+  async function deleteVmsSequentially(names, deleteFn) {
+    const deleted = [];
+    const failed = [];
+    for (const name of names) {
+      try {
+        await deleteFn(name);
+        deleted.push(name);
+      } catch (err) {
+        if (err && err.status === 404) deleted.push(name);
+        else failed.push({ name, message: err && err.message ? err.message : String(err) });
+      }
+    }
+    return { deleted, failed };
+  }
+
+  function deleteVmsFailureText(failed) {
+    const list = Array.isArray(failed) ? failed : [];
+    return (
+      `Delete failed for ${list.length} VM${list.length === 1 ? "" : "s"}:\n` +
+      list.map((f) => `${f.name}: ${f.message}`).join("\n")
+    );
+  }
+
   function slicePage(items, page, pageSize) {
     const list = items || [];
     const meta = pagerMeta(list.length, page, pageSize);
@@ -794,6 +831,9 @@
     DEFAULT_PAGE_SIZE,
     pagerMeta,
     slicePage,
+    deleteVmsConfirmText,
+    deleteVmsSequentially,
+    deleteVmsFailureText,
     normalizeApiBase,
     apiUrl,
     DEFAULT_API_CACHE_TTL_MS,
