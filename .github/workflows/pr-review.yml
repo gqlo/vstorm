@@ -444,6 +444,15 @@ jobs:
             --allowedTools "Read,Write,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git:*),Bash(grep:*),Bash(awk:*),Bash(cat:*),Bash(ls:*),Bash(find:*)"
             --disallowedTools "Bash(sudo:*),Bash(apt:*),Bash(apt-get:*),Bash(bats:*),Bash(shellcheck:*),Bash(yamllint:*),Bash(markdownlint:*),Bash(markdownlint-cli2:*),Bash(npx:*),Bash(npm:*),Bash(pip:*),Bash(pip3:*),Bash(python:*),Bash(python3:*),Bash(node:*),Bash(make:*),Bash(gcc:*),Bash(./vstorm:*),Bash(vstorm:*)"
 
+      - name: Upload primary log before the fallback runs
+        if: steps.claude.outcome == 'failure' && steps.claude.outputs.execution_file != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-execution-log-primary-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
+          path: ${{ steps.claude.outputs.execution_file }}
+          retention-days: 14
+          if-no-files-found: warn
+
       # The primary can fail after publishing (e.g. --max-turns); do not pay for
       # and post a second review in that case.
       - name: Check whether the review was already posted
@@ -456,7 +465,8 @@ jobs:
             repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
         run: |
           count=$(gh api "$COMMENTS?since=$SINCE&per_page=100" \
-            --jq '[.[] | select(.body | startswith("<!-- claude-review-summary -->"))] | length')
+            --jq '[.[] | select(.user.login == "claude[bot]"
+              and (.body | startswith("<!-- claude-review-summary -->")))] | length')
           echo "count=$count" >> "$GITHUB_OUTPUT"
           if [[ "$count" != "0" ]]; then
             echo "::warning::Primary review failed after posting; skipping the fallback."
