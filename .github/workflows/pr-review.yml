@@ -389,6 +389,13 @@ jobs:
 
             The PR branch is already checked out in the working directory.
 
+            The change under review is the output of
+            `gh pr diff ${{ github.event.pull_request.number }}`; run it before
+            looking for new findings. The checkout is shallow (one commit), so
+            `git show HEAD` and `git log` present the whole repository as new:
+            do not use them to work out what changed. Report only problems in
+            or caused by that diff, and read other files only to check it.
+
             Maintain ONE persistent review comment and update it in place on every
             push — never post a new review comment per commit. Identify it by the
             marker `<!-- claude-review-summary -->` as the first line of its body.
@@ -440,7 +447,7 @@ jobs:
             do NOT submit a formal APPROVE or REQUEST CHANGES review event.
           claude_args: |
             --model ${{ env.VERTEX_MODEL }}
-            --max-turns 30
+            --max-turns 50
             --allowedTools "Read,Write,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git:*),Bash(grep:*),Bash(awk:*),Bash(cat:*),Bash(ls:*),Bash(find:*)"
             --disallowedTools "Bash(sudo:*),Bash(apt:*),Bash(apt-get:*),Bash(bats:*),Bash(shellcheck:*),Bash(yamllint:*),Bash(markdownlint:*),Bash(markdownlint-cli2:*),Bash(npx:*),Bash(npm:*),Bash(pip:*),Bash(pip3:*),Bash(python:*),Bash(python3:*),Bash(node:*),Bash(make:*),Bash(gcc:*),Bash(./vstorm:*),Bash(vstorm:*)"
 
@@ -483,7 +490,7 @@ jobs:
           prompt: *review_prompt
           claude_args: |
             --model ${{ env.VERTEX_FALLBACK_MODEL }}
-            --max-turns 30
+            --max-turns 50
             --allowedTools "Read,Write,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git:*),Bash(grep:*),Bash(awk:*),Bash(cat:*),Bash(ls:*),Bash(find:*)"
             --disallowedTools "Bash(sudo:*),Bash(apt:*),Bash(apt-get:*),Bash(bats:*),Bash(shellcheck:*),Bash(yamllint:*),Bash(markdownlint:*),Bash(markdownlint-cli2:*),Bash(npx:*),Bash(npm:*),Bash(pip:*),Bash(pip3:*),Bash(python:*),Bash(python3:*),Bash(node:*),Bash(make:*),Bash(gcc:*),Bash(./vstorm:*),Bash(vstorm:*)"
 
