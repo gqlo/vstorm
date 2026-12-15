@@ -34,7 +34,7 @@ const {
   vmRowHtml,
   vmsPagePath,
   payloadSummaryHtml,
-  vmIdentityHtml,
+  vmDetailsHtml,
   vmJobsRowsHtml,
   vstormRunHtml,
   vmsColumnCount,
@@ -1343,17 +1343,20 @@ async function downloadResultsCsv(batchId, btn) {
 
 /** One VM: where and how it was created, its sizing, and its jobs (each opens a payload). */
 async function renderVm(app, batchId, vm) {
+  const requestApiBase = currentApiBase();
+  const requestHash = location.hash;
   const data = await api(
     `/v1/batches/${encodeURIComponent(batchId)}/vms/${encodeURIComponent(vm)}`
   );
+  // A late response must not overwrite the page after the user navigated away
+  // or switched the collector.
+  if (location.hash !== requestHash || currentApiBase() !== requestApiBase) return;
   setCrumbs([
     { label: "Batches", href: "#/runs" },
     { label: batchId, href: `#/runs/${encodeURIComponent(batchId)}` },
     { label: vm },
   ]);
-  const details = [vmIdentityHtml(data.identity), vstormRunHtml(data.vstorm_run)]
-    .filter(Boolean)
-    .join("\n");
+  const details = vmDetailsHtml(data.identity, data.vstorm_run);
   const jobs = vmJobsRowsHtml(batchId, data.cycles);
   app.innerHTML = `
     <div class="panel">

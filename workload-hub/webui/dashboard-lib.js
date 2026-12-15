@@ -225,12 +225,16 @@
     return lines.length ? lines.join("\n") : "—";
   }
 
-  /**
-   * Settings of the vstorm run that created a VM (namespace, storage, cmdline,
-   * guest env), as summary-list entries; empty when none were recorded.
-   */
-  function vstormRunHtml(run) {
-    if (!run || typeof run !== "object") return "";
+  /** `<dt>/<dd>` summary-list entries from [label, value, extraAttrs] rows. */
+  function dlRowsHtml(rows) {
+    return rows
+      .map(([k, v, attr]) => `<dt>${k}</dt><dd class="mono"${attr || ""}>${escapeHtml(v)}</dd>`)
+      .join("\n        ");
+  }
+
+  /** Rows for the settings of the vstorm run that created a VM; empty when none. */
+  function vstormRunRows(run) {
+    if (!run || typeof run !== "object") return [];
     const rows = [];
     if (run.namespace) rows.push(["Namespace", run.namespace, ""]);
     if (run.storage_class || run.volume_mode) {
@@ -242,13 +246,19 @@
     if (run.guest_env && Object.keys(run.guest_env).length) {
       rows.push(["guest env", formatGuestEnv(run.guest_env), ' style="white-space:pre-wrap"']);
     }
-    return rows
-      .map(([k, v, attr]) => `<dt>${k}</dt><dd class="mono"${attr}>${escapeHtml(v)}</dd>`)
-      .join("\n        ");
+    return rows;
   }
 
-  /** Identity entries (host, sizing, OS) of the VM detail page; empty when unknown. */
-  function vmIdentityHtml(identity) {
+  /**
+   * Settings of the vstorm run that created a VM (namespace, storage, cmdline,
+   * guest env), as summary-list entries; empty when none were recorded.
+   */
+  function vstormRunHtml(run) {
+    return dlRowsHtml(vstormRunRows(run));
+  }
+
+  /** Rows for the VM's host, sizing and OS; empty when unknown. */
+  function vmIdentityRows(identity) {
     const id = identity || {};
     const rows = [];
     if (id.hostname) rows.push(["Hostname", id.hostname]);
@@ -258,7 +268,25 @@
     }
     if (id.os_release) rows.push(["OS", id.os_release]);
     if (id.kernel_version) rows.push(["Kernel", id.kernel_version]);
-    return rows.map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("\n        ");
+    return rows;
+  }
+
+  /** Identity entries (host, sizing, OS) of the VM detail page; empty when unknown. */
+  function vmIdentityHtml(identity) {
+    return dlRowsHtml(vmIdentityRows(identity));
+  }
+
+  /**
+   * The VM detail page's summary list: identity first, with the vstorm cmdline
+   * straight after the hostname, then the rest of the run's settings.
+   */
+  function vmDetailsHtml(identity, run) {
+    const rows = vmIdentityRows(identity);
+    const runRows = vstormRunRows(run);
+    const cmd = runRows.find((r) => r[0] === "vstorm cmdline");
+    const rest = runRows.filter((r) => r !== cmd);
+    if (cmd) rows.splice(rows.findIndex((r) => r[0] === "Hostname") + 1, 0, cmd);
+    return dlRowsHtml([...rows, ...rest]);
   }
 
   /** Table rows of one VM's jobs (newest first), each linking to its payload. */
@@ -906,6 +934,7 @@
     payloadSummaryHtml,
     formatGuestEnv,
     vmIdentityHtml,
+    vmDetailsHtml,
     vmJobsRowsHtml,
     vstormRunHtml,
     vmsColumnCount,

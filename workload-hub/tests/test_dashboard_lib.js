@@ -231,6 +231,23 @@ describe("vmIdentityHtml / vmJobsRowsHtml", () => {
   });
 });
 
+describe("vmDetailsHtml", () => {
+  const identity = { hostname: "h1", cpu_count: 4, os_release: "RHEL" };
+  const run = { namespace: "ns", cmdline: ["vstorm", "--vms=2"], guest_env: { A: "1" } };
+
+  it("puts the vstorm cmdline right after the hostname", () => {
+    const labels = [...lib.vmDetailsHtml(identity, run).matchAll(/<dt>([^<]+)<\/dt>/g)].map((m) => m[1]);
+    assert.deepEqual(labels, ["Hostname", "vstorm cmdline", "vCPUs", "OS", "Namespace", "guest env"]);
+  });
+
+  it("still shows the cmdline first when there is no hostname, and works without a run", () => {
+    const labels = [...lib.vmDetailsHtml({ cpu_count: 2 }, run).matchAll(/<dt>([^<]+)<\/dt>/g)].map((m) => m[1]);
+    assert.deepEqual(labels.slice(0, 2), ["vstorm cmdline", "vCPUs"]);
+    assert.match(lib.vmDetailsHtml(identity, null), /<dt>Hostname<\/dt>/);
+    assert.equal(lib.vmDetailsHtml(null, null), "");
+  });
+});
+
 describe("formatGuestEnv", () => {
   it("puts known knobs first, sorts the rest, skips blanks", () => {
     assert.equal(lib.formatGuestEnv({ B: "2", A: "1", FIO_BS: "4k", E: "" }), "FIO_BS=4k\nA=1\nB=2");
