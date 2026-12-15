@@ -21,6 +21,14 @@
 #   HDB_DATA_FSTYPE sets the filesystem (default xfs). With no data disk the
 #   workload refuses to run (a root-disk DB pollutes storage results); set
 #   HDB_ALLOW_ROOT_DISK=1 to opt into running on the root filesystem.
+# PostgreSQL tuning (optional, HDB_DB=pg only; unset = engine default). Sizes
+#   (N<kB|MB|GB|TB>): HDB_PG_SHARED_BUFFERS,
+#   HDB_PG_EFFECTIVE_CACHE_SIZE, HDB_PG_WORK_MEM, HDB_PG_MAINTENANCE_WORK_MEM.
+#   Counts: HDB_PG_MAX_CONNECTIONS, HDB_PG_AUTOVACUUM_MAX_WORKERS,
+#   HDB_PG_MAX_WORKER_PROCESSES, HDB_PG_MAX_PARALLEL_WORKERS,
+#   HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER, HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS.
+#   On/off: HDB_PG_JIT. Written to postgresql.auto.conf before the server starts
+#   (see docs/hammerdb-memory-tuning.md).
 
 set -euo pipefail
 
@@ -32,6 +40,10 @@ case "$HDB_DB" in
         exit 1
         ;;
 esac
+
+if [[ "$HDB_DB" != pg && -n "$(compgen -A variable HDB_PG_ || true)" ]]; then
+    echo "WARNING: HDB_PG_* settings only apply to HDB_DB=pg; ignored for $HDB_DB" >&2
+fi
 
 export HDB_WAREHOUSES="${HDB_WAREHOUSES:-4}"
 export HDB_VU="${HDB_VU:-4}"
@@ -514,7 +526,113 @@ FLUSH PRIVILEGES;
 SQL
 }
 
+# PostgreSQL settings vstorm can manage: "<parameter>:<env var>:<kind>", where kind
+# is "mem" (a size: N<kB|MB|GB|TB>), "int" (a non-negative integer) or "bool"
+# (on|off).
+PG_TUNABLES=(
+	shared_buffers:HDB_PG_SHARED_BUFFERS:mem
+	effective_cache_size:HDB_PG_EFFECTIVE_CACHE_SIZE:mem
+	work_mem:HDB_PG_WORK_MEM:mem
+	maintenance_work_mem:HDB_PG_MAINTENANCE_WORK_MEM:mem
+	max_connections:HDB_PG_MAX_CONNECTIONS:int
+	autovacuum_max_workers:HDB_PG_AUTOVACUUM_MAX_WORKERS:int
+	jit:HDB_PG_JIT:bool
+	max_worker_processes:HDB_PG_MAX_WORKER_PROCESSES:int
+	max_parallel_workers:HDB_PG_MAX_PARALLEL_WORKERS:int
+	max_parallel_workers_per_gather:HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER:int
+	max_parallel_maintenance_workers:HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS:int
+)
+
+# Print the postgresql.auto.conf lines for the requested PostgreSQL settings
+# (nothing when none are set). Exits non-zero with an ERROR on stderr for a
+# malformed value. Warns (does not fail) when a parallel-worker limit exceeds the
+# pool it draws from, because PostgreSQL silently caps it there.
+_pg_conf_lines() {
+	local entry key var kind val
+	local -A want=()
+	for entry in "${PG_TUNABLES[@]}"; do
+		IFS=: read -r key var kind <<<"$entry"
+		val="${!var:-}"
+		[[ -n "$val" ]] || continue
+		want[$key]="$val"
+		case "$kind" in
+			mem)
+				# A unit is required: PostgreSQL reads a bare number as 8kB pages
+				# (or kB), which is too easy to misread.
+				if [[ ! "$val" =~ ^[1-9][0-9]*(kB|MB|GB|TB)$ ]]; then
+					echo "ERROR: invalid $var=$val (want a size like 512MB or 2GB: a whole number plus kB, MB, GB or TB)" >&2
+					return 1
+				fi
+				printf "%s = '%s'\n" "$key" "$val"
+				;;
+			int)
+				if [[ ! "$val" =~ ^[0-9]+$ ]]; then
+					echo "ERROR: invalid $var=$val (want a non-negative integer)" >&2
+					return 1
+				fi
+				want[$key]=$((10#$val))
+				if [[ "$key" == max_connections ]] && (( want[$key] < 1 )); then
+					echo "ERROR: invalid $var=$val (PostgreSQL needs at least 1 connection)" >&2
+					return 1
+				fi
+				printf '%s = %s\n' "$key" "${want[$key]}"
+				;;
+			bool)
+				case "${val,,}" in
+					on|true) printf "%s = 'on'\n" "$key" ;;
+					off|false) printf "%s = 'off'\n" "$key" ;;
+					*)
+						echo "ERROR: invalid $var=$val (want on or off)" >&2
+						return 1
+						;;
+				esac
+				;;
+		esac
+	done
+	# PostgreSQL's default for each pool is 8 when unset.
+	local pool="${want[max_worker_processes]:-8}" par="${want[max_parallel_workers]:-8}"
+	if [[ -n "${want[max_parallel_workers]:-}" ]] && (( par > pool )); then
+		echo "WARNING: HDB_PG_MAX_PARALLEL_WORKERS=$par exceeds max_worker_processes=$pool; PostgreSQL will cap it at $pool" >&2
+	fi
+	if [[ -n "${want[max_connections]:-}" ]] && (( want[max_connections] < HDB_VU )); then
+		echo "WARNING: HDB_PG_MAX_CONNECTIONS=${want[max_connections]} is below HDB_VU=$HDB_VU; virtual users will fail to connect" >&2
+	fi
+	for key in max_parallel_workers_per_gather max_parallel_maintenance_workers; do
+		if [[ -n "${want[$key]:-}" ]] && (( want[$key] > par || want[$key] > pool )); then
+			echo "WARNING: $key=${want[$key]} exceeds the available parallel worker pool (max_parallel_workers=$par, max_worker_processes=$pool); PostgreSQL will cap it" >&2
+		fi
+	done
+}
+
+# Make postgresql.auto.conf carry exactly the settings requested now: replace any
+# earlier vstorm-written values for the managed keys, and drop them when the
+# variable is no longer set so a rerun falls back to the engine default. The file
+# is rewritten in place (not via sed -i) so postgres keeps owning it. Sets
+# PG_CONF_CHANGED=1 when the contents changed.
+_apply_pg_conf() {
+	local lines="$1" conf="$DB_DATADIR/postgresql.auto.conf" old new entry keys=""
+	for entry in "${PG_TUNABLES[@]}"; do
+		keys+="${keys:+|}${entry%%:*}"
+	done
+	PG_CONF_CHANGED=0
+	old=$(cat "$conf" 2>/dev/null || true)
+	new=$(grep -vE "^[[:space:]]*($keys)[[:space:]]*=" <<<"$old" || true)
+	if [[ -n "$lines" ]]; then
+		new+=${new:+$'\n'}$lines
+	fi
+	[[ "$new" == "$old" ]] && return 0
+	printf '%s\n' "$new" > "$conf"
+	chown "$DB_DATA_OWNER" "$conf"
+	PG_CONF_CHANGED=1
+}
+
 init_postgres() {
+	# Resolve the tuning settings first so a bad value fails before initdb.
+	local pg_conf pg_names="" entry
+	pg_conf=$(_pg_conf_lines)
+	for entry in "${PG_TUNABLES[@]}"; do
+		pg_names+="${pg_names:+,}'${entry%%:*}'"
+	done
 	# HammerDB connects over TCP as the superuser WITH a password, so the
 	# postgres role needs a password and pg_hba must allow password auth on
 	# loopback (default RHEL pg_hba uses ident/peer).
@@ -528,7 +646,18 @@ init_postgres() {
 	fi
 	printf 'host all all 127.0.0.1/32 md5\nhost all all ::1/128 md5\n' \
 		>> "$DB_DATADIR/pg_hba.conf"
-	_start_db_unit postgresql
+	_apply_pg_conf "$pg_conf"
+	# A server that is already up (enabled at boot, or a rerun) keeps its old
+	# settings until restarted; shared_buffers is read only at server start.
+	if (( PG_CONF_CHANGED )) && systemctl is-active --quiet postgresql; then
+		systemctl restart postgresql
+	else
+		_start_db_unit postgresql
+	fi
+	if [[ -n "$pg_conf" ]]; then
+		echo "PostgreSQL tuning settings in effect:"
+		sudo -u postgres psql -tAc "SELECT name || ' = ' || setting || coalesce(unit, '') || ' (' || source || ')' FROM pg_settings WHERE name IN ($pg_names) ORDER BY name;" || true
+	fi
 	# Passwords must match build.tcl / run.tcl.
 	sudo -u postgres psql -c "ALTER ROLE postgres WITH PASSWORD 'postgres';"
 	sudo -u postgres psql -tc "SELECT 1 FROM pg_roles WHERE rolname='tpcc'" \

@@ -232,6 +232,42 @@ vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
   --cores=8 --memory=16Gi --vms=5 --wait
 ```
 
+### PostgreSQL tuning (`HDB_DB=pg`)
+
+Optional. Leave a variable unset to keep PostgreSQL's own default. Values are
+applied before the server starts (a running server is restarted if needed), and the
+effective values are printed in the VM log.
+
+| Env var | PostgreSQL setting | Default | Example | Unit |
+|---------|--------------------|---------|---------|------|
+| `HDB_PG_SHARED_BUFFERS` | `shared_buffers` (DB page cache, allocates RAM) | 128 MB | `2GB` | size |
+| `HDB_PG_EFFECTIVE_CACHE_SIZE` | `effective_cache_size` (planner hint, allocates nothing) | 4 GB | `6GB` | size |
+| `HDB_PG_WORK_MEM` | `work_mem` (per sort or hash operation) | 4 MB | `16MB` | size |
+| `HDB_PG_MAINTENANCE_WORK_MEM` | `maintenance_work_mem` (VACUUM, CREATE INDEX) | 64 MB | `512MB` | size |
+| `HDB_PG_MAX_WORKER_PROCESSES` | `max_worker_processes` (pool for all parallel workers) | 8 | `16` | count |
+| `HDB_PG_MAX_PARALLEL_WORKERS` | `max_parallel_workers` (parallel workers system-wide) | 8 | `12` | count |
+| `HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER` | `max_parallel_workers_per_gather` (workers per query, `0` = off) | 2 | `4` | count |
+| `HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS` | `max_parallel_maintenance_workers` (workers for index build, `0` = off) | 2 | `4` | count |
+| `HDB_PG_AUTOVACUUM_MAX_WORKERS` | `autovacuum_max_workers` (concurrent autovacuum workers) | 3 | `5` | count |
+| `HDB_PG_JIT` | `jit` (JIT compilation of queries) | version-dependent | `on`, `off` | on/off |
+| `HDB_PG_MAX_CONNECTIONS` | `max_connections` (concurrent backends; keep at least `HDB_VU`) | 100 | `200` | count |
+
+```bash
+vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+  --env HDB_PG_SHARED_BUFFERS=4GB --env HDB_PG_EFFECTIVE_CACHE_SIZE=12GB \
+  --env HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER=4 \
+  --cores=8 --memory=16Gi --data-disk-size=50G --vms=1
+```
+
+- Sizes are a whole number plus `kB`, `MB`, `GB` or `TB` (case-sensitive), such as
+  `512MB`. Percentages and bare numbers are rejected.
+- Counts are whole numbers; `jit` takes `on` or `off`. A limit above the worker pool it draws from (a
+  `max_parallel_workers` above `max_worker_processes`, for instance) prints a warning,
+  because PostgreSQL silently caps it.
+- A bad value stops the run before the database is created.
+- Defaults, restart rules, and the official documentation links are in
+  [PostgreSQL memory and CPU tuning](hammerdb-memory-tuning.md).
+
 ## The cloud-init profile
 
 The profile is
@@ -420,6 +456,7 @@ captured, it is just not yet rendered as HammerDB-specific metrics.
 ### References
 
 - [HammerDB CLI / pipeline automation](https://www.hammerdb.com/docs6.1/ch01s14.html#d0e755) — autopilot build/run commands
+- [PostgreSQL memory and CPU tuning](hammerdb-memory-tuning.md) — tuning table, rules, and sources
 - [cloud-init and fio workload](cloud-init-fio-workload.md) — sibling storage workload (full result-sync boilerplate)
 - [cloud-init and stress-ng workload](cloud-init-stress-ng-workload.md) — sibling CPU/memory workload
 - [workload result sync and dashboard](workload-result-sync-and-dashboard.md) — result push + collector/dashboard

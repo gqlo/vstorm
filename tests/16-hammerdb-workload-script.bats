@@ -60,6 +60,11 @@ MOCKEOF
 if [[ -n "${HDB_MOCK_SYSTEMCTL_SILENT_LIST:-}" && "$1" == "list-unit-files" ]]; then
     exit 0
 fi
+# is-active reports the unit as down unless a test says otherwise, so the
+# default flow starts (not restarts) the server.
+if [[ "$1" == "is-active" ]]; then
+    exit "${HDB_MOCK_ACTIVE_EXIT:-3}"
+fi
 echo "MOCK systemctl $*"
 exit "${HDB_MOCK_SYSTEMCTL_EXIT:-0}"
 MOCKEOF
@@ -726,5 +731,266 @@ PY
     [ "$status" -ne 0 ]
     [[ "$output" == *"MOCK mysql_install_db"* ]]
     [[ "$output" != *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+# ===================================================================
+# PostgreSQL tuning: HDB_PG_SHARED_BUFFERS / _EFFECTIVE_CACHE_SIZE and the parallel-worker limits
+# ===================================================================
+
+@test "HDB: HDB_PG_SHARED_BUFFERS writes shared_buffers to postgresql.auto.conf before the start" {
+    _hdb_prepare
+    export HDB_PG_SHARED_BUFFERS=2GB
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx "shared_buffers = '2GB'" "$PGDATA/postgresql.auto.conf"
+    ! grep -q effective_cache_size "$PGDATA/postgresql.auto.conf"
+    [[ "$output" == *"PostgreSQL tuning settings in effect:"* ]]
+    [[ "$output" == *"MOCK systemctl enable --now postgresql"* ]]
+    [[ "$output" == *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: no HDB_PG_* memory vars leaves postgresql.auto.conf untouched" {
+    _hdb_prepare
+    unset HDB_PG_SHARED_BUFFERS HDB_PG_EFFECTIVE_CACHE_SIZE
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ ! -e "$PGDATA/postgresql.auto.conf" ]]
+    [[ "$output" != *"PostgreSQL tuning settings in effect"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: rerun replaces stale vstorm values, drops unset keys, keeps unrelated settings" {
+    _hdb_prepare
+    printf "# managed\nrandom_page_cost = 1.1\nshared_buffers = '1kB'\neffective_cache_size = '1GB'\n" \
+        > "$PGDATA/postgresql.auto.conf"
+    export HDB_PG_SHARED_BUFFERS=1GB      # effective_cache_size no longer requested
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx "random_page_cost = 1.1" "$PGDATA/postgresql.auto.conf"
+    grep -qx "# managed" "$PGDATA/postgresql.auto.conf"
+    grep -qx "shared_buffers = '1GB'" "$PGDATA/postgresql.auto.conf"
+    [ "$(grep -c '^shared_buffers' "$PGDATA/postgresql.auto.conf")" -eq 1 ]
+    ! grep -q effective_cache_size "$PGDATA/postgresql.auto.conf"
+    _hdb_cleanup
+}
+
+@test "HDB: a changed setting restarts an already-running PostgreSQL" {
+    _hdb_prepare
+    export HDB_PG_SHARED_BUFFERS=1GB HDB_MOCK_ACTIVE_EXIT=0
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MOCK systemctl restart postgresql"* ]]
+    [[ "$output" != *"MOCK systemctl enable --now postgresql"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: an unchanged setting does not restart a running PostgreSQL" {
+    _hdb_prepare
+    printf "shared_buffers = '1GB'\n" > "$PGDATA/postgresql.auto.conf"
+    export HDB_PG_SHARED_BUFFERS=1GB HDB_MOCK_ACTIVE_EXIT=0
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"MOCK systemctl restart postgresql"* ]]
+    [[ "$output" == *"MOCK systemctl enable --now postgresql"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: malformed HDB_PG_SHARED_BUFFERS aborts before initdb" {
+    _hdb_prepare
+    export HDB_PG_SHARED_BUFFERS=2G
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"invalid HDB_PG_SHARED_BUFFERS=2G"* ]]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
+    [[ "$output" != *"HammerDB run finished"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: HDB_PG_* settings are ignored with a warning for non-pg engines" {
+    _hdb_prepare
+    export HDB_DB=mysql MYSQL_DATADIR="$_HDB_WORK/mysql-data"
+    export HDB_PG_SHARED_BUFFERS=1GB
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"HDB_PG_* settings only apply to HDB_DB=pg"* ]]
+    [[ ! -e "$PGDATA/postgresql.auto.conf" ]]
+    _hdb_cleanup
+}
+
+@test "HDB: parallel-worker env vars write integer settings to postgresql.auto.conf" {
+    _hdb_prepare
+    export HDB_PG_MAX_WORKER_PROCESSES=16 HDB_PG_MAX_PARALLEL_WORKERS=12
+    export HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER=4 HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS=0
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx "max_worker_processes = 16" "$PGDATA/postgresql.auto.conf"
+    grep -qx "max_parallel_workers = 12" "$PGDATA/postgresql.auto.conf"
+    grep -qx "max_parallel_workers_per_gather = 4" "$PGDATA/postgresql.auto.conf"
+    # 0 is valid (it disables parallel maintenance) and must be written, not skipped.
+    grep -qx "max_parallel_maintenance_workers = 0" "$PGDATA/postgresql.auto.conf"
+    [[ "$output" != *"exceeds"* ]]
+    [[ "$output" == *"PostgreSQL tuning settings in effect:"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: a zero-padded integer is normalised, not read as octal" {
+    _hdb_prepare
+    export HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER=08
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx "max_parallel_workers_per_gather = 8" "$PGDATA/postgresql.auto.conf"
+    _hdb_cleanup
+}
+
+@test "HDB: a non-integer parallel setting aborts before initdb" {
+    _hdb_prepare
+    local bad
+    for bad in 2.5 -1 four 2GB; do
+        export HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER="$bad"
+        run bash "$SCRIPT"
+        [ "$status" -ne 0 ] || { echo "accepted: $bad"; return 1; }
+        [[ "$output" == *"invalid HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER=$bad"* ]]
+        [[ "$output" != *"MOCK postgresql-setup"* ]]
+    done
+    _hdb_cleanup
+}
+
+@test "HDB: parallel limits above the worker pool warn but still run" {
+    _hdb_prepare
+    # max_parallel_workers above max_worker_processes, and per_gather above both.
+    export HDB_PG_MAX_WORKER_PROCESSES=4 HDB_PG_MAX_PARALLEL_WORKERS=6
+    export HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER=5
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"HDB_PG_MAX_PARALLEL_WORKERS=6 exceeds max_worker_processes=4"* ]]
+    [[ "$output" == *"max_parallel_workers_per_gather=5 exceeds the available parallel worker pool"* ]]
+    grep -qx "max_parallel_workers_per_gather = 5" "$PGDATA/postgresql.auto.conf"
+    _hdb_cleanup
+}
+
+@test "HDB: per_gather above the default pool of 8 warns even when the pool is not set" {
+    _hdb_prepare
+    export HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER=12
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"max_parallel_workers_per_gather=12 exceeds"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: changing max_worker_processes restarts a running PostgreSQL (start-only setting)" {
+    _hdb_prepare
+    export HDB_PG_MAX_WORKER_PROCESSES=16 HDB_MOCK_ACTIVE_EXIT=0
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MOCK systemctl restart postgresql"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: memory and parallel settings coexist and a rerun removes only the dropped ones" {
+    _hdb_prepare
+    printf "random_page_cost = 1.1\nmax_parallel_workers = 3\nmax_worker_processes = 3\n" > "$PGDATA/postgresql.auto.conf"
+    export HDB_PG_SHARED_BUFFERS=1GB HDB_PG_MAX_PARALLEL_WORKERS=6
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx "random_page_cost = 1.1" "$PGDATA/postgresql.auto.conf"
+    grep -qx "shared_buffers = '1GB'" "$PGDATA/postgresql.auto.conf"
+    grep -qx "max_parallel_workers = 6" "$PGDATA/postgresql.auto.conf"
+    ! grep -q max_worker_processes "$PGDATA/postgresql.auto.conf"
+    _hdb_cleanup
+}
+
+@test "HDB: work_mem and maintenance_work_mem are written as given" {
+    _hdb_prepare
+    export HDB_PG_WORK_MEM=64MB HDB_PG_MAINTENANCE_WORK_MEM=512MB
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx "work_mem = '64MB'" "$PGDATA/postgresql.auto.conf"
+    grep -qx "maintenance_work_mem = '512MB'" "$PGDATA/postgresql.auto.conf"
+    _hdb_cleanup
+}
+
+@test "HDB: max_connections and autovacuum_max_workers are written as integers" {
+    _hdb_prepare
+    export HDB_PG_MAX_CONNECTIONS=200 HDB_PG_AUTOVACUUM_MAX_WORKERS=5
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx "max_connections = 200" "$PGDATA/postgresql.auto.conf"
+    grep -qx "autovacuum_max_workers = 5" "$PGDATA/postgresql.auto.conf"
+    [[ "$output" != *"below HDB_VU"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: max_connections of 0 aborts; one below HDB_VU warns but runs" {
+    _hdb_prepare
+    export HDB_PG_MAX_CONNECTIONS=0
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"needs at least 1 connection"* ]]
+    [[ "$output" != *"MOCK postgresql-setup"* ]]
+    export HDB_PG_MAX_CONNECTIONS=2 HDB_VU=8
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"HDB_PG_MAX_CONNECTIONS=2 is below HDB_VU=8"* ]]
+    grep -qx "max_connections = 2" "$PGDATA/postgresql.auto.conf"
+    _hdb_cleanup
+}
+
+@test "HDB: HDB_PG_JIT accepts on/off/true/false in any case and rejects anything else" {
+    _hdb_prepare
+    local v want
+    for v in on:on OFF:off True:on false:off; do
+        export HDB_PG_JIT="${v%%:*}"
+        want="${v##*:}"
+        run bash "$SCRIPT"
+        [ "$status" -eq 0 ]
+        grep -qx "jit = '$want'" "$PGDATA/postgresql.auto.conf"
+    done
+    export HDB_PG_JIT=maybe
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"invalid HDB_PG_JIT=maybe (want on or off)"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: every HDB_PG_* variable is registered in PG_TUNABLES and documented" {
+    local entry
+    for entry in shared_buffers:HDB_PG_SHARED_BUFFERS:mem \
+        effective_cache_size:HDB_PG_EFFECTIVE_CACHE_SIZE:mem \
+        work_mem:HDB_PG_WORK_MEM:mem \
+        maintenance_work_mem:HDB_PG_MAINTENANCE_WORK_MEM:mem \
+        max_connections:HDB_PG_MAX_CONNECTIONS:int \
+        autovacuum_max_workers:HDB_PG_AUTOVACUUM_MAX_WORKERS:int \
+        jit:HDB_PG_JIT:bool \
+        max_worker_processes:HDB_PG_MAX_WORKER_PROCESSES:int \
+        max_parallel_workers:HDB_PG_MAX_PARALLEL_WORKERS:int \
+        max_parallel_workers_per_gather:HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER:int \
+        max_parallel_maintenance_workers:HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS:int; do
+        grep -qxF "	$entry" "$SCRIPT" || { echo "missing $entry"; return 1; }
+        # ...and in both user-facing tuning tables, so the docs cannot drift.
+        local var="${entry#*:}"; var="${var%%:*}"
+        grep -qF "\`$var\`" docs/hammerdb-memory-tuning.md || { echo "undocumented in tuning doc: $var"; return 1; }
+        grep -qF "\`$var\`" docs/cloud-init-hammerdb-workload.md || { echo "undocumented in workload doc: $var"; return 1; }
+    done
+}
+
+@test "HDB: sizes need a whole number plus kB/MB/GB/TB; percentages and bare numbers abort" {
+    _hdb_prepare
+    local bad
+    for bad in "" 2 2gb 2G 0GB 25% 1.5GB -1GB abc "2 GB"; do
+        [[ -n "$bad" ]] || continue         # empty means unset, covered elsewhere
+        export HDB_PG_WORK_MEM="$bad"
+        run bash "$SCRIPT"
+        [ "$status" -ne 0 ] || { echo "accepted: '$bad'"; return 1; }
+        [[ "$output" == *"invalid HDB_PG_WORK_MEM=$bad"* ]]
+        [[ "$output" != *"MOCK postgresql-setup"* ]]
+    done
+    for good in 64kB 64MB 1GB 1TB; do
+        export HDB_PG_WORK_MEM="$good"
+        run bash "$SCRIPT"
+        [ "$status" -eq 0 ] || { echo "rejected: $good"; return 1; }
+        grep -qx "work_mem = '$good'" "$PGDATA/postgresql.auto.conf"
+    done
     _hdb_cleanup
 }
