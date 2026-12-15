@@ -28,7 +28,6 @@ const {
   escapeHtml,
   fmtTs,
   fmtInt,
-  workloadLatencyStatsHtml,
   vmsJobColumns,
   vmsTheadHtml,
   vmRowHtml,
@@ -1062,7 +1061,6 @@ async function renderRun(app, batchId) {
             ? `<div class="stat" title="Sum of NOPM from each VM's latest job"><span class="stat-label">NOPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.nopm))}</span></div>`
             : ""
         }
-        ${workloadLatencyStatsHtml(wl.metrics)}
         ${
           wl.metrics && wl.metrics.iops != null
             ? `<div class="stat" title="Sum of IOPS from each VM's latest job"><span class="stat-label">IOPS (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.iops))}</span></div>`

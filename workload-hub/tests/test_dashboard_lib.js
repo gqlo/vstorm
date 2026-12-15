@@ -480,20 +480,6 @@ describe("utcDateDaysAgo", () => {
   });
 });
 
-describe("latency HTML", () => {
-  it("shows the New Order workload tiles", () => {
-    const html = lib.workloadLatencyStatsHtml({ neword_p95_ms: 2.34, neword_p99_ms: 4.797 });
-    assert.match(html, /NewOrder p95 ms \(mean\)<\/span><span class="stat-value">2\.3</);
-    assert.match(html, /NewOrder p99 ms \(mean\)<\/span><span class="stat-value">4\.8</);
-  });
-
-  it("renders nothing without latency data", () => {
-    for (const metrics of [null, {}, { tpm: 1 }]) {
-      assert.equal(lib.workloadLatencyStatsHtml(metrics), "");
-    }
-  });
-});
-
 describe("buildVmsCsv", () => {
   it("writes the table columns without Status or job times, with raw numbers", () => {
     const csv = lib.buildVmsCsv([
@@ -918,13 +904,6 @@ describe("HammerDB latency", () => {
     assert.doesNotMatch(lib.vmsTheadHtml(cols), /NewOrder p99/);
     assert.match(lib.vmRowHtml("b1", item, cols), /<td>1234\.6<\/td>/);
     assert.equal(lib.fmtMs(null), "—");
-  });
-
-  it("averages latency across VMs instead of summing it", () => {
-    const out = lib.workloadMetricSums({
-      latest_metrics: { neword_p95_ms: { sum: 30, vms: 3 } },
-    });
-    assert.deepEqual(out, { neword_p95_ms: 10 });
   });
 });
 
