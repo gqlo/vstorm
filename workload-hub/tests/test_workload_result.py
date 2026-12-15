@@ -3487,7 +3487,7 @@ class TestGenericMetrics(unittest.TestCase):
             self.assertEqual(row["error_count"], 1)
             # Gate advanced so the recount does not run again.
             self.assertEqual(
-                int(store2._conn.execute("PRAGMA user_version").fetchone()[0]), 2
+                int(store2._conn.execute("PRAGMA user_version").fetchone()[0]), 3
             )
         finally:
             store2.close()
@@ -3643,9 +3643,33 @@ class DbEngineTypeTests(unittest.TestCase):
         self._ingest("error", db=None)
         self.assertEqual(self.store._batch_workload_kind("db1"), "hammerdb-pg")
 
+    def test_interrupted_backfill_is_retried(self) -> None:
+        self._ingest()
+        # Column added, but the process stopped before the backfill committed.
+        self.store._conn.execute("UPDATE results SET db_engine = NULL")
+        self.store._conn.execute("PRAGMA user_version = 2")
+        self.store._conn.commit()
+        self.store.close()
+        self.store = wr.Store(Path(self._tmp.name))
+        self.assertEqual(self._types(), ("hammerdb-pg",) * 3)
+
+    def test_batch_type_keeps_kind_that_prefixes_another(self) -> None:
+        for kind in ("stress", "stress-ng"):
+            self.store.ingest(
+                {
+                    "schema_version": 1,
+                    "record_type": "result",
+                    "workload_kind": kind,
+                    "batch_id": "db1",
+                    "vm_name": "vm1",
+                }
+            )
+        self.assertEqual(self.store._batch_workload_kind("db1"), "stress/stress-ng")
+
     def test_existing_database_is_backfilled(self) -> None:
         self._ingest()
         self.store._conn.execute("ALTER TABLE results DROP COLUMN db_engine")
+        self.store._conn.execute("PRAGMA user_version = 2")
         self.store._conn.commit()
         self.store.close()
         self.store = wr.Store(Path(self._tmp.name))

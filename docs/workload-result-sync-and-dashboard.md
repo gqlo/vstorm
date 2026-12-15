@@ -519,7 +519,7 @@ controls on Timestamps tables and the VM Cycles table when there are more than 1
 | Column | Meaning |
 |--------|---------|
 | VM | Link to the latest job's payload (plain text before any job reports) |
-| Type | `workload_kind` of the VM's latest job (fio / hammerdb / …); `—` before any job reports |
+| Type | `workload_kind` of the VM's latest job (fio / hammerdb / …), with the database appended for HammerDB (`hammerdb-pg`); `—` before any job reports |
 | Status | Latest job's status badge (ok / error); `—` before any job reports |
 | job start / job stop | Latest job's start/stop timestamps |
 | Duration | Latest job's stop − start (seconds) |

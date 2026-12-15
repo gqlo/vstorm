@@ -464,10 +464,11 @@ def payload_db_engine(payload: dict[str, Any]) -> str | None:
     return name if name.isascii() and name.isalnum() else None
 
 
-def _type_label_sql(prefix: str = "") -> str:
-    """SQL for the displayed Type: the workload kind, plus "-<db>" when known."""
-    kind, db = f"{prefix}workload_kind", f"{prefix}db_engine"
-    return f"CASE WHEN {db} IS NULL THEN {kind} ELSE {kind} || '-' || {db} END"
+# SQL for the displayed Type: the workload kind, plus "-<db>" when known.
+_TYPE_LABEL_SQL = (
+    "CASE WHEN db_engine IS NULL THEN workload_kind "
+    "ELSE workload_kind || '-' || db_engine END"
+)
 
 
 class Store:
@@ -603,8 +604,6 @@ class Store:
             self._conn.execute("ALTER TABLE results ADD COLUMN kernel_version TEXT")
         if "db_engine" not in cols:
             self._conn.execute("ALTER TABLE results ADD COLUMN db_engine TEXT")
-            self._backfill_results_db_engine()
-            self._conn.commit()
         vm_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(batch_vms)")}
         if "run_meta_json" not in vm_cols:
             if "cmdline_json" in vm_cols:
@@ -683,6 +682,12 @@ class Store:
         if int(self._conn.execute("PRAGMA user_version").fetchone()[0]) < 2:
             self._backfill_vm_run_meta()
             self._conn.execute("PRAGMA user_version = 2")
+            self._conn.commit()
+        # One-time (user_version 2 -> 3): read db_engine from stored payloads.
+        # Version-gated so an interrupted startup retries it.
+        if int(self._conn.execute("PRAGMA user_version").fetchone()[0]) < 3:
+            self._backfill_results_db_engine()
+            self._conn.execute("PRAGMA user_version = 3")
             self._conn.commit()
 
     def _backfill_vm_run_meta(self) -> None:
@@ -2121,20 +2126,21 @@ class Store:
         every VM's baseline heartbeat, so it is dropped once another kind is
         present and only shown on its own for boot-only batches.
         """
-        kinds = [
-            row["kind"]
-            for row in self._conn.execute(
-                f"""
-                SELECT DISTINCT {_type_label_sql()} AS kind FROM results
-                WHERE batch_id = ? AND workload_kind IS NOT NULL
-                  AND workload_kind != ''
-                ORDER BY kind
-                """,
-                (batch_id,),
-            )
-        ]
-        # Error records may not name the database; drop the bare kind then.
-        kinds = [k for k in kinds if not any(o.startswith(f"{k}-") for o in kinds)]
+        rows = self._conn.execute(
+            """
+            SELECT DISTINCT workload_kind, db_engine FROM results
+            WHERE batch_id = ? AND workload_kind IS NOT NULL
+              AND workload_kind != ''
+            """,
+            (batch_id,),
+        ).fetchall()
+        # Error records may not name the database; drop that bare kind then.
+        with_engine = {r["workload_kind"] for r in rows if r["db_engine"]}
+        kinds = sorted(
+            f'{r["workload_kind"]}-{r["db_engine"]}' if r["db_engine"] else r["workload_kind"]
+            for r in rows
+            if r["db_engine"] or r["workload_kind"] not in with_engine
+        )
         non_boot_kinds = [k for k in kinds if k != "boot"]
         if non_boot_kinds:
             return "/".join(non_boot_kinds)
@@ -2435,7 +2441,7 @@ class Store:
         WITH latest_job AS (
             SELECT
                 COALESCE(vm_name, hostname) AS vm_key,
-                result_id, {_type_label_sql()} AS workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
+                result_id, {_TYPE_LABEL_SQL} AS workload_kind, status, rc, fio_rc, started_at, stopped_at, metrics_json,
                 iops, bw_bytes, error_message,
                 ROW_NUMBER() OVER (
                     PARTITION BY COALESCE(vm_name, hostname)
