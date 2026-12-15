@@ -751,7 +751,7 @@ PY
     _hdb_cleanup
 }
 
-@test "HDB: result payload records the HDB_PG_* tuning that was set" {
+@test "HDB: result payload records the HDB_PG_* tuning that was set and nulls the rest" {
     _hdb_prepare
     export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
     export VSTORM_BATCH_ID="hdbpgtune" RESULT_RETRY=1 RESULT_TIMEOUT=1
@@ -762,18 +762,22 @@ PY
     grep -q '"HDB_PG_SHARED_BUFFERS": "2GB"' "$payload"
     grep -q '"HDB_PG_MAX_CONNECTIONS": "200"' "$payload"
     grep -q '"HDB_PG_JIT": "off"' "$payload"
-    # Settings left unset are not recorded.
-    ! grep -q 'HDB_PG_WORK_MEM' "$payload"
+    # Settings left unset are still listed, as null (engine default).
+    grep -q '"HDB_PG_WORK_MEM": null' "$payload"
     _hdb_cleanup
 }
 
-@test "HDB: result payload has no HDB_PG_* keys when no tuning is set" {
+@test "HDB: result payload lists every HDB_PG_* tunable as null when no tuning is set" {
     _hdb_prepare
     export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results"
     export VSTORM_BATCH_ID="hdbpgnone" RESULT_RETRY=1 RESULT_TIMEOUT=1
     run bash "$SCRIPT"
     [ "$status" -eq 0 ]
-    ! grep -q 'HDB_PG_' "$HDB_RESULTS_DIR/tproc-c-payload.json"
+    local entry var
+    for entry in $(sed -n 's/^\t\([a-z_]*:HDB_PG_[A-Z_]*:[a-z]*\)$/\1/p' "$SCRIPT"); do
+        var="${entry#*:}"; var="${var%%:*}"
+        grep -q "\"$var\": null" "$HDB_RESULTS_DIR/tproc-c-payload.json" || { echo "missing $var"; return 1; }
+    done
     _hdb_cleanup
 }
 

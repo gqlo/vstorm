@@ -277,7 +277,12 @@ report_result() {
     [[ -n "${VSTORM_BATCH_ID:-}" ]] || \
         echo "WARN: VSTORM_BATCH_ID unset; collector will reject result POSTs" >&2
 
-    if ! RESULT_STATUS="$status" RESULT_ERROR_MESSAGE="$error_message" \
+    local pg_vars="" entry var
+    for entry in "${PG_TUNABLES[@]}"; do
+        var="${entry#*:}"
+        pg_vars+="${pg_vars:+ }${var%%:*}"
+    done
+    if ! RESULT_STATUS="$status" RESULT_ERROR_MESSAGE="$error_message" HDB_PG_VARS="$pg_vars" \
     python3 - "${hdb_json:-}" "$payload_file" \
         "$reported_at_unix" "$started_at" "$stopped_at" \
         "$BOOT_TIMESTAMP_UNIX" "$SERVICE_START_UNIX" \
@@ -364,11 +369,11 @@ payload = {
         "HDB_DURATION": duration,
     },
 }
-# Record the PostgreSQL tuning the run used (only the ones that were set).
+# Record the PostgreSQL tuning the run used.
 if db == "pg":
-    for key in sorted(os.environ):
-        if key.startswith("HDB_PG_") and os.environ[key].strip():
-            payload["workload"][key] = os.environ[key].strip()
+    # Every tunable is listed; null means unset (the engine default applied).
+    for key in os.environ.get("HDB_PG_VARS", "").split():
+        payload["workload"][key] = os.environ.get(key, "").strip() or None
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(payload, f)
     f.write("\n")

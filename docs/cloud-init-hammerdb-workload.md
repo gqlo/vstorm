@@ -155,8 +155,9 @@ then `jobs <jobid> save`), and `hammerdb_workload.sh` wraps NOPM/TPM plus the ra
 report into vstorm's canonical payload (`workload_kind: "hammerdb"`) and POSTs it
 to `RESULT_SERVER_URL` with retry + a pending spool — mirroring
 [`report_result` in workload/fio/fio_workload.sh](../workload/fio/fio_workload.sh).
-For `HDB_DB=pg`, the payload's `workload` object also lists each `HDB_PG_*` tuning
-variable that was set (as the string given), so a result shows the settings it ran with.
+For `HDB_DB=pg`, the payload's `workload` object also lists every `HDB_PG_*` tuning
+variable in the table below: the string given when set, `null` when unset (engine
+default), so a result shows the settings it ran with.
 It also still writes `/root/hammerdb-result.txt` for humans. See
 [workload result sync and dashboard](workload-result-sync-and-dashboard.md). Set
 `RESULT_SERVER_URL` via `--env` (vstorm auto-injects `VSTORM_BATCH_ID`).
