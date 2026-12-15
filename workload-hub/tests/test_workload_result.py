@@ -864,6 +864,9 @@ class TestStoreIngest(unittest.TestCase):
                     "total_vms": 1,
                     "vms": [f"ns1/{base}-vm"],
                     "cmdline": cmd,
+                    "storage_class": f"sc-{base}",
+                    "volume_mode": "Block",
+                    "guest_env": {"HDB_VU": base},
                     "reported_at": "2026-07-22T05:50:00Z",
                     "started_at": "2026-07-22T05:48:00Z",
                 }
@@ -886,10 +889,16 @@ class TestStoreIngest(unittest.TestCase):
             rids[base] = rec["result_id"]
         got_a = self.store.get_result("cmd1", rids["a"])
         got_b = self.store.get_result("cmd1", rids["b"])
-        self.assertEqual(got_a["vstorm_cmdline"][-1], "HDB_PG_SHARED_BUFFERS=2GB")
-        self.assertEqual(got_b["vstorm_cmdline"][-1], "HDB_PG_SHARED_BUFFERS=4GB")
+        self.assertEqual(got_a["vstorm_run"]["cmdline"][-1], "HDB_PG_SHARED_BUFFERS=2GB")
+        self.assertEqual(got_b["vstorm_run"]["cmdline"][-1], "HDB_PG_SHARED_BUFFERS=4GB")
+        self.assertEqual(got_a["vstorm_run"]["storage_class"], "sc-a")
+        self.assertEqual(got_b["vstorm_run"]["storage_class"], "sc-b")
+        self.assertEqual(got_a["vstorm_run"]["volume_mode"], "Block")
+        self.assertEqual(got_a["vstorm_run"]["guest_env"], {"HDB_VU": "a"})
+        self.assertEqual(got_b["vstorm_run"]["guest_env"], {"HDB_VU": "b"})
+        self.assertEqual(got_a["vstorm_run"]["namespace"], "ns1")
 
-    def test_backfill_vm_cmdlines_tags_vms_of_the_surviving_manifest(self) -> None:
+    def test_backfill_vm_run_meta_tags_vms_of_the_surviving_manifest(self) -> None:
         self.store.ingest(
             {
                 "schema_version": 1,
@@ -904,14 +913,36 @@ class TestStoreIngest(unittest.TestCase):
                 "started_at": "2026-07-22T05:48:00Z",
             }
         )
-        self.store._conn.execute("UPDATE batch_vms SET cmdline_json = NULL")
-        self.store._backfill_vm_cmdlines()
+        self.store._conn.execute("UPDATE batch_vms SET run_meta_json = NULL")
+        self.store._backfill_vm_run_meta()
         row = self.store._conn.execute(
-            "SELECT cmdline_json FROM batch_vms WHERE batch_id = 'cmd3' AND vm_name = 'x-vm'"
+            "SELECT run_meta_json FROM batch_vms WHERE batch_id = 'cmd3' AND vm_name = 'x-vm'"
         ).fetchone()
-        self.assertEqual(json.loads(row["cmdline_json"]), ["vstorm", "--vms=1"])
+        self.assertEqual(json.loads(row["run_meta_json"])["cmdline"], ["vstorm", "--vms=1"])
 
-    def test_get_result_vstorm_cmdline_is_none_without_manifest_cmdline(self) -> None:
+    def test_get_result_reads_legacy_bare_cmdline_list(self) -> None:
+        rec = self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "result",
+                "source": "guest",
+                "workload_kind": "hammerdb",
+                "batch_id": "cmd4",
+                "vm_name": "old-vm",
+                "hostname": "old-vm",
+                "status": "ok",
+                "reported_at": "2026-07-22T06:00:00Z",
+            }
+        )
+        self.store._conn.execute(
+            "INSERT OR REPLACE INTO batch_vms (batch_id, vm_name, namespace, run_meta_json)"
+            " VALUES ('cmd4', 'old-vm', 'ns9', ?)",
+            (json.dumps(["vstorm", "--vms=1"]),),
+        )
+        run = self.store.get_result("cmd4", rec["result_id"])["vstorm_run"]
+        self.assertEqual(run, {"namespace": "ns9", "cmdline": ["vstorm", "--vms=1"]})
+
+    def test_get_result_vstorm_run_is_none_for_unknown_vm(self) -> None:
         rec = self.store.ingest(
             {
                 "schema_version": 1,
@@ -925,7 +956,7 @@ class TestStoreIngest(unittest.TestCase):
                 "reported_at": "2026-07-22T06:00:00Z",
             }
         )
-        self.assertIsNone(self.store.get_result("cmd2", rec["result_id"])["vstorm_cmdline"])
+        self.assertIsNone(self.store.get_result("cmd2", rec["result_id"])["vstorm_run"])
 
     def test_manifest_repost_without_stopped_at_keeps_stored_bounds(self) -> None:
         base = {

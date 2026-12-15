@@ -190,8 +190,65 @@
     }${snapshot != null ? `&snapshot=${encodeURIComponent(snapshot)}` : ""}`;
   }
 
+  /** Launch-time guest env for display (FIO_* and related knobs first). */
+  function formatGuestEnv(env) {
+    if (!env || typeof env !== "object") return "—";
+    const prefer = [
+      "WORKLOAD_TYPE",
+      "FIO_SIZE",
+      "FIO_BS",
+      "FIO_IODEPTH",
+      "FIO_NUMJOBS",
+      "FIO_DIRECT",
+      "FIO_TIME_BASED",
+      "FIO_RUNTIME",
+      "FIO_DIRECTORY",
+      "FIO_RW",
+      "FIO_CUSTOM_OPTS",
+      "WORKLOAD_RUN_MODE",
+      "WORKLOAD_RUN_COUNT",
+      "WORKLOAD_MAX_JOBS",
+      "RESULT_SERVER_URL",
+    ];
+    const lines = [];
+    const seen = new Set();
+    for (const k of prefer) {
+      if (env[k] == null || String(env[k]).trim() === "") continue;
+      lines.push(`${k}=${env[k]}`);
+      seen.add(k);
+    }
+    for (const k of Object.keys(env).sort()) {
+      if (seen.has(k)) continue;
+      if (env[k] == null || String(env[k]).trim() === "") continue;
+      lines.push(`${k}=${env[k]}`);
+    }
+    return lines.length ? lines.join("\n") : "—";
+  }
+
+  /**
+   * Settings of the vstorm run that created a VM (namespace, storage, cmdline,
+   * guest env), as summary-list entries; empty when none were recorded.
+   */
+  function vstormRunHtml(run) {
+    if (!run || typeof run !== "object") return "";
+    const rows = [];
+    if (run.namespace) rows.push(["Namespace", run.namespace, ""]);
+    if (run.storage_class || run.volume_mode) {
+      rows.push(["Storage", `${run.storage_class || "—"} / ${run.volume_mode || "—"}`, ""]);
+    }
+    if (Array.isArray(run.cmdline) && run.cmdline.length) {
+      rows.push(["vstorm cmdline", run.cmdline.join(" "), ' style="white-space:pre-wrap"']);
+    }
+    if (run.guest_env && Object.keys(run.guest_env).length) {
+      rows.push(["guest env", formatGuestEnv(run.guest_env), ' style="white-space:pre-wrap"']);
+    }
+    return rows
+      .map(([k, v, attr]) => `<dt>${k}</dt><dd class="mono"${attr}>${escapeHtml(v)}</dd>`)
+      .join("\n        ");
+  }
+
   /** Entries of the payload view's summary list. */
-  function payloadSummaryHtml(payload, meta, vstormCmdline) {
+  function payloadSummaryHtml(payload, meta, vstormRun) {
     const rc = payload.rc ?? payload.hdb_rc ?? payload.fio_rc;
     const command = Array.isArray(payload.fio_command)
       ? payload.fio_command.join(" ")
@@ -201,11 +258,7 @@
         <dt>job stop</dt><dd class="mono" title="${escapeHtml(displayTs(payload.fio_stop, payload.fio_stop_unix, payload.hdb_stop, payload.stopped_at))}">${escapeHtml(fmtRelativeTime(payload.fio_stop_unix ?? payload.stopped_at ?? meta.stopped_at))}</dd>
         <dt>Reported</dt><dd class="mono">${escapeHtml(displayTs(payload.reported_at, payload.reported_at_unix))}</dd>
         <dt>Command</dt><dd class="mono">${escapeHtml(command)}</dd>
-        ${
-          Array.isArray(vstormCmdline) && vstormCmdline.length
-            ? `<dt>vstorm cmdline</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml(vstormCmdline.join(" "))}</dd>`
-            : ""
-        }
+        ${vstormRunHtml(vstormRun)}
         <dt>Exit / status</dt><dd>${escapeHtml(String(rc ?? "—"))} ${statusBadge(payload.status, rc)}</dd>
         ${payload.error_message ? `<dt>Error</dt><dd>${escapeHtml(payload.error_message)}</dd>` : ""}`;
   }
@@ -817,6 +870,8 @@
     vmRowHtml,
     vmsPagePath,
     payloadSummaryHtml,
+    formatGuestEnv,
+    vstormRunHtml,
     vmsColumnCount,
     summarizeBatchList,
     summarizeWorkload,

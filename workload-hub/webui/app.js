@@ -191,41 +191,6 @@ function $(sel) {
   return document.querySelector(sel);
 }
 
-/** Launch-time guest env for display (FIO_* and related knobs first). */
-function formatGuestEnv(env) {
-  if (!env || typeof env !== "object") return "—";
-  const prefer = [
-    "WORKLOAD_TYPE",
-    "FIO_SIZE",
-    "FIO_BS",
-    "FIO_IODEPTH",
-    "FIO_NUMJOBS",
-    "FIO_DIRECT",
-    "FIO_TIME_BASED",
-    "FIO_RUNTIME",
-    "FIO_DIRECTORY",
-    "FIO_RW",
-    "FIO_CUSTOM_OPTS",
-    "WORKLOAD_RUN_MODE",
-    "WORKLOAD_RUN_COUNT",
-    "WORKLOAD_MAX_JOBS",
-    "RESULT_SERVER_URL",
-  ];
-  const lines = [];
-  const seen = new Set();
-  for (const k of prefer) {
-    if (env[k] == null || String(env[k]).trim() === "") continue;
-    lines.push(`${k}=${env[k]}`);
-    seen.add(k);
-  }
-  for (const k of Object.keys(env).sort()) {
-    if (seen.has(k)) continue;
-    if (env[k] == null || String(env[k]).trim() === "") continue;
-    lines.push(`${k}=${env[k]}`);
-  }
-  return lines.length ? lines.join("\n") : "—";
-}
-
 function setCrumbs(items) {
   const el = $("#crumbs");
   el.innerHTML = items
@@ -1028,7 +993,6 @@ async function renderRun(app, batchId) {
   const bp = b.batch_payload || {};
   const batchResultId = b.batch_result_id;
   const vs = b.vm_summary || {};
-  const guestEnvLines = formatGuestEnv(bp.guest_env);
   const totalVms = Number(b.total_vms != null ? b.total_vms : vs.configured) || 0;
   const wl = summarizeWorkload(b);
 
@@ -1072,10 +1036,6 @@ async function renderRun(app, batchId) {
               : "—"
           )}</dd>
           <dt>oc version</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml((bp.cluster && bp.cluster.oc_version) || "—")}</dd>
-          <dt>Namespaces</dt><dd class="mono">${escapeHtml((bp.namespaces || []).join(", ") || "—")}</dd>
-          <dt>Storage</dt><dd>${escapeHtml(bp.storage_class || "—")} / ${escapeHtml(bp.volume_mode || "—")}</dd>
-          <dt>Cmdline</dt><dd class="mono">${escapeHtml((bp.cmdline || []).join(" ") || "—")}</dd>
-          <dt>guest env</dt><dd class="mono" style="white-space:pre-wrap">${escapeHtml(guestEnvLines)}</dd>
         </dl>
       </div>
     </div>
@@ -1434,7 +1394,7 @@ async function renderPayload(app, batchId, resultId) {
         </div>
       </div>
       <dl class="kv" style="margin-top:1rem">
-        ${payloadSummaryHtml(payload, meta, data.vstorm_cmdline)}
+        ${payloadSummaryHtml(payload, meta, data.vstorm_run)}
       </dl>
     </div>
     ${

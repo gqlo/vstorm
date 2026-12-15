@@ -183,12 +183,36 @@ describe("payloadSummaryHtml", () => {
   });
 });
 
-describe("payloadSummaryHtml vstorm cmdline", () => {
-  it("shows the per-VM vstorm cmdline, escaped, only when present", () => {
-    const withCmd = lib.payloadSummaryHtml({}, {}, ["vstorm", "--env", "A=<1>"]);
-    assert.match(withCmd, /<dt>vstorm cmdline<\/dt><dd[^>]*>vstorm --env A=&lt;1&gt;<\/dd>/);
-    assert.doesNotMatch(lib.payloadSummaryHtml({}, {}, null), /vstorm cmdline/);
-    assert.doesNotMatch(lib.payloadSummaryHtml({}, {}, []), /vstorm cmdline/);
+describe("vstormRunHtml / payloadSummaryHtml", () => {
+  const run = {
+    namespace: "ns-1",
+    storage_class: "sc",
+    volume_mode: "Block",
+    cmdline: ["vstorm", "--env", "A=<1>"],
+    guest_env: { HDB_VU: "4", RESULT_SERVER_URL: "http://x" },
+  };
+
+  it("lists namespace, storage, cmdline and guest env for the VM's run, escaped", () => {
+    const html = lib.payloadSummaryHtml({}, {}, run);
+    assert.match(html, /<dt>Namespace<\/dt><dd class="mono">ns-1<\/dd>/);
+    assert.match(html, /<dt>Storage<\/dt><dd class="mono">sc \/ Block<\/dd>/);
+    assert.match(html, /<dt>vstorm cmdline<\/dt><dd[^>]*>vstorm --env A=&lt;1&gt;<\/dd>/);
+    assert.match(html, /<dt>guest env<\/dt><dd[^>]*>RESULT_SERVER_URL=http:\/\/x\nHDB_VU=4<\/dd>/);
+  });
+
+  it("adds nothing when no run settings were recorded", () => {
+    for (const empty of [null, undefined, {}, { cmdline: [], guest_env: {} }]) {
+      assert.equal(lib.vstormRunHtml(empty), "");
+    }
+    assert.doesNotMatch(lib.payloadSummaryHtml({}, {}, null), /vstorm cmdline|Namespace|guest env/);
+  });
+});
+
+describe("formatGuestEnv", () => {
+  it("puts known knobs first, sorts the rest, skips blanks", () => {
+    assert.equal(lib.formatGuestEnv({ B: "2", A: "1", FIO_BS: "4k", E: "" }), "FIO_BS=4k\nA=1\nB=2");
+    assert.equal(lib.formatGuestEnv({}), "—");
+    assert.equal(lib.formatGuestEnv(null), "—");
   });
 });
 
