@@ -56,6 +56,9 @@ teardown() {
   [[ "$output" == *"wwr003-ns-1/wwr003-tvm-1 already exists, not recreated"* ]]
   [[ "$output" == *"and 1 total VirtualMachines"* ]]
   [[ "$output" == *"1 of 2 VirtualMachines already existed and were NOT created"* ]]
+  # The manifest names them, so the collector keeps their creation settings.
+  run python3 -c 'import json; print(json.load(open("logs/batch-wwr003.manifest.json"))["skipped_vms"])'
+  [ "$output" = "['wwr003-ns-1/wwr003-tvm-1']" ]
 }
 
 @test "wet-run: no existing-VM warning when every VM is new" {

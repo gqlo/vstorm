@@ -595,7 +595,6 @@ class Store:
                 )
             else:
                 self._conn.execute("ALTER TABLE batch_vms ADD COLUMN run_meta_json TEXT")
-            self._backfill_vm_run_meta()
         batch_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(batches)")}
         # List-view metadata (avoid loading full manifest JSON on GET /v1/batches).
         if "api_server" not in batch_cols:
@@ -659,6 +658,13 @@ class Store:
             self._recount_all_error_counts()
             self._conn.execute("PRAGMA user_version = 1")
             self._conn.commit()
+        # One-time (user_version 1 -> 2): tag VMs with their manifest's run settings.
+        # Tracked apart from the column's existence so a startup interrupted after
+        # the ALTER retries the backfill; it only fills VMs still untagged.
+        if int(self._conn.execute("PRAGMA user_version").fetchone()[0]) < 2:
+            self._backfill_vm_run_meta()
+            self._conn.execute("PRAGMA user_version = 2")
+            self._conn.commit()
 
     def _backfill_vm_run_meta(self) -> None:
         """Tag each batch's VMs with the run settings of its surviving manifest.
@@ -675,7 +681,8 @@ class Store:
                 continue
             names = [str(e).partition("/")[2] or str(e) for e in bp["vms"]]
             self._conn.executemany(
-                "UPDATE batch_vms SET run_meta_json = ? WHERE batch_id = ? AND vm_name = ?",
+                "UPDATE batch_vms SET run_meta_json = ?"
+                " WHERE batch_id = ? AND vm_name = ? AND run_meta_json IS NULL",
                 [(run_meta, brow["batch_id"], n) for n in names],
             )
 
@@ -2277,6 +2284,19 @@ class Store:
         run_meta_json = _payload_run_meta_json(payload)
 
         listed = set(named)
+        # VMs this run found already existing were not recreated: their stored
+        # creation settings stay, not this invocation's.
+        skipped = (
+            {str(e).partition("/")[2] or str(e) for e in payload["skipped_vms"]}
+            if isinstance(payload.get("skipped_vms"), list)
+            else set()
+        )
+        kept_meta = {
+            r["vm_name"]: r["run_meta_json"]
+            for r in self._conn.execute(
+                "SELECT vm_name, run_meta_json FROM batch_vms WHERE batch_id = ?", (batch_id,)
+            )
+        }
         # Include map-only names (inventory missing) so timings stay queryable.
         for name in (
             set(vm_dv_map)
@@ -2306,7 +2326,9 @@ class Store:
                     vm_data_pvc_bound_map.get(name),
                     vm_ssh_ready_map.get(name, batch_ssh),
                     # Only VMs this run lists get its settings; map-only names do not.
-                    run_meta_json if name in listed else None,
+                    kept_meta.get(name)
+                    if name in skipped
+                    else (run_meta_json if name in listed else None),
                 )
             )
         if rows:

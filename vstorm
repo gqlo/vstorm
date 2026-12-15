@@ -77,6 +77,7 @@ VSTORM_ARGV=("$@")
 STARTED_AT=
 # Ordered VM list for this batch (survives wait_for_all_vms unsetting expected_vms)
 BATCH_VMS_ORDERED=()
+SKIPPED_VM_NAMES=()
 # Auto batch ID: "vstorm-" + 6 hex chars so it always starts with letters (YAML-safe).
 # Override with --batch-id=ID.
 if [[ -z "$(type -t xxd)" ]] ; then
@@ -1694,7 +1695,7 @@ print(json.dumps(env))
 
     # Large JSON must not go through the environment (Linux MAX_ARG_STRLEN
     # ~128KiB) — 2k VMs easily blows DV_CREATED_JSON / VM_JSON / SSH_JSON.
-    local payload_file ns_file vm_file guest_env_file cmdline_file
+    local payload_file ns_file vm_file skipped_file guest_env_file cmdline_file
     local dv_file ssh_file log_file_tmp=""
     if [[ -n "${LOG_DIR:-}" ]]; then
 	mkdir -p "$LOG_DIR"
@@ -1704,12 +1705,18 @@ print(json.dumps(env))
     fi
     ns_file=$(mktemp)
     vm_file=$(mktemp)
+    skipped_file=$(mktemp)
     guest_env_file=$(mktemp)
     cmdline_file=$(mktemp)
     dv_file=$(mktemp)
     ssh_file=$(mktemp)
     printf '%s\n' "$ns_json" > "$ns_file"
     printf '%s\n' "$vm_json" > "$vm_file"
+    if ((${#SKIPPED_VM_NAMES[@]} > 0)); then
+	printf '%s\n' "${SKIPPED_VM_NAMES[@]}" | python3 -c 'import json,sys; print(json.dumps([l.rstrip("\n") for l in sys.stdin if l.strip()]))' > "$skipped_file" 2>/dev/null || echo '[]' > "$skipped_file"
+    else
+	echo '[]' > "$skipped_file"
+    fi
     printf '%s\n' "$guest_env_json" > "$guest_env_file"
     printf '%s\n' "$cmdline_json" > "$cmdline_file"
     if [[ -n "$dv_created_json" ]]; then
@@ -1748,6 +1755,7 @@ print(json.dumps(env))
 	MASTER_NODES="$master_nodes" \
 	NS_JSON_FILE="$ns_file" \
 	VM_JSON_FILE="$vm_file" \
+	SKIPPED_VM_JSON_FILE="$skipped_file" \
 	GUEST_ENV_JSON_FILE="$guest_env_file" \
 	CMDLINE_JSON_FILE="$cmdline_file" \
 	DV_CREATED_JSON_FILE="$dv_file" \
@@ -1798,6 +1806,7 @@ payload = {
     "total_namespaces": int(os.environ["TOTAL_NS"]),
     "namespaces": load_json_file("NS_JSON_FILE", []),
     "vms": load_json_file("VM_JSON_FILE", []),
+    "skipped_vms": load_json_file("SKIPPED_VM_JSON_FILE", []),
     "cores": int(os.environ["CORES"]) if str(os.environ.get("CORES", "")).isdigit() else os.environ.get("CORES"),
     "memory": os.environ["MEMORY"],
     "cloudinit": os.environ.get("CLOUDINIT") or None,
@@ -1870,11 +1879,11 @@ PY
     then
 	:
     else
-	rm -f "$ns_file" "$vm_file" "$guest_env_file" "$cmdline_file" "$dv_file" "$ssh_file" ${log_file_tmp:+"$log_file_tmp"}
+	rm -f "$ns_file" "$vm_file" "$skipped_file" "$guest_env_file" "$cmdline_file" "$dv_file" "$ssh_file" ${log_file_tmp:+"$log_file_tmp"}
 	log_message "${C_WARN}Failed to build manifest JSON; skip POST to $url${C_RST}"
 	return 0
     fi
-    rm -f "$ns_file" "$vm_file" "$guest_env_file" "$cmdline_file" "$dv_file" "$ssh_file" ${log_file_tmp:+"$log_file_tmp"}
+    rm -f "$ns_file" "$vm_file" "$skipped_file" "$guest_env_file" "$cmdline_file" "$dv_file" "$ssh_file" ${log_file_tmp:+"$log_file_tmp"}
     log_message "Manifest JSON written to: ${C_VAL}${payload_file}${C_RST}"
 
     # Summarize DV/PVC timestamps included in this host-side POST (best-effort).
@@ -2279,6 +2288,7 @@ create_virtualmachines() {
 	    else
 		log_message "${C_WARN}VirtualMachine $vm_name already exists, not recreated${C_RST}"
 		SKIPPED_EXISTING_VMS=$((SKIPPED_EXISTING_VMS + 1))
+		SKIPPED_VM_NAMES+=("$vm_name")
 	    fi
 	    expected_vms["$vm_name"]=1
 	    BATCH_VMS_ORDERED+=("$vm_name")

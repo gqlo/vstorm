@@ -590,7 +590,7 @@ _pg_size_kb() {
 # "<min_kB> <max_kB>" PostgreSQL accepts for a memory setting (8kB pages, 64-bit).
 _pg_mem_bounds_kb() {
 	case "$1" in
-		shared_buffers) echo "128 8589934588" ;;
+		shared_buffers) echo "128 8589934587" ;;
 		effective_cache_size) echo "8 17179869176" ;;
 		work_mem) echo "64 2147483647" ;;
 		maintenance_work_mem) echo "1024 2147483647" ;;
@@ -699,7 +699,7 @@ _pg_conf_lines() {
 # Make postgresql.auto.conf carry exactly the settings requested now: replace any
 # earlier vstorm-written values for the managed keys, and drop them when the
 # variable is no longer set so a rerun falls back to the engine default. The file
-# is rewritten in place (not via sed -i) so postgres keeps owning it. Sets
+# is replaced via a same-directory temp file, chowned to postgres, then renamed. Sets
 # PG_CONF_CHANGED=1 when the contents changed.
 _apply_pg_conf() {
 	local lines="$1" conf="$DB_DATADIR/postgresql.auto.conf" old new entry keys=""
@@ -718,8 +718,12 @@ _apply_pg_conf() {
 	# marker before writing, so a retry after an interruption (file possibly already
 	# updated) or a failed restart still restarts.
 	: > "$PG_RESTART_MARKER"
-	printf '%s\n' "$new" > "$conf"
-	chown "$DB_DATA_OWNER" "$conf"
+	# Replace atomically (temp file in the same directory, then rename) so a crash
+	# mid-write cannot leave a truncated postgresql.auto.conf.
+	local tmp
+	tmp=$(mktemp "$conf.XXXXXX") || return 1
+	printf '%s\n' "$new" > "$tmp" && chown "$DB_DATA_OWNER" "$tmp" && mv -f "$tmp" "$conf" \
+		|| { rm -f "$tmp"; return 1; }
 	PG_CONF_CHANGED=1
 }
 

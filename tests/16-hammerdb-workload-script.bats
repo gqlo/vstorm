@@ -842,6 +842,31 @@ PY
     _hdb_cleanup
 }
 
+@test "HDB: shared_buffers upper bound is inclusive at 8589934587kB; one more aborts" {
+    _hdb_prepare
+    export HDB_PG_SHARED_BUFFERS=8589934587kB
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    export HDB_PG_SHARED_BUFFERS=8589934588kB
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"invalid HDB_PG_SHARED_BUFFERS=8589934588kB"* ]]
+    _hdb_cleanup
+}
+
+@test "HDB: postgresql.auto.conf is replaced via rename and leaves no temp file" {
+    _hdb_prepare
+    printf "random_page_cost = 1.1\n" > "$PGDATA/postgresql.auto.conf"
+    ino_before=$(stat -c %i "$PGDATA/postgresql.auto.conf")
+    export HDB_PG_SHARED_BUFFERS=1GB
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %i "$PGDATA/postgresql.auto.conf")" != "$ino_before" ]
+    grep -qx "shared_buffers = '1GB'" "$PGDATA/postgresql.auto.conf"
+    [ -z "$(ls "$PGDATA" | grep 'postgresql.auto.conf.')" ]
+    _hdb_cleanup
+}
+
 @test "HDB: a changed setting restarts an already-running PostgreSQL" {
     _hdb_prepare
     export HDB_PG_SHARED_BUFFERS=1GB HDB_MOCK_ACTIVE_EXIT=0

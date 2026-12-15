@@ -920,6 +920,64 @@ class TestStoreIngest(unittest.TestCase):
         ).fetchone()
         self.assertEqual(json.loads(row["run_meta_json"])["cmdline"], ["vstorm", "--vms=1"])
 
+    def test_skipped_existing_vms_keep_their_stored_run_meta(self) -> None:
+        base = {
+            "schema_version": 1,
+            "record_type": "manifest",
+            "source": "vstorm",
+            "batch_id": "cmd6",
+            "basename": "k",
+            "total_vms": 2,
+            "vms": ["ns1/k-1", "ns1/k-2"],
+            "reported_at": "2026-07-22T05:50:00Z",
+            "started_at": "2026-07-22T05:48:00Z",
+        }
+        self.store.ingest({**base, "cmdline": ["vstorm", "--first"]})
+        self.store.ingest(
+            {
+                **base,
+                "vms": ["ns1/k-1", "ns1/k-2", "ns1/k-3"],
+                "skipped_vms": ["ns1/k-1", "ns1/k-2"],
+                "cmdline": ["vstorm", "--second"],
+            }
+        )
+        got = {
+            r["vm_name"]: json.loads(r["run_meta_json"])["cmdline"][-1]
+            for r in self.store._conn.execute(
+                "SELECT vm_name, run_meta_json FROM batch_vms WHERE batch_id = 'cmd6'"
+            )
+        }
+        self.assertEqual(got, {"k-1": "--first", "k-2": "--first", "k-3": "--second"})
+
+    def test_run_meta_backfill_retries_after_interrupted_migration(self) -> None:
+        self.store.ingest(
+            {
+                "schema_version": 1,
+                "record_type": "manifest",
+                "source": "vstorm",
+                "batch_id": "cmd7",
+                "basename": "r",
+                "total_vms": 1,
+                "vms": ["ns1/r-1"],
+                "cmdline": ["vstorm", "--vms=1"],
+                "reported_at": "2026-07-22T05:50:00Z",
+                "started_at": "2026-07-22T05:48:00Z",
+            }
+        )
+        # Column exists (ALTER done) but the backfill never finished.
+        self.store._conn.execute("UPDATE batch_vms SET run_meta_json = NULL")
+        self.store._conn.execute("PRAGMA user_version = 1")
+        self.store._conn.commit()
+        self.store.close()
+        store2 = wr.Store(Path(self._td.name))
+        try:
+            row = store2._conn.execute(
+                "SELECT run_meta_json FROM batch_vms WHERE vm_name = 'r-1'"
+            ).fetchone()
+            self.assertEqual(json.loads(row["run_meta_json"])["cmdline"], ["vstorm", "--vms=1"])
+        finally:
+            store2.close()
+
     def test_get_result_reads_legacy_bare_cmdline_list(self) -> None:
         rec = self.store.ingest(
             {
@@ -3404,7 +3462,7 @@ class TestGenericMetrics(unittest.TestCase):
             self.assertEqual(row["error_count"], 1)
             # Gate advanced so the recount does not run again.
             self.assertEqual(
-                int(store2._conn.execute("PRAGMA user_version").fetchone()[0]), 1
+                int(store2._conn.execute("PRAGMA user_version").fetchone()[0]), 2
             )
         finally:
             store2.close()
