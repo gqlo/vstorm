@@ -114,6 +114,7 @@ on 2026-12-15.
 vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
   --dv-url=<url-of-your-mssql-image> \
   --env HDB_DB=mssql --env HDB_MSSQL_ACCEPT_EULA=Y \
+  --env HDB_MSSQL_SA_PASSWORD='<strong-password>' \
   --env HDB_MSSQL_MAXDOP=4 --env HDB_MSSQL_TEMPDB_FILES=4 \
   --data-disk-size=50Gi --cores=4 --memory=8Gi --vms=1
 ```

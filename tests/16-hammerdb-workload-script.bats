@@ -1202,6 +1202,7 @@ PY
 _hdb_prepare_mssql() {
     _hdb_prepare
     export HDB_DB=mssql HDB_MSSQL_ACCEPT_EULA=Y
+    export HDB_TEST_SA_PASSWORD='Test-Only-9x'
     export MSSQL_DIR="$_HDB_WORK/mssql"
     export HDB_MSSQL_TOOLS_DIR="$_HDB_WORK/tools"
     export HDB_MSSQL_CONF="$HDB_MSSQL_TOOLS_DIR/mssql-conf"
@@ -1222,7 +1223,8 @@ echo "MOCK sqlcmd $*"
 exit "${HDB_MOCK_SQLCMD_EXIT:-0}"
 MOCKEOF
     chmod +x "$HDB_MSSQL_TOOLS_DIR"/*
-    unset HDB_MSSQL_SA_PASSWORD HDB_MSSQL_PID HDB_MSSQL_MEMORY_MB HDB_DATA_MOUNT
+    unset HDB_MSSQL_PID HDB_MSSQL_MEMORY_MB HDB_DATA_MOUNT
+    export HDB_MSSQL_SA_PASSWORD="$HDB_TEST_SA_PASSWORD"
 }
 
 _hdb_cleanup_mssql() {
@@ -1244,7 +1246,7 @@ _hdb_cleanup_mssql() {
     [[ "$output" == *"MOCK systemctl restart mssql-server"* ]]
     [[ "$output" == *"DROP DATABASE tpcc"* ]]
     grep -q '"HDB_MSSQL_MEMORY_MB": "4915"' "$HDB_RESULTS_DIR/tproc-c-payload.json"
-    run grep -q 'Vstorm-Hdb-1' "$HDB_RESULTS_DIR/tproc-c-payload.json"
+    run grep -q "$HDB_TEST_SA_PASSWORD" "$HDB_RESULTS_DIR/tproc-c-payload.json"
     [ "$status" -ne 0 ]
     _hdb_cleanup_mssql
 }
@@ -1264,7 +1266,7 @@ _hdb_cleanup_mssql() {
 # HDB-MSSQL-3: missing EULA, bad memory cap, server never ready
 @test "HDB: mssql stops before the build on a bad setting or unreachable server" {
     local case_env
-    for case_env in HDB_MSSQL_ACCEPT_EULA= HDB_MSSQL_MEMORY_MB=1024 HDB_MOCK_SQLCMD_EXIT=1; do
+    for case_env in HDB_MSSQL_ACCEPT_EULA= HDB_MSSQL_SA_PASSWORD= HDB_MSSQL_MEMORY_MB=1024 HDB_MOCK_SQLCMD_EXIT=1; do
         _hdb_prepare_mssql
         export "${case_env?}"
         run bash "$SCRIPT"

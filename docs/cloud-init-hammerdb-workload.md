@@ -296,7 +296,7 @@ If the image is already configured and you use no data disk, set
 | Env var | Meaning | Default |
 |---------|---------|---------|
 | `HDB_MSSQL_ACCEPT_EULA` | Must be `Y`: accepts Microsoft's [license terms](https://aka.ms/useterms) | unset (run stops) |
-| `HDB_MSSQL_SA_PASSWORD` | `sa` password; at least 8 characters from 3 of 4 character classes | `Vstorm-Hdb-1` |
+| `HDB_MSSQL_SA_PASSWORD` | Required. `sa` password; at least 8 characters from 3 of 4 character classes | unset (run stops) |
 | `HDB_MSSQL_PID` | Edition. SQL Server 2022 images need `Developer` | `EnterpriseDeveloper` |
 | `HDB_MSSQL_MEMORY_MB` | Server memory limit in MB (at least 2048) | 60% of the VM's RAM |
 
@@ -304,6 +304,7 @@ If the image is already configured and you use no data disk, set
 vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
   --dv-url=<url-of-your-mssql-image> \
   --env HDB_DB=mssql --env HDB_MSSQL_ACCEPT_EULA=Y \
+  --env HDB_MSSQL_SA_PASSWORD='<strong-password>' \
   --data-disk-size=50Gi --cores=4 --memory=8Gi --vms=1
 ```
 
