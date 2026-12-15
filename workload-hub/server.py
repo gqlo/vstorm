@@ -2325,10 +2325,10 @@ class Store:
                     vm_data_pvc_map.get(name),
                     vm_data_pvc_bound_map.get(name),
                     vm_ssh_ready_map.get(name, batch_ssh),
-                    # Only VMs this run lists get its settings; map-only names do not.
-                    kept_meta.get(name)
-                    if name in skipped
-                    else (run_meta_json if name in listed else None),
+                    # Only VMs this run created get its settings; others keep theirs.
+                    run_meta_json
+                    if name in listed and name not in skipped
+                    else kept_meta.get(name),
                 )
             )
         if rows:

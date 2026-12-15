@@ -949,6 +949,31 @@ class TestStoreIngest(unittest.TestCase):
         }
         self.assertEqual(got, {"k-1": "--first", "k-2": "--first", "k-3": "--second"})
 
+    def test_map_only_vms_keep_their_stored_run_meta(self) -> None:
+        base = {
+            "schema_version": 1,
+            "record_type": "manifest",
+            "source": "vstorm",
+            "batch_id": "cmd8",
+            "basename": "m",
+            "total_vms": 1,
+            "reported_at": "2026-07-22T05:50:00Z",
+            "started_at": "2026-07-22T05:48:00Z",
+        }
+        self.store.ingest({**base, "vms": ["ns1/m-1"], "cmdline": ["vstorm", "--first"]})
+        self.store.ingest(
+            {
+                **base,
+                "vms": ["ns1/m-2"],
+                "vm_dv_created": {"m-1": 1784699280},
+                "cmdline": ["vstorm", "--second"],
+            }
+        )
+        row = self.store._conn.execute(
+            "SELECT run_meta_json FROM batch_vms WHERE batch_id = 'cmd8' AND vm_name = 'm-1'"
+        ).fetchone()
+        self.assertEqual(json.loads(row["run_meta_json"])["cmdline"], ["vstorm", "--first"])
+
     def test_run_meta_backfill_retries_after_interrupted_migration(self) -> None:
         self.store.ingest(
             {
