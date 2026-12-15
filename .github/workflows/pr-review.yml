@@ -333,6 +333,10 @@ jobs:
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
+      - name: Record review start time
+        id: start
+        run: echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Claude Code Review
         id: claude
         continue-on-error: true
@@ -440,9 +444,27 @@ jobs:
             --allowedTools "Read,Write,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git:*),Bash(grep:*),Bash(awk:*),Bash(cat:*),Bash(ls:*),Bash(find:*)"
             --disallowedTools "Bash(sudo:*),Bash(apt:*),Bash(apt-get:*),Bash(bats:*),Bash(shellcheck:*),Bash(yamllint:*),Bash(markdownlint:*),Bash(markdownlint-cli2:*),Bash(npx:*),Bash(npm:*),Bash(pip:*),Bash(pip3:*),Bash(python:*),Bash(python3:*),Bash(node:*),Bash(make:*),Bash(gcc:*),Bash(./vstorm:*),Bash(vstorm:*)"
 
+      # The primary can fail after publishing (e.g. --max-turns); do not pay for
+      # and post a second review in that case.
+      - name: Check whether the review was already posted
+        id: posted
+        if: steps.claude.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SINCE: ${{ steps.start.outputs.time }}
+          COMMENTS: >-
+            repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+        run: |
+          count=$(gh api "$COMMENTS?since=$SINCE&per_page=100" \
+            --jq '[.[] | select(.body | startswith("<!-- claude-review-summary -->"))] | length')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [[ "$count" != "0" ]]; then
+            echo "::warning::Primary review failed after posting; skipping the fallback."
+          fi
+
       - name: Claude Code Review (fallback model)
         id: claude_fallback
-        if: steps.claude.outcome == 'failure'
+        if: steps.posted.outputs.count == '0'
         uses: anthropics/claude-code-action@v1
         env: *claude_env
         with:
