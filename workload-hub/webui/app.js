@@ -629,8 +629,6 @@ async function bindBatchTimestampsPager(batchId, batchCtx, panel) {
       tbody.innerHTML = `<tr><td colspan="${BATCH_TS_HEADERS.length}" class="muted">Failed to load VMs: ${escapeHtml(
         err && err.message ? err.message : String(err)
       )}</td></tr>`;
-    } finally {
-      loading -= 1;
     }
   };
 
@@ -1357,6 +1355,8 @@ async function bindServerVmPager(batchId) {
       tbody.innerHTML = `<tr><td colspan="${colspan}" class="muted">Failed to load VMs: ${escapeHtml(
         err && err.message ? err.message : String(err)
       )}</td></tr>`;
+    } finally {
+      loading -= 1;
     }
   };
 
