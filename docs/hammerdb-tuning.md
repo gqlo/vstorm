@@ -162,7 +162,8 @@ the TuneD `mssql` profile. See the [Linux performance guidance][mos].
 
 ```bash
 export PATH="$PATH:/opt/mssql-tools18/bin"
-export SQLCMDPASSWORD='Vstorm-Hdb-1'   # or your HDB_MSSQL_SA_PASSWORD
+# Public test-only default, not a secret; use your HDB_MSSQL_SA_PASSWORD if you set one
+export SQLCMDPASSWORD='Vstorm-Hdb-1' # notsecret
 
 sqlcmd -S localhost -U sa -C -W -Q "
 SELECT name, value_in_use, minimum, maximum
