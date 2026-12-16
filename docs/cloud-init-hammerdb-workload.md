@@ -302,7 +302,7 @@ If the image is already configured and you use no data disk, set
 
 ```bash
 vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
-  --dv-url=<url-of-your-mssql-image> \
+  --dv-url=http://storage.scalelab.redhat.com/lee/vm-images/rhel9-hammerdb.qcow2 \
   --env HDB_DB=mssql --env HDB_MSSQL_ACCEPT_EULA=Y \
   --data-disk-size=50Gi --cores=4 --memory=8Gi --vms=1
 ```

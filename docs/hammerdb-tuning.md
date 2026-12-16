@@ -29,7 +29,7 @@ Defaults and behavior were checked against the PostgreSQL 19 documentation on
 ```bash
 vstorm --batch-id=mem-tiering-proj --basename=hammerdb-tuning \
   --storage-class=lvms-lvm-d37-h14-000-r660-ssd-storage \
-  --dv-url=http://storage.scalelab.redhat.com/lee/vm-images/rhel9-hammerdb-compressed.qcow2 \
+  --dv-url=http://storage.scalelab.redhat.com/lee/vm-images/rhel9-hammerdb.qcow2 \
   --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
   --env HDB_VU=4 --env HDB_WAREHOUSES=20 \
   --env HDB_PG_SHARED_BUFFERS=2GB \
@@ -128,7 +128,7 @@ threshold are starting points to test, not Microsoft's numbers:
 
 ```bash
 vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
-  --dv-url=<url-of-your-mssql-image> \
+  --dv-url=http://storage.scalelab.redhat.com/lee/vm-images/rhel9-hammerdb.qcow2 \
   --env HDB_DB=mssql --env HDB_MSSQL_ACCEPT_EULA=Y \
   --env HDB_VU=4 --env HDB_WAREHOUSES=20 \
   --env HDB_MSSQL_MEMORY_MB=6144 \
