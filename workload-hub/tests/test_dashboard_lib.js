@@ -1017,3 +1017,26 @@ describe("gatePanelHtml", () => {
     assert.match(html, /Unsynchronized/);
   });
 });
+
+describe("autoRefreshAction", () => {
+  const act = (o) => lib.autoRefreshAction({ hidden: false, hasLive: true, ...o });
+
+  it("updates the batch page in place, even with a checkbox focused", () => {
+    assert.equal(act({ route: "run", focusTag: "INPUT", focusType: "checkbox" }), "live");
+    assert.equal(act({ route: "run", hasLive: false }), "skip");
+  });
+
+  it("redraws list pages unless the user is typing", () => {
+    assert.equal(act({ route: "runs" }), "render");
+    assert.equal(act({ route: "vm", focusTag: "INPUT", focusType: "checkbox" }), "render");
+    assert.equal(act({ route: "runs", focusTag: "INPUT", focusType: "text" }), "skip");
+    assert.equal(act({ route: "runs", focusTag: "SELECT" }), "skip");
+  });
+
+  it("leaves stored pages and hidden tabs alone", () => {
+    for (const route of ["payload", "cycle", "timestamps", "batch-timestamps"]) {
+      assert.equal(act({ route }), "skip");
+    }
+    assert.equal(act({ route: "runs", hidden: true }), "skip");
+  });
+});

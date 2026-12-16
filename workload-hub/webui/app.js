@@ -26,6 +26,7 @@ const DEFAULT_API_BASE =
 
 const {
   gatePanelHtml,
+  autoRefreshAction,
   escapeHtml,
   fmtTs,
   fmtInt,
@@ -216,6 +217,7 @@ function releaseDownloadUrl() {
 async function render() {
   const app = $("#app");
   const route = parseRoute();
+  state.liveRefresh = null;
   releaseDownloadUrl();
   try {
     if (route.name === "runs") await renderRuns(app);
@@ -627,6 +629,8 @@ async function bindBatchTimestampsPager(batchId, batchCtx, panel) {
       tbody.innerHTML = `<tr><td colspan="${BATCH_TS_HEADERS.length}" class="muted">Failed to load VMs: ${escapeHtml(
         err && err.message ? err.message : String(err)
       )}</td></tr>`;
+    } finally {
+      loading -= 1;
     }
   };
 
@@ -987,6 +991,42 @@ async function renderRuns(app) {
   });
 }
 
+function runStatsHtml(b) {
+  return `
+        <div class="stat"><span class="stat-label">Batch started</span><span class="stat-value mono">${escapeHtml(fmtTs(b.started_at))}</span></div>
+        <div class="stat"><span class="stat-label">VMs</span><span class="stat-value">${escapeHtml(String(b.total_vms ?? "—"))}</span></div>
+        <div class="stat"><span class="stat-label">Namespaces</span><span class="stat-value">${escapeHtml(String(b.total_namespaces ?? "—"))}</span></div>
+        <div class="stat"><span class="stat-label">DVs</span><span class="stat-value">${escapeHtml(String(b.dv_count ?? "—"))}</span></div>
+        <div class="stat"><span class="stat-label">PVCs</span><span class="stat-value">${escapeHtml(String(b.pvc_count ?? "—"))}</span></div>`;
+}
+
+function runWorkloadHtml(b) {
+  const wl = summarizeWorkload(b);
+  return `
+        <div class="stat"><span class="stat-label">Type</span><span class="stat-value">${escapeHtml(wl.kind || "—")}</span></div>
+        <div class="stat"><span class="stat-label">Running</span><span class="stat-value">${escapeHtml(String(wl.running))}</span></div>
+        <div class="stat"><span class="stat-label">Succeeded</span><span class="stat-value ${wl.succeeded ? "good" : ""}">${escapeHtml(String(wl.succeeded))}</span></div>
+        <div class="stat"><span class="stat-label">Failed</span><span class="stat-value ${wl.failed ? "bad" : ""}">${escapeHtml(String(wl.failed))}</span></div>
+        ${wl.queued ? `<div class="stat"><span class="stat-label">Queued</span><span class="stat-value">${escapeHtml(String(wl.queued))}</span></div>` : ""}
+        ${wl.waiting ? `<div class="stat"><span class="stat-label">Waiting</span><span class="stat-value">${escapeHtml(String(wl.waiting))}</span></div>` : ""}
+        ${wl.stale ? `<div class="stat"><span class="stat-label">Stale</span><span class="stat-value">${escapeHtml(String(wl.stale))}</span></div>` : ""}
+        ${
+          wl.metrics && wl.metrics.tpm != null
+            ? `<div class="stat" title="Sum of TPM from each VM's latest job"><span class="stat-label">TPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.tpm))}</span></div>`
+            : ""
+        }
+        ${
+          wl.metrics && wl.metrics.nopm != null
+            ? `<div class="stat" title="Sum of NOPM from each VM's latest job"><span class="stat-label">NOPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.nopm))}</span></div>`
+            : ""
+        }
+        ${
+          wl.metrics && wl.metrics.iops != null
+            ? `<div class="stat" title="Sum of IOPS from each VM's latest job"><span class="stat-label">IOPS (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.iops))}</span></div>`
+            : ""
+        }`;
+}
+
 async function renderRun(app, batchId) {
   const summaryTitle = `${batchId}-Summary`;
   setCrumbs([
@@ -1001,7 +1041,6 @@ async function renderRun(app, batchId) {
   const batchResultId = b.batch_result_id;
   const vs = b.vm_summary || {};
   const totalVms = Number(b.total_vms != null ? b.total_vms : vs.configured) || 0;
-  const wl = summarizeWorkload(b);
 
   const foKey = `${currentApiBase()}|${batchId}`;
   if (state.vmsFailedOnly.key !== foKey) {
@@ -1025,13 +1064,7 @@ async function renderRun(app, batchId) {
           </div>
         </div>
       </div>
-      <div class="stats" style="margin-top:1rem">
-        <div class="stat"><span class="stat-label">Batch started</span><span class="stat-value mono">${escapeHtml(fmtTs(b.started_at))}</span></div>
-        <div class="stat"><span class="stat-label">VMs</span><span class="stat-value">${escapeHtml(String(b.total_vms ?? "—"))}</span></div>
-        <div class="stat"><span class="stat-label">Namespaces</span><span class="stat-value">${escapeHtml(String(b.total_namespaces ?? "—"))}</span></div>
-        <div class="stat"><span class="stat-label">DVs</span><span class="stat-value">${escapeHtml(String(b.dv_count ?? "—"))}</span></div>
-        <div class="stat"><span class="stat-label">PVCs</span><span class="stat-value">${escapeHtml(String(b.pvc_count ?? "—"))}</span></div>
-      </div>
+      <div class="stats" id="run-stats" style="margin-top:1rem">${runStatsHtml(b)}</div>
       <div style="margin-top:1rem">
         <h3 style="margin-top:0">Cluster info</h3>
         <dl class="kv">
@@ -1050,30 +1083,7 @@ async function renderRun(app, batchId) {
 
     <div class="panel">
       <h3 style="margin-top:0">Workload</h3>
-      <div class="stats">
-        <div class="stat"><span class="stat-label">Type</span><span class="stat-value">${escapeHtml(wl.kind || "—")}</span></div>
-        <div class="stat"><span class="stat-label">Running</span><span class="stat-value">${escapeHtml(String(wl.running))}</span></div>
-        <div class="stat"><span class="stat-label">Succeeded</span><span class="stat-value ${wl.succeeded ? "good" : ""}">${escapeHtml(String(wl.succeeded))}</span></div>
-        <div class="stat"><span class="stat-label">Failed</span><span class="stat-value ${wl.failed ? "bad" : ""}">${escapeHtml(String(wl.failed))}</span></div>
-        ${wl.queued ? `<div class="stat"><span class="stat-label">Queued</span><span class="stat-value">${escapeHtml(String(wl.queued))}</span></div>` : ""}
-        ${wl.waiting ? `<div class="stat"><span class="stat-label">Waiting</span><span class="stat-value">${escapeHtml(String(wl.waiting))}</span></div>` : ""}
-        ${wl.stale ? `<div class="stat"><span class="stat-label">Stale</span><span class="stat-value">${escapeHtml(String(wl.stale))}</span></div>` : ""}
-        ${
-          wl.metrics && wl.metrics.tpm != null
-            ? `<div class="stat" title="Sum of TPM from each VM's latest job"><span class="stat-label">TPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.tpm))}</span></div>`
-            : ""
-        }
-        ${
-          wl.metrics && wl.metrics.nopm != null
-            ? `<div class="stat" title="Sum of NOPM from each VM's latest job"><span class="stat-label">NOPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.nopm))}</span></div>`
-            : ""
-        }
-        ${
-          wl.metrics && wl.metrics.iops != null
-            ? `<div class="stat" title="Sum of IOPS from each VM's latest job"><span class="stat-label">IOPS (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.iops))}</span></div>`
-            : ""
-        }
-      </div>
+      <div class="stats" id="run-workload">${runWorkloadHtml(b)}</div>
     </div>
 
     <div class="panel">
@@ -1167,7 +1177,18 @@ async function renderRun(app, batchId) {
     now: Math.floor(Date.now() / 1000),
   };
   bindGatePanel(batchId, b.gate || (syncStart ? idleGate : null));
-  await bindServerVmPager(batchId);
+  const pager = await bindServerVmPager(batchId);
+  const statsEl = $("#run-stats");
+  if (!pager || !statsEl || !statsEl.isConnected) return;
+  state.liveRefresh = async () => {
+    const fresh = await api(`/v1/batches/${encodeURIComponent(batchId)}?view=summary`, {
+      bypassCache: true,
+    });
+    if (!statsEl.isConnected) return;
+    statsEl.innerHTML = runStatsHtml(fresh);
+    $("#run-workload").innerHTML = runWorkloadHtml(fresh);
+    await pager.refresh();
+  };
 }
 
 /**
@@ -1233,6 +1254,7 @@ async function bindServerVmPager(batchId) {
 
   let current = 1;
   let inflight = 0;
+  let loading = 0;
   let colspan = 8;
   let snapshot = null;
   const selected = new Set();
@@ -1273,7 +1295,8 @@ async function bindServerVmPager(batchId) {
     syncSelection();
   };
 
-  const paint = async (nextPage, { scroll } = {}) => {
+  // quiet: an auto-refresh, which keeps the current rows until new ones arrive.
+  const paint = async (nextPage, { scroll, quiet } = {}) => {
     const page = Math.max(1, nextPage || 1);
     const req = ++inflight;
     const limit = DEFAULT_PAGE_SIZE;
@@ -1282,12 +1305,18 @@ async function bindServerVmPager(batchId) {
     // error the catch block below writes into tbody) is actually visible.
     if (tableWrap) tableWrap.style.display = "";
     if (empty) empty.style.display = "none";
-    tbody.innerHTML = `<tr><td colspan="${colspan}" class="muted">Loading…</td></tr>`;
+    if (!quiet) {
+      tbody.innerHTML = `<tr><td colspan="${colspan}" class="muted">Loading…</td></tr>`;
+    }
+    loading += 1;
     try {
       const failedOnly = Boolean(failedOnlyChk && failedOnlyChk.checked);
       // Page 1 takes a fresh snapshot; the other pages reuse it.
       const data = await api(
-        vmsPagePath(batchId, { limit, offset, failedOnly, snapshot: page > 1 ? snapshot : null })
+        vmsPagePath(batchId, {
+          limit, offset, failedOnly, snapshot: page > 1 && !quiet ? snapshot : null,
+        }),
+        { bypassCache: quiet }
       );
       if (req !== inflight) return;
       snapshot = data.snapshot;
@@ -1324,7 +1353,7 @@ async function bindServerVmPager(batchId) {
         pagers[0].scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
     } catch (err) {
-      if (req !== inflight) return;
+      if (req !== inflight || quiet) return;
       tbody.innerHTML = `<tr><td colspan="${colspan}" class="muted">Failed to load VMs: ${escapeHtml(
         err && err.message ? err.message : String(err)
       )}</td></tr>`;
@@ -1359,6 +1388,8 @@ async function bindServerVmPager(batchId) {
   }
 
   await paint(1);
+  // A page change in progress wins over a refresh of the old page.
+  return { refresh: () => (loading ? Promise.resolve() : paint(current, { quiet: true })) };
 }
 
 function downloadTextFile(filename, text, mime) {
@@ -1558,17 +1589,34 @@ function setupRefresh() {
     render();
   };
   const box = $("#auto-refresh");
+  let busy = false;
+  const tick = async () => {
+    const focus = document.activeElement;
+    const action = autoRefreshAction({
+      route: parseRoute().name,
+      hidden: document.hidden,
+      hasLive: Boolean(state.liveRefresh),
+      focusTag: focus && focus.tagName,
+      focusType: focus && focus.type,
+    });
+    if (action === "skip" || busy) return;
+    busy = true;
+    try {
+      if (action === "live") {
+        await state.liveRefresh();
+      } else {
+        state.bypassCacheOnce = true;
+        await render();
+      }
+    } catch {
+      /* keep what is shown; the next tick retries */
+    } finally {
+      busy = false;
+    }
+  };
   const arm = () => {
     if (state.timer) clearInterval(state.timer);
-    if (box.checked) {
-      state.timer = setInterval(() => {
-        const ae = document.activeElement;
-        if (ae && (ae.tagName === "INPUT" || ae.tagName === "SELECT" || ae.tagName === "TEXTAREA")) {
-          return;
-        }
-        render();
-      }, 5000);
-    }
+    if (box.checked) state.timer = setInterval(tick, 5000);
   };
   box.onchange = arm;
   arm();

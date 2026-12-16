@@ -529,6 +529,22 @@
     return `<div class="row" style="justify-content:space-between"><h3 style="margin-top:0">Synchronized start</h3>${button}</div>${countdown}<div class="stats">${stats.join("")}</div>`;
   }
 
+  /**
+   * What an auto-refresh tick does: "live" updates the page in place, "render"
+   * redraws it, "skip" leaves it alone. Redrawing loses scroll position and
+   * table paging, so only small or list pages are redrawn.
+   */
+  function autoRefreshAction({ route, hidden, hasLive, focusTag, focusType }) {
+    if (hidden) return "skip";
+    if (route === "run") return hasLive ? "live" : "skip";
+    if (route !== "runs" && route !== "vm") return "skip";
+    const typing =
+      focusTag === "SELECT" ||
+      focusTag === "TEXTAREA" ||
+      (focusTag === "INPUT" && focusType !== "checkbox");
+    return typing ? "skip" : "render";
+  }
+
   function statusBadge(status, fioRc) {
     const st = status || (fioRc != null && Number(fioRc) !== 0 ? "fio_error" : "ok");
     if (!st || st === "ok") return '<span class="badge ok">ok</span>';
@@ -989,6 +1005,7 @@
     parseRoute,
     statusBadge,
     gatePanelHtml,
+    autoRefreshAction,
     createAnchorUnix,
     bootDurationsSeconds,
     fmtBootTimeSummary,
