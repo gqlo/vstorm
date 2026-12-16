@@ -37,6 +37,10 @@ vstorm --batch-id=hdb-scale --cloudinit=workload/hammerdb/cloudinit-hammerdb-wor
 
 Add `-n` to preview without creating anything.
 
+Use a new `--batch-id` for each new run, here and in the single-run examples
+below. Rerunning a command with the same ID skips the VMs that already exist, so
+new settings do not reach them.
+
 ## Example: several VM groups in one batch
 
 This starts three VMs from an image with HammerDB, each with 4 virtual users and
@@ -160,8 +164,11 @@ Set with `--env KEY=VAL` (repeat as needed). Database tuning variables
 | `HDB_DATA_MOUNT` | Data disk mount point (default depends on the engine; fixed at `/var/opt/mssql` for SQL Server) |
 | `RESULT_SERVER_URL` | Collector URL, to override the default |
 
-The database passwords are fixed lab values and the profile enables root SSH
-with a default password. Change both outside a lab.
+The database passwords are lab values and the profile enables root SSH with a
+default password, so change them outside a lab. The root password is in the
+cloud-init profile, and SQL Server takes `HDB_MSSQL_SA_PASSWORD`. For
+PostgreSQL, MySQL and MariaDB, edit `hammerdb_workload.sh`, `build.tcl` and
+`run.tcl` together, because the passwords must match.
 
 ## SQL Server
 
