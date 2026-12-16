@@ -1,7 +1,9 @@
 # Vstorm
 
 - Scale up hundreds of VMs across multiple namespaces with one command on OpenShift Virtualization, without writing YAML.
-- **Cloud-init workload injection** is the core feature: pick a built-in profile with `--cloudinit=FILE`, tune it with repeatable `--env KEY=VALUE`, and every VM runs it at boot — no custom image required. Built-ins cover **stress-ng** (CPU / memory), **fio** (storage I/O), and **dirty memory** (`--env DIRTY_RATE_FRACTION`); drop in your own file for anything else. See the [Workload](#workload) catalog.
+- **Cloud-init workload injection** is the core feature: pick a built-in profile with `--cloudinit=FILE`, tune it with repeatable `--env KEY=VALUE`, and every VM runs it at boot.
+  Built-ins include **dirty memory** (`--env DIRTY_RATE_FRACTION`) and **HammerDB** TPROC-C (PostgreSQL or SQL Server).
+  For HammerDB, `--env VSTORM_SYNC_START=1` makes all VMs [start the run together](docs/workload-result-sync-and-dashboard.md#synchronized-start-start-gate). See the [Workload](#workload) catalog.
 - **Self-built minimal guests** (high-density VM testing): a stripped x86_64-only kernel and small rootfs, often on the order of ~80 MB per guest, so you can pack many VMs onto finite CPU and RAM and stress scheduling, networking, and storage. Host the disk where the cluster can import it (for example `--dv-url` or your DataSource). Example layout and image live under [`custom-build-images/`](custom-build-images/).
 - **`--profile`**: integrated cluster profiling captures Go runtime pprof data (CPU, heap, mutex, and more) from the KubeVirt control plane during batch runs.
 
@@ -93,7 +95,7 @@ no workload) is auto-injected.
 | `stress-ng/cloudinit-stress-ng-workload.yaml` | CPU / memory stress via stress-ng | `WORKLOAD_TYPE` (`cpu-heavy`\|`balanced`\|`memory-heavy`), `STRESS_TOGETHER`, `CPU_ACTIVE_PROBABILITY`, `MEM_ACTIVE_PROBABILITY`, `*_PERCENT_MIN/MAX`, `DURATION_MIN/MAX` | [stress-ng](docs/cloud-init-stress-ng-workload.md) |
 | `fio/cloudinit-fio-workload.yaml` | Storage I/O via fio (randrw default) | `WORKLOAD_TYPE`, `FIO_SIZE`, `FIO_RW`, `FIO_BS`, `FIO_IODEPTH`, `FIO_NUMJOBS`, `FIO_RUNTIME` | [fio](docs/cloud-init-fio-workload.md) |
 | `dirty-mem/cloudinit-dirty-mem-pages.yaml` | Steady anonymous dirty memory (compiles `dirty-mem-pages.c` on first boot) | `DIRTY_RATE_FRACTION` (0.1–0.9 \| byte count \| size e.g. `2G`; default 0.5) | [dirty-mem-pages.c](workload/dirty-mem/dirty-mem-pages.c) |
-| `hammerdb/cloudinit-hammerdb-workload.yaml` | OLTP database load via HammerDB TPROC-C | `HDB_DB` (`pg`\|`mysql`\|`maria`), `HDB_WAREHOUSES`, `HDB_VU`, `HDB_RAMPUP`, `HDB_DURATION`, `HDB_TIMEPROFILE` | [HammerDB](docs/cloud-init-hammerdb-workload.md) |
+| `hammerdb/cloudinit-hammerdb-workload.yaml` | OLTP database load via HammerDB TPROC-C | `HDB_DB` (`pg`\|`mssql`), `HDB_WAREHOUSES`, `HDB_VU`, `HDB_RAMPUP`, `HDB_DURATION`, `HDB_TIMEPROFILE` | [HammerDB](docs/cloud-init-hammerdb-workload.md) |
 
 ### stress-ng (CPU / memory)
 
