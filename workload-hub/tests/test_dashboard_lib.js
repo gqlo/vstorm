@@ -366,7 +366,6 @@ describe("summarizeWorkload", () => {
         waiting: 2,
       },
     });
-    assert.equal(w.kind, "fio");
     assert.equal(w.running, 3);
     assert.equal(w.failed, 1);
     assert.equal(w.queued, 1);
@@ -376,18 +375,15 @@ describe("summarizeWorkload", () => {
     assert.equal(w.succeeded, 2);
   });
 
-  it("joins multiple kinds and never returns a negative succeeded", () => {
+  it("never returns a negative succeeded", () => {
     const w = lib.summarizeWorkload({
-      workload_kind: "fio/stress-ng",
       vm_summary: { configured: 4, checked_in: 1, running: 3, error: 0 },
     });
-    assert.equal(w.kind, "fio/stress-ng");
     assert.equal(w.succeeded, 0);
   });
 
-  it("handles missing workload_kind and vm_summary", () => {
+  it("handles a missing vm_summary", () => {
     const w = lib.summarizeWorkload({ total_vms: 5 });
-    assert.equal(w.kind, null);
     assert.equal(w.configured, 5);
     assert.deepEqual(
       [w.running, w.succeeded, w.failed, w.queued, w.waiting, w.stale, w.checkedIn],
@@ -1033,10 +1029,190 @@ describe("autoRefreshAction", () => {
     assert.equal(act({ route: "runs", focusTag: "SELECT" }), "skip");
   });
 
+  it("retries a batch page that failed to load", () => {
+    assert.equal(act({ route: "run", hasLive: false, loadFailed: true }), "render");
+    assert.equal(act({ route: "run", hasLive: false, loadFailed: true, hidden: true }), "skip");
+  });
+
   it("leaves stored pages and hidden tabs alone", () => {
     for (const route of ["payload", "cycle", "timestamps", "batch-timestamps"]) {
       assert.equal(act({ route }), "skip");
     }
     assert.equal(act({ route: "runs", hidden: true }), "skip");
+  });
+});
+
+describe("runStatsHtml and runWorkloadHtml", () => {
+  it("shows the batch counts and workload totals", () => {
+    const stats = lib.runStatsHtml({ started_at: 1784699425, total_vms: 4, dv_count: 0 });
+    assert.match(stats, /2026-07-22T05:50:25Z/);
+    assert.match(stats, /VMs<\/span><span class="stat-value">4</);
+    assert.match(stats, /DVs<\/span><span class="stat-value">0</);
+    const wl = lib.runWorkloadHtml({
+      workload_kind: "fio",
+      vm_summary: { configured: 4, checked_in: 3, error: 1 },
+      latest_metrics: { iops: { sum: 1234 } },
+    });
+    assert.doesNotMatch(wl, /Type|fio/);
+    assert.match(wl, /stat-value good">2</);
+    assert.match(wl, /stat-value bad">1</);
+    assert.match(wl, /1,234/);
+  });
+
+  it("dashes missing values and omits empty optional stats", () => {
+    assert.match(lib.runStatsHtml({}), /Namespaces<\/span><span class="stat-value">—</);
+    const wl = lib.runWorkloadHtml({});
+    assert.match(wl, /Running<\/span><span class="stat-value">0</);
+    assert.doesNotMatch(wl, /Queued|Stale|TPM|IOPS/);
+  });
+
+  it("escapes reported text", () => {
+    assert.match(lib.runStatsHtml({ total_vms: "<b>" }), /&lt;b&gt;/);
+  });
+});
+
+describe("gateForRun", () => {
+  const syncStart = { total_vms: 3, batch_payload: { guest_env: { VSTORM_SYNC_START: "1" } } };
+
+  it("prefers the collector's gate state", () => {
+    const gate = { ready: 2 };
+    assert.equal(lib.gateForRun({ ...syncStart, gate }, 10), gate);
+  });
+
+  it("starts at 0 ready for a gated batch and is null otherwise", () => {
+    const idle = lib.gateForRun(syncStart, 10);
+    assert.deepEqual([idle.total, idle.ready, idle.now], [3, 0, 10]);
+    assert.equal(lib.gateForRun({}, 10), null);
+  });
+});
+
+describe("checkboxSelector", () => {
+  it("identifies table checkboxes, escaping their names", () => {
+    assert.equal(lib.checkboxSelector({ id: "vm-check-all" }), "#vm-check-all");
+    assert.equal(
+      lib.checkboxSelector({ type: "checkbox", dataset: { batch: "abc123" } }),
+      '.batch-check[data-batch="abc123"]',
+    );
+    assert.equal(
+      lib.checkboxSelector({ type: "checkbox", dataset: { vm: 'a"b' } }),
+      '.vm-check[data-vm="a\\"b"]',
+    );
+  });
+
+  it("is null for anything else", () => {
+    assert.equal(lib.checkboxSelector(null), null);
+    assert.equal(lib.checkboxSelector({ id: "api-base", type: "text", dataset: {} }), null);
+  });
+});
+
+// app.js run against a minimal DOM: elements exist per selector and hold what was set.
+function loadApp(hash = "#/runs/b1") {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  const elements = new Map();
+  const intervals = [];
+  const element = () => ({
+    innerHTML: "", textContent: "", hidden: false, isConnected: true,
+    style: {}, dataset: {},
+    addEventListener() {}, setAttribute() {}, closest() { return this.wrap; },
+    querySelectorAll: () => [], wrap: { style: {} },
+  });
+  const $ = (sel) => {
+    if (!elements.has(sel)) elements.set(sel, element());
+    return elements.get(sel);
+  };
+  const context = vm.createContext({
+    WorkloadDashboardLib: { ...lib, parseRoute: () => lib.parseRoute(hash) },
+    URLSearchParams,
+    document: { querySelector: $, querySelectorAll: () => [], addEventListener() {} },
+    window: { addEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    location: { hash },
+    setInterval: (fn) => intervals.push(fn),
+    clearInterval() {},
+  });
+  const source = path.join(__dirname, "..", "webui", "app.js");
+  vm.runInContext(fs.readFileSync(source, "utf8"), context);
+  return { context, $, elements, intervals, state: vm.runInContext("state", context) };
+}
+
+const onePage = { items: [{ vm_name: "vm-1" }], total: 1, snapshot: 1 };
+
+describe("app.js refresh lifecycle", () => {
+  it("keeps the empty state when a quiet refresh fails", async () => {
+    const { context, $ } = loadApp();
+    let fail = false;
+    context.api = async () => {
+      if (fail) throw new Error("down");
+      return { items: [], total: 0 };
+    };
+    const pager = await context.bindServerVmPager("b1");
+    fail = true;
+    await pager.refresh();
+    assert.equal($("#vms-empty").style.display, "");
+    assert.equal($("#vms-tbody").wrap.style.display, "none");
+  });
+
+  it("keeps the rows when a quiet refresh fails", async () => {
+    const { context, $ } = loadApp();
+    let fail = false;
+    context.api = async () => {
+      if (fail) throw new Error("down");
+      return onePage;
+    };
+    const pager = await context.bindServerVmPager("b1");
+    fail = true;
+    await pager.refresh();
+    assert.match($("#vms-tbody").innerHTML, /vm-1/);
+  });
+
+  it("returns focus to the redrawn VM checkbox", async () => {
+    const { context, $ } = loadApp();
+    context.api = async () => onePage;
+    const pager = await context.bindServerVmPager("b1");
+    context.document.activeElement = { type: "checkbox", dataset: { vm: "vm-1" }, isConnected: false };
+    let focused = 0;
+    $('.vm-check[data-vm="vm-1"]').focus = () => { focused += 1; };
+    await pager.refresh();
+    assert.ok(focused > 0);
+  });
+
+  it("binds the gate panel once, when a refresh first reports it", async () => {
+    const { context, state, intervals, $ } = loadApp();
+    let summary = {};
+    context.api = async (url) => (url.includes("/vms?") ? onePage : summary);
+    await context.renderRun($("#app"), "b1");
+    assert.equal(intervals.length, 0);
+    summary = { gate: { total: 1, ready: 0, failed: 0, started: 0, released: false, now: 1 } };
+    await state.liveRefresh();
+    await state.liveRefresh();
+    assert.equal(intervals.length, 1);
+    assert.match($("#gate-panel").innerHTML, /Waiting for VMs/);
+  });
+
+  it("ignores a render that finishes after its page is gone", async () => {
+    const { context, state, elements, $ } = loadApp();
+    let release;
+    const slow = new Promise((resolve) => { release = resolve; });
+    context.api = async (url) => (url.includes("/vms?") ? slow : {});
+    const rendering = context.renderRun($("#app"), "b1");
+    await new Promise(setImmediate);
+    $("#run-stats").isConnected = false;
+    elements.delete("#run-stats"); // the next batch page's element
+    release(onePage);
+    await rendering;
+    assert.ok(!state.liveRefresh);
+  });
+
+  it("flags a failed load for retry and clears it on success", async () => {
+    const { context, state, $ } = loadApp();
+    context.api = async () => { throw new Error("down"); };
+    await context.render();
+    assert.equal(state.loadFailed, true);
+    assert.match($("#app").innerHTML, /down/);
+    context.api = async (url) => (url.includes("/vms?") ? onePage : {});
+    await context.render();
+    assert.equal(state.loadFailed, false);
+    assert.equal(typeof state.liveRefresh, "function");
   });
 });

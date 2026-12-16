@@ -386,7 +386,6 @@
     // non-idle states leaves the VMs that reported in and finished cleanly.
     const succeeded = Math.max(0, checkedIn - running - ready - queued - failed - stale);
     return {
-      kind: (b && b.workload_kind) || null,
       configured,
       running,
       succeeded,
@@ -534,9 +533,10 @@
    * redraws it, "skip" leaves it alone. Redrawing loses scroll position and
    * table paging, so only small or list pages are redrawn.
    */
-  function autoRefreshAction({ route, hidden, hasLive, focusTag, focusType }) {
+  function autoRefreshAction({ route, hidden, hasLive, loadFailed, focusTag, focusType }) {
     if (hidden) return "skip";
-    if (route === "run") return hasLive ? "live" : "skip";
+    // A run page that failed to load is redrawn; one still loading is left to finish.
+    if (route === "run") return hasLive ? "live" : loadFailed ? "render" : "skip";
     if (route !== "runs" && route !== "vm") return "skip";
     const typing =
       focusTag === "SELECT" ||
@@ -972,8 +972,71 @@
     };
   }
 
+  function runStatsHtml(b) {
+    return `
+          <div class="stat"><span class="stat-label">Batch started</span><span class="stat-value mono">${escapeHtml(fmtTs(b.started_at))}</span></div>
+          <div class="stat"><span class="stat-label">VMs</span><span class="stat-value">${escapeHtml(String(b.total_vms ?? "—"))}</span></div>
+          <div class="stat"><span class="stat-label">Namespaces</span><span class="stat-value">${escapeHtml(String(b.total_namespaces ?? "—"))}</span></div>
+          <div class="stat"><span class="stat-label">DVs</span><span class="stat-value">${escapeHtml(String(b.dv_count ?? "—"))}</span></div>
+          <div class="stat"><span class="stat-label">PVCs</span><span class="stat-value">${escapeHtml(String(b.pvc_count ?? "—"))}</span></div>`;
+  }
+
+  function runWorkloadHtml(b) {
+    const wl = summarizeWorkload(b);
+    return `
+          <div class="stat"><span class="stat-label">Running</span><span class="stat-value">${escapeHtml(String(wl.running))}</span></div>
+          <div class="stat"><span class="stat-label">Succeeded</span><span class="stat-value ${wl.succeeded ? "good" : ""}">${escapeHtml(String(wl.succeeded))}</span></div>
+          <div class="stat"><span class="stat-label">Failed</span><span class="stat-value ${wl.failed ? "bad" : ""}">${escapeHtml(String(wl.failed))}</span></div>
+          ${wl.queued ? `<div class="stat"><span class="stat-label">Queued</span><span class="stat-value">${escapeHtml(String(wl.queued))}</span></div>` : ""}
+          ${wl.waiting ? `<div class="stat"><span class="stat-label">Waiting</span><span class="stat-value">${escapeHtml(String(wl.waiting))}</span></div>` : ""}
+          ${wl.stale ? `<div class="stat"><span class="stat-label">Stale</span><span class="stat-value">${escapeHtml(String(wl.stale))}</span></div>` : ""}
+          ${
+            wl.metrics && wl.metrics.tpm != null
+              ? `<div class="stat" title="Sum of TPM from each VM's latest job"><span class="stat-label">TPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.tpm))}</span></div>`
+              : ""
+          }
+          ${
+            wl.metrics && wl.metrics.nopm != null
+              ? `<div class="stat" title="Sum of NOPM from each VM's latest job"><span class="stat-label">NOPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.nopm))}</span></div>`
+              : ""
+          }
+          ${
+            wl.metrics && wl.metrics.iops != null
+              ? `<div class="stat" title="Sum of IOPS from each VM's latest job"><span class="stat-label">IOPS (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.iops))}</span></div>`
+              : ""
+          }`;
+  }
+
+  /**
+   * Gate state for the run page's start-gate panel, or null for ungated batches.
+   * `nowSec` stands in for the collector clock until it reports a gate.
+   */
+  function gateForRun(b, nowSec) {
+    if (b.gate) return b.gate;
+    const env = (b.batch_payload || {}).guest_env || {};
+    if (env.VSTORM_SYNC_START !== "1") return null;
+    // Until a VM reports ready the collector has no gate state: show 0 ready.
+    return { total: b.total_vms, ready: 0, failed: 0, started: 0, released: false, now: nowSec };
+  }
+
+  /** Selector finding a redrawn table checkbox again, or null for other elements. */
+  function checkboxSelector(el) {
+    if (!el) return null;
+    if (["batch-check-all", "vm-check-all"].includes(el.id)) return `#${el.id}`;
+    const quote = (v) => String(v).replace(/["\\]/g, "\\$&");
+    for (const [key, cls] of [["batch", "batch-check"], ["vm", "vm-check"]]) {
+      const value = el.dataset && el.dataset[key];
+      if (value != null && el.type === "checkbox") return `.${cls}[data-${key}="${quote(value)}"]`;
+    }
+    return null;
+  }
+
   const api = {
     escapeHtml,
+    runStatsHtml,
+    runWorkloadHtml,
+    gateForRun,
+    checkboxSelector,
     fmtTs,
     displayTs,
     fmtNum,

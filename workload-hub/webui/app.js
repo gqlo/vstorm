@@ -8,6 +8,7 @@ const state = {
   // so it survives renderRun re-renders (Refresh/auto-refresh rebuild the DOM).
   vmsFailedOnly: { key: "", value: false },
   bypassCacheOnce: false,
+  loadFailed: false,
   filters: {
     q: "",
     archived: "0",
@@ -26,6 +27,10 @@ const DEFAULT_API_BASE =
 
 const {
   gatePanelHtml,
+  gateForRun,
+  checkboxSelector,
+  runStatsHtml,
+  runWorkloadHtml,
   autoRefreshAction,
   escapeHtml,
   fmtTs,
@@ -40,7 +45,6 @@ const {
   vstormRunHtml,
   vmsColumnCount,
   summarizeBatchList,
-  summarizeWorkload,
   fmtRelativeTime,
   utcDateDaysAgo,
   buildVmsCsv,
@@ -196,6 +200,16 @@ function $(sel) {
   return document.querySelector(sel);
 }
 
+/** Run a redraw, returning keyboard focus to the replacement of a focused checkbox. */
+function keepFocus(redraw) {
+  const focused = document.activeElement;
+  const selector = checkboxSelector(focused);
+  redraw();
+  if (!selector || focused.isConnected) return;
+  const next = $(selector);
+  if (next) next.focus({ preventScroll: true });
+}
+
 function setCrumbs(items) {
   const el = $("#crumbs");
   el.innerHTML = items
@@ -218,6 +232,7 @@ async function render() {
   const app = $("#app");
   const route = parseRoute();
   state.liveRefresh = null;
+  state.loadFailed = false;
   releaseDownloadUrl();
   try {
     if (route.name === "runs") await renderRuns(app);
@@ -229,6 +244,7 @@ async function render() {
     else if (route.name === "payload") await renderPayload(app, route.batchId, route.resultId);
     else await renderRuns(app);
   } catch (err) {
+    state.loadFailed = true;
     setCrumbs([{ label: "Batches", href: "#/runs" }, { label: "Error" }]);
     app.innerHTML = `<div class="error">${escapeHtml(err.message)}</div>`;
   }
@@ -754,7 +770,7 @@ async function renderRuns(app) {
       .concat((values || []).map((v) => opt(v, v, v === current)))
       .join("");
 
-  app.innerHTML = `
+  const html = `
     <div class="panel">
       <div class="row" style="justify-content:space-between;align-items:center">
         <div class="muted mono">
@@ -861,6 +877,9 @@ async function renderRuns(app) {
           : `<div class="empty">No batches match these filters. POST batch/cycle payloads to <span class="mono">/v1/results</span>.</div>`
       }
     </div>`;
+  keepFocus(() => {
+    app.innerHTML = html;
+  });
 
   const syncFiltersFromForm = () => {
     state.filters.q = ($("#filter-q") && $("#filter-q").value.trim()) || "";
@@ -987,42 +1006,6 @@ async function renderRuns(app) {
       }
     };
   });
-}
-
-function runStatsHtml(b) {
-  return `
-        <div class="stat"><span class="stat-label">Batch started</span><span class="stat-value mono">${escapeHtml(fmtTs(b.started_at))}</span></div>
-        <div class="stat"><span class="stat-label">VMs</span><span class="stat-value">${escapeHtml(String(b.total_vms ?? "—"))}</span></div>
-        <div class="stat"><span class="stat-label">Namespaces</span><span class="stat-value">${escapeHtml(String(b.total_namespaces ?? "—"))}</span></div>
-        <div class="stat"><span class="stat-label">DVs</span><span class="stat-value">${escapeHtml(String(b.dv_count ?? "—"))}</span></div>
-        <div class="stat"><span class="stat-label">PVCs</span><span class="stat-value">${escapeHtml(String(b.pvc_count ?? "—"))}</span></div>`;
-}
-
-function runWorkloadHtml(b) {
-  const wl = summarizeWorkload(b);
-  return `
-        <div class="stat"><span class="stat-label">Type</span><span class="stat-value">${escapeHtml(wl.kind || "—")}</span></div>
-        <div class="stat"><span class="stat-label">Running</span><span class="stat-value">${escapeHtml(String(wl.running))}</span></div>
-        <div class="stat"><span class="stat-label">Succeeded</span><span class="stat-value ${wl.succeeded ? "good" : ""}">${escapeHtml(String(wl.succeeded))}</span></div>
-        <div class="stat"><span class="stat-label">Failed</span><span class="stat-value ${wl.failed ? "bad" : ""}">${escapeHtml(String(wl.failed))}</span></div>
-        ${wl.queued ? `<div class="stat"><span class="stat-label">Queued</span><span class="stat-value">${escapeHtml(String(wl.queued))}</span></div>` : ""}
-        ${wl.waiting ? `<div class="stat"><span class="stat-label">Waiting</span><span class="stat-value">${escapeHtml(String(wl.waiting))}</span></div>` : ""}
-        ${wl.stale ? `<div class="stat"><span class="stat-label">Stale</span><span class="stat-value">${escapeHtml(String(wl.stale))}</span></div>` : ""}
-        ${
-          wl.metrics && wl.metrics.tpm != null
-            ? `<div class="stat" title="Sum of TPM from each VM's latest job"><span class="stat-label">TPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.tpm))}</span></div>`
-            : ""
-        }
-        ${
-          wl.metrics && wl.metrics.nopm != null
-            ? `<div class="stat" title="Sum of NOPM from each VM's latest job"><span class="stat-label">NOPM (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.nopm))}</span></div>`
-            : ""
-        }
-        ${
-          wl.metrics && wl.metrics.iops != null
-            ? `<div class="stat" title="Sum of IOPS from each VM's latest job"><span class="stat-label">IOPS (sum)</span><span class="stat-value">${escapeHtml(fmtInt(wl.metrics.iops))}</span></div>`
-            : ""
-        }`;
 }
 
 async function renderRun(app, batchId) {
@@ -1168,15 +1151,12 @@ async function renderRun(app, batchId) {
     batchDlBtn.addEventListener("click", () => downloadResultsCsv(batchId, batchDlBtn));
   }
 
-  const syncStart = ((bp.guest_env || {}).VSTORM_SYNC_START || "") === "1";
-  // Until a VM reports ready the collector has no gate state: show 0 ready.
-  const idleGate = {
-    total: b.total_vms, ready: 0, failed: 0, started: 0, released: false,
-    now: Math.floor(Date.now() / 1000),
-  };
-  bindGatePanel(batchId, b.gate || (syncStart ? idleGate : null));
-  const pager = await bindServerVmPager(batchId);
+  const bindGate = (summary) =>
+    bindGatePanel(batchId, gateForRun(summary, Math.floor(Date.now() / 1000)));
+  let gateBound = bindGate(b);
+  // Looked up before the await: a late return must not pick up the next page's element.
   const statsEl = $("#run-stats");
+  const pager = await bindServerVmPager(batchId);
   if (!pager || !statsEl || !statsEl.isConnected) return;
   state.liveRefresh = async () => {
     const fresh = await api(`/v1/batches/${encodeURIComponent(batchId)}?view=summary`, {
@@ -1185,6 +1165,7 @@ async function renderRun(app, batchId) {
     if (!statsEl.isConnected) return;
     statsEl.innerHTML = runStatsHtml(fresh);
     $("#run-workload").innerHTML = runWorkloadHtml(fresh);
+    if (!gateBound) gateBound = bindGate(fresh);
     await pager.refresh();
   };
 }
@@ -1194,7 +1175,7 @@ async function renderRun(app, batchId) {
  */
 function bindGatePanel(batchId, gate) {
   const panel = $("#gate-panel");
-  if (!panel || !gate) return;
+  if (!panel || !gate) return false;
   let data = gate;
   let fetchedAt = Date.now();
   let ticks = 0;
@@ -1238,6 +1219,7 @@ function bindGatePanel(batchId, gate) {
     if (ticks % 5 === 0) refresh().catch(() => {});
     paint();
   }, 1000);
+  return true;
 }
 
 /** Server-side VM table pages, latest job stop first (GET /v1/batches/:id/vms). */
@@ -1301,9 +1283,9 @@ async function bindServerVmPager(batchId) {
     const offset = (page - 1) * limit;
     // Undo a previous empty-filtered-result hide so the loading row (and any
     // error the catch block below writes into tbody) is actually visible.
-    if (tableWrap) tableWrap.style.display = "";
-    if (empty) empty.style.display = "none";
     if (!quiet) {
+      if (tableWrap) tableWrap.style.display = "";
+      if (empty) empty.style.display = "none";
       tbody.innerHTML = `<tr><td colspan="${colspan}" class="muted">Loading…</td></tr>`;
     }
     loading += 1;
@@ -1323,7 +1305,9 @@ async function bindServerVmPager(batchId) {
       current = page;
       const cols = vmsJobColumns(items);
       colspan = vmsColumnCount(cols);
-      if (thead) thead.innerHTML = vmsTheadHtml(cols);
+      keepFocus(() => {
+        if (thead) thead.innerHTML = vmsTheadHtml(cols);
+      });
       if (!total && !items.length) {
         if (tableWrap) tableWrap.style.display = "none";
         pagers.forEach((p) => {
@@ -1341,7 +1325,9 @@ async function bindServerVmPager(batchId) {
       // Deleting the last rows of the last page leaves it empty: step back.
       if (!items.length && meta.page !== page) return paint(meta.page);
       current = meta.page;
-      tbody.innerHTML = items.map((v) => vmRowHtml(batchId, v, cols)).join("");
+      keepFocus(() => {
+        tbody.innerHTML = items.map((v) => vmRowHtml(batchId, v, cols)).join("");
+      });
       for (const pager of pagers) {
         renderPagerControls(pager, meta, (p) => paint(p, { scroll: true }));
       }
@@ -1596,6 +1582,7 @@ function setupRefresh() {
       route: parseRoute().name,
       hidden: document.hidden,
       hasLive: Boolean(state.liveRefresh),
+      loadFailed: state.loadFailed,
       focusTag: focus && focus.tagName,
       focusType: focus && focus.type,
     });
