@@ -28,6 +28,11 @@ write_files:
     content: |
       {HAMMERDB_WORKLOAD_SCRIPT}
 
+  - path: /opt/vstorm-start-gate.sh
+    permissions: '0755'
+    content: |
+      {VSTORM_START_GATE_SCRIPT}
+
   - path: /opt/vstorm-boot-timestamp.sh
     permissions: '0755'
     content: |

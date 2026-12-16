@@ -119,6 +119,8 @@ vstorm --cloudinit=workload/fio/cloudinit-fio-workload.yaml --env FIO_SIZE=2G --
 ```
 
 Presets and `--env` tunables in [docs/cloud-init-fio-workload.md](docs/cloud-init-fio-workload.md).
+To start all VMs together, add `--env VSTORM_SYNC_START=1` (also works for HammerDB); see
+[synchronized start](docs/workload-result-sync-and-dashboard.md#synchronized-start-start-gate).
 
 ### Dirty memory
 

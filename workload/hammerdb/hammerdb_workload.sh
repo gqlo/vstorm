@@ -235,7 +235,7 @@ _post_payload_file() {
 }
 
 post_agent_heartbeat() {
-    local state="$1"
+    local state="$1" job="${2:-}"
     [[ -n "${RESULT_SERVER_URL:-}" ]] || return 0
     command -v python3 &>/dev/null || return 0
     command -v curl &>/dev/null || return 0
@@ -243,7 +243,7 @@ post_agent_heartbeat() {
     vm_name="${VSTORM_VM_NAME:-$(hostname -s 2>/dev/null || hostname || echo unknown)}"
     hostname_s=$(hostname -s 2>/dev/null || hostname || echo unknown)
     hb_file=$(mktemp)
-    if ! HB_STATE="$state" python3 - "$hb_file" \
+    if ! HB_STATE="$state" HB_JOB="$job" python3 - "$hb_file" \
         "${VSTORM_BATCH_ID:-}" "$vm_name" "$hostname_s" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
@@ -261,6 +261,9 @@ payload = {
     "batch_id": batch_id,
     "vm_name": vm_name,
 }
+if os.environ.get("HB_JOB"):
+    payload["job_started_at"] = now
+    payload["start_gate"] = os.environ.get("VSTORM_GATE_STATUS") or None
 with open(out, "w", encoding="utf-8") as f:
     json.dump(payload, f)
     f.write("\n")
@@ -383,6 +386,7 @@ if hdb_path and os.path.isfile(hdb_path) and os.path.getsize(hdb_path) > 0:
 
 payload = {
     "schema_version": 1,
+    "start_gate": os.environ.get("VSTORM_GATE_STATUS") or None,
     "record_type": "result",
     "source": "guest",
     "workload_kind": "hammerdb",
@@ -1168,6 +1172,17 @@ fi
 rm -f "$HDB_RESULTS_DIR"/hdb_*.json
 # The profiler appends to its log, so drop earlier runs' timings.
 rm -f "$HDB_RESULTS_DIR"/hdbxtprofile*.log
+# Start gate (--env VSTORM_SYNC_START=1): the schema is built, so wait for the
+# rest of the batch before the timed run.
+if [[ "${VSTORM_SYNC_START:-0}" == "1" ]]; then
+    if bash "${VSTORM_START_GATE_SCRIPT:-/opt/vstorm-start-gate.sh}" hammerdb; then
+        VSTORM_GATE_STATUS=released
+    else
+        VSTORM_GATE_STATUS=unsynchronized
+    fi
+    export VSTORM_GATE_STATUS
+fi
+post_agent_heartbeat running job || true
 started_at=$(date -u +%s)
 run_rc=0
 TMP="$HDB_RESULTS_DIR" TEMP="$HDB_RESULTS_DIR" \

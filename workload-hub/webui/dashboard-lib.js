@@ -170,7 +170,11 @@
               <td class="col-check"><input type="checkbox" class="vm-check" data-vm="${escapeHtml(v.vm_name)}" aria-label="Select ${escapeHtml(v.vm_name)}" /></td>
               <td class="mono"><a href="${href}">${escapeHtml(v.vm_name)}</a></td>
               <td class="mono">${escapeHtml(v.latest_job_type || "—")}</td>
-              <td>${hasJob ? statusBadge(v.latest_job_status, rc) : "—"}</td>
+              <td>${
+                v.ui_status === "running" || v.ui_status === "ready"
+                  ? `<span class="badge warn">${v.ui_status}</span>`
+                  : hasJob ? statusBadge(v.latest_job_status, rc) : "—"
+              }</td>
               <td class="mono">${escapeHtml(fmtTs(v.latest_job_started_at))}</td>
               <td class="mono" title="${escapeHtml(fmtTs(v.latest_job_stopped_at))}">${escapeHtml(fmtRelativeTime(v.latest_job_stopped_at))}</td>
               <td>${escapeHtml(v.latest_job_duration_s != null ? v.latest_job_duration_s + "s" : "—")}</td>
@@ -374,12 +378,13 @@
     const running = num(vs.running);
     const failed = num(vs.error);
     const queued = num(vs.queued);
+    const ready = num(vs.ready);
     const waiting = num(vs.waiting);
     const stale = num(vs.stale);
     const checkedIn = num(vs.checked_in);
     // checked_in = idle + running + queued + error + stale; subtracting the
     // non-idle states leaves the VMs that reported in and finished cleanly.
-    const succeeded = Math.max(0, checkedIn - running - queued - failed - stale);
+    const succeeded = Math.max(0, checkedIn - running - ready - queued - failed - stale);
     return {
       kind: (b && b.workload_kind) || null,
       configured,
@@ -387,6 +392,7 @@
       succeeded,
       failed,
       queued,
+      ready,
       waiting,
       stale,
       checkedIn,
@@ -482,6 +488,40 @@
       return { name: "vm", batchId, vm };
     }
     return { name: "run", batchId };
+  }
+
+  /**
+   * Start-gate panel body for the run page, or "" for ungated batches.
+   * `now` is the collector's clock (unix seconds), advanced by the caller.
+   */
+  function gatePanelHtml(gate, now) {
+    if (!gate) return "";
+    const total = gate.total != null ? gate.total : "?";
+    const stat = (label, value, cls) =>
+      `<div class="stat"><span class="stat-label">${label}</span><span class="stat-value ${cls || ""}">${escapeHtml(String(value))}</span></div>`;
+    const since = (t) => (t != null ? `${Math.max(0, now - t)}s` : "—");
+    const stats = [];
+    let button = "";
+    if (!gate.started && !gate.released) {
+      stats.push(stat("State", "Waiting for VMs"));
+      stats.push(stat("Ready", `${gate.ready}/${total}`));
+      stats.push(stat("Failed", gate.failed, gate.failed ? "bad" : ""));
+      stats.push(stat("Waiting for", since(gate.first_ready_at)));
+      button = '<button type="button" class="btn" id="btn-gate-release">Start now</button>';
+    } else if (gate.released && now < gate.start_at) {
+      stats.push(stat("State", `Starting in ${gate.start_at - now}s`));
+      stats.push(stat("Ready", `${gate.ready}/${total}`));
+    } else {
+      stats.push(stat("State", gate.running ? "Running" : gate.started ? "Finished" : "Released"));
+      stats.push(stat("Started", `${gate.started}/${total}`));
+      stats.push(stat("First start", fmtTs(gate.first_start_at)));
+      stats.push(stat("Start spread", gate.spread_s != null ? `${gate.spread_s}s` : "—"));
+      if (gate.running) stats.push(stat("Elapsed", since(gate.first_start_at)));
+    }
+    if (gate.unsynchronized) {
+      stats.push(stat("Unsynchronized", gate.unsynchronized, "bad"));
+    }
+    return `<div class="row" style="justify-content:space-between"><h3 style="margin-top:0">Synchronized start</h3>${button}</div><div class="stats">${stats.join("")}</div>`;
   }
 
   function statusBadge(status, fioRc) {
@@ -943,6 +983,7 @@
     buildVmsCsv,
     parseRoute,
     statusBadge,
+    gatePanelHtml,
     createAnchorUnix,
     bootDurationsSeconds,
     fmtBootTimeSummary,
