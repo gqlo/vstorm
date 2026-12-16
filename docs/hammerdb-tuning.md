@@ -1,9 +1,14 @@
-# HammerDB workload: PostgreSQL memory and CPU tuning
+# HammerDB workload: database memory and CPU tuning
 
 Settings you can pass to the [HammerDB workload](cloud-init-hammerdb-workload.md)
-with `--env` when `HDB_DB=pg`. Leave a variable unset to keep PostgreSQL's default.
+with `--env`. The sections below up to [SQL Server](#sql-server) apply to
+`HDB_DB=pg`; leave a variable unset to keep PostgreSQL's default.
 Defaults and behavior were checked against the PostgreSQL 19 documentation on
 2026-12-15.
+
+> **Note:** `HDB_DB` defaults to `pg`. To benchmark SQL Server, pass
+> `--env HDB_DB=mssql --env HDB_MSSQL_ACCEPT_EULA=Y`; without `HDB_DB=mssql`,
+> the `HDB_MSSQL_*` settings are ignored with a warning.
 
 ## Tuning table
 
@@ -93,12 +98,105 @@ sudo -u postgres psql -d tpcc -c "SELECT round(100*sum(blks_hit)/nullif(sum(blks
 A block that misses `shared_buffers` may still come from the OS page cache. This
 reading of `blks_hit` and `blks_read` was not checked against the statistics docs.
 
+## SQL Server
+
+These apply when `HDB_DB=mssql`. Leave a variable unset to keep the server's
+value. Each takes a whole number. Guidance was checked against Microsoft Learn
+on 2026-12-15.
+
+| Area | Env var | Setting | Default | Microsoft's guidance |
+|------|---------|---------|---------|----------------------|
+| Memory | `HDB_MSSQL_MEMORY_MB` | [`memory.memorylimitmb`][mconf]: whole server | vstorm: 60% of RAM | Below physical RAM |
+| Memory | `HDB_MSSQL_MAX_SERVER_MEMORY_MB` | [`max server memory (MB)`][mmem]: buffer pool, at least 128 | 2147483647 (no cap) | Below the memory limit |
+| Memory | `HDB_MSSQL_MIN_SERVER_MEMORY_MB` | [`min server memory (MB)`][mmem] | 0 | Set it in VMs; no value given |
+| CPU | `HDB_MSSQL_MAXDOP` | [`max degree of parallelism`][mdop]: 0 to 32767 | 0 (setup may choose another) | One NUMA node: up to the vCPU count, at most 8 |
+| CPU | `HDB_MSSQL_COST_THRESHOLD` | [`cost threshold for parallelism`][mcost]: 0 to 32767 | 5 | Raise in small steps for OLTP |
+| CPU | `HDB_MSSQL_MAX_WORKER_THREADS` | [`max worker threads`][mthr]: 0 (automatic) or 128 to 65535 | 0 | Keep the default for most systems |
+| tempdb | `HDB_MSSQL_TEMPDB_FILES` | [data files][mos]: 1 to 64 | set by setup | One per logical CPU, up to 8 |
+
+- **MAXDOP** (max degree of parallelism) is the most processors one parallel
+  operation in a query may use. `1` turns parallelism off; `0` means all
+  available processors, up to 64.
+- **Cost threshold for parallelism** is the estimated query cost above which SQL
+  Server considers a parallel plan.
+
+TPROC-C is short OLTP transactions, so neither is likely to matter much during
+the run.
+
+An example for a VM with 4 vCPUs and 8 GiB of RAM. The memory sizes and the cost
+threshold are starting points to test, not Microsoft's numbers:
+
+```bash
+vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+  --dv-url=<url-of-your-mssql-image> \
+  --env HDB_DB=mssql --env HDB_MSSQL_ACCEPT_EULA=Y \
+  --env HDB_VU=4 --env HDB_WAREHOUSES=20 \
+  --env HDB_MSSQL_MEMORY_MB=6144 \
+  --env HDB_MSSQL_MAX_SERVER_MEMORY_MB=5120 \
+  --env HDB_MSSQL_MIN_SERVER_MEMORY_MB=2048 \
+  --env HDB_MSSQL_MAXDOP=4 \
+  --env HDB_MSSQL_COST_THRESHOLD=50 \
+  --env HDB_MSSQL_TEMPDB_FILES=4 \
+  --data-disk-size=50Gi --cores=4 --memory=8Gi --vms=1
+```
+
+Values outside the ranges above, or a minimum server memory above the maximum,
+stop the run before SQL Server is configured. A maximum server memory at or
+above the memory limit only prints a warning.
+
+The workload applies these after the server starts, with `sp_configure` and
+`ALTER DATABASE tempdb ADD FILE`. They persist in the server: removing a
+variable does not restore the default on an existing VM, and
+`HDB_MSSQL_TEMPDB_FILES` only ever adds files, sized like the first one. Each
+result records the requested values under `workload` (`null` when unset) and,
+when the query succeeds, the values in use under `mssql_effective`. The latter
+covers the `sp_configure` settings and the tempdb data file count, not the
+memory limit.
+
+Not set by vstorm, because they change the guest beyond the database:
+write-through (`control.writethrough`, `control.alternatewritethrough` and trace
+flag 3979, for storage that supports FUA), `noatime` on the data filesystem, and
+the TuneD `mssql` profile. See the [Linux performance guidance][mos].
+
+### Check SQL Server inside the VM
+
+```bash
+export PATH="$PATH:/opt/mssql-tools18/bin"
+export SQLCMDPASSWORD='Vstorm-Hdb-1'   # or your HDB_MSSQL_SA_PASSWORD
+
+sqlcmd -S localhost -U sa -C -W -Q "
+SELECT name, value_in_use, minimum, maximum
+FROM sys.configurations
+WHERE name IN ('max server memory (MB)', 'min server memory (MB)',
+  'max degree of parallelism', 'cost threshold for parallelism',
+  'max worker threads')
+ORDER BY name;
+
+SELECT COUNT(*) AS tempdb_data_files
+FROM tempdb.sys.database_files WHERE type_desc = 'ROWS';
+"
+
+# whole-server memory limit
+grep -A2 '^\[memory\]' /var/opt/mssql/mssql.conf
+```
+
+`sys.configurations` has no default column, so compare with the table above.
+
 ## References
+
+PostgreSQL:
 
 - [Resource consumption][res]: memory and worker-process settings
 - [Query planning][ecs]: `effective_cache_size`, `jit`
 - [Connections][mc] and [vacuuming][amw]
 - [Setting parameters][setting] and [ALTER SYSTEM][alter]
+
+SQL Server:
+
+- [mssql-conf][mconf] and [Linux performance guidance][mos]
+- [Server memory][mmem]
+- [Max degree of parallelism][mdop], [cost threshold][mcost] and
+  [max worker threads][mthr]
 
 [res]: https://www.postgresql.org/docs/current/runtime-config-resource.html
 [sb]: https://www.postgresql.org/docs/current/runtime-config-resource.html#GUC-SHARED-BUFFERS
@@ -114,3 +212,9 @@ reading of `blks_hit` and `blks_read` was not checked against the statistics doc
 [mpmw]: https://www.postgresql.org/docs/current/runtime-config-resource.html#GUC-MAX-PARALLEL-MAINTENANCE-WORKERS
 [setting]: https://www.postgresql.org/docs/current/config-setting.html
 [alter]: https://www.postgresql.org/docs/current/sql-altersystem.html
+[mconf]: https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-configure-mssql-conf
+[mmem]: https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/server-memory-server-configuration-options
+[mdop]: https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/configure-the-max-degree-of-parallelism-server-configuration-option
+[mcost]: https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/configure-the-cost-threshold-for-parallelism-server-configuration-option
+[mthr]: https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/configure-the-max-worker-threads-server-configuration-option
+[mos]: https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-performance-best-practices

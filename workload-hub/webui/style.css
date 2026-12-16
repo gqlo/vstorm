@@ -284,12 +284,17 @@ input[type="search"] {
 }
 
 .col-check {
-  width: 2rem;
+  width: 3.5rem;
+  cursor: pointer;
   text-align: center;
   vertical-align: middle;
 }
 
+td.col-check:hover { background: var(--line); }
+
 .col-check input {
+  width: 1.1rem;
+  height: 1.1rem;
   cursor: pointer;
   accent-color: var(--accent);
 }
@@ -326,8 +331,8 @@ input[type="search"] {
 }
 
 .runs-table th.col-check,
-.runs-table td.col-check { width: 4%; }
-.runs-table th:nth-child(2) { width: 14%; }  /* Batch */
+.runs-table td.col-check { width: 6%; }
+.runs-table th:nth-child(2) { width: 12%; }  /* Batch */
 .runs-table th:nth-child(3) { width: 26%; }  /* API server */
 .runs-table th:nth-child(4) { width: 12%; }  /* Namespaces (count) */
 .runs-table th:nth-child(5) { width: 10%; }  /* VMs */

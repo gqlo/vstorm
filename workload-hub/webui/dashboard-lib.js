@@ -139,6 +139,13 @@
     return cols;
   }
 
+  /** Toggle the checkbox when the click hit the empty part of its table cell. */
+  function toggleCheckCell(target) {
+    if (!target || !target.matches || !target.matches(".col-check")) return;
+    const box = target.querySelector('input[type="checkbox"]');
+    if (box) box.click();
+  }
+
   /** Header row for the run-detail VMs table, with optional columns per `cols`. */
   function vmsTheadHtml(cols) {
     return `<tr><th class="col-check"><input type="checkbox" id="vm-check-all" aria-label="Select all VMs" /></th><th>VM</th><th>Type</th><th>Status</th><th>job start</th><th>job stop</th><th>Duration</th>${
@@ -927,6 +934,7 @@
     vmJobsRowsHtml,
     vstormRunHtml,
     vmsColumnCount,
+    toggleCheckCell,
     summarizeBatchList,
     summarizeWorkload,
     workloadMetricSums,

@@ -3,9 +3,10 @@
 # timed benchmark, then emit a structured JSON result and (optionally) POST it.
 # Optional RESULT_SERVER_URL: POST one result JSON when the run finishes.
 # Override via env: HDB_DB, HDB_WAREHOUSES, HDB_VU, HDB_RAMPUP, HDB_DURATION.
-# HDB_DB is the HammerDB target prefix: pg (default), mysql, maria. The guest
+# HDB_DB selects the database: pg (default), mysql, maria, mssql. The guest
 #   image must already contain that database server plus the client library
-#   HammerDB's driver needs (libpq / libmysqlclient / MariaDB client).
+#   HammerDB's driver needs (libpq / libmysqlclient / MariaDB client / ODBC
+#   Driver 18 for SQL Server).
 # Result sync: RESULT_SERVER_URL, RESULT_SERVER_TOKEN, RESULT_RETRY, RESULT_TIMEOUT,
 #   VSTORM_BATCH_ID, VSTORM_VM_NAME — see docs/workload-result-sync-and-dashboard.md
 # Paths (defaults target a RHEL guest; tests override them): HDB_HOME, PGDATA,
@@ -29,20 +30,32 @@
 #   HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER, HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS.
 #   On/off: HDB_PG_JIT. Written to postgresql.auto.conf before the server starts
 #   (see docs/hammerdb-tuning.md).
+# SQL Server (HDB_DB=mssql only): HDB_MSSQL_ACCEPT_EULA=Y (required; accepts
+#   Microsoft's license terms), HDB_MSSQL_SA_PASSWORD (test default), HDB_MSSQL_PID (edition),
+#   HDB_MSSQL_MEMORY_MB (server memory cap). Its data, logs and tempdb all live
+#   under /var/opt/mssql, which is where a dedicated data disk is mounted.
+# SQL Server tuning (optional; unset leaves the server's value). Whole numbers:
+#   HDB_MSSQL_MAX_SERVER_MEMORY_MB, HDB_MSSQL_MIN_SERVER_MEMORY_MB,
+#   HDB_MSSQL_MAXDOP, HDB_MSSQL_COST_THRESHOLD, HDB_MSSQL_MAX_WORKER_THREADS,
+#   HDB_MSSQL_TEMPDB_FILES (see docs/hammerdb-tuning.md).
 
 set -euo pipefail
 
 export HDB_DB="${HDB_DB:-pg}"
 case "$HDB_DB" in
-    pg|mysql|maria) ;;
+    pg|mysql|maria|mssql) ;;
     *)
-        echo "ERROR: unsupported HDB_DB=$HDB_DB (want pg|mysql|maria)" >&2
+        echo "ERROR: unsupported HDB_DB=$HDB_DB (want pg|mysql|maria|mssql)" >&2
         exit 1
         ;;
 esac
 
 if [[ "$HDB_DB" != pg && -n "$(compgen -A variable HDB_PG_ || true)" ]]; then
     echo "WARNING: HDB_PG_* settings only apply to HDB_DB=pg; ignored for $HDB_DB" >&2
+fi
+
+if [[ "$HDB_DB" != mssql && -n "$(compgen -A variable HDB_MSSQL_ || true)" ]]; then
+    echo "WARNING: HDB_MSSQL_* settings only apply to HDB_DB=mssql; ignored for $HDB_DB" >&2
 fi
 
 export HDB_WAREHOUSES="${HDB_WAREHOUSES:-4}"
@@ -60,6 +73,18 @@ PGDATA="${PGDATA:-/var/lib/pgsql/data}"
 MYSQL_DATADIR="${MYSQL_DATADIR:-/var/lib/mysql}"
 MARIADB_DATADIR="${MARIADB_DATADIR:-/var/lib/mysql}"
 HDB_MYSQL_CNF_DIR="${HDB_MYSQL_CNF_DIR:-/etc/my.cnf.d}"
+MSSQL_DIR="${MSSQL_DIR:-/var/opt/mssql}"
+HDB_MSSQL_CONF="${HDB_MSSQL_CONF:-/opt/mssql/bin/mssql-conf}"
+HDB_MSSQL_TOOLS_DIR="${HDB_MSSQL_TOOLS_DIR:-/opt/mssql-tools18/bin}"
+HDB_MSSQL_WAIT="${HDB_MSSQL_WAIT:-60}"
+HDB_MEMINFO="${HDB_MEMINFO:-/proc/meminfo}"
+if [[ "$HDB_DB" == mssql ]]; then
+    # build.tcl / run.tcl read the password from the environment.
+    export HDB_MSSQL_SA_PASSWORD="${HDB_MSSQL_SA_PASSWORD:-Vstorm-Hdb-1}"
+    export HDB_MSSQL_PID="${HDB_MSSQL_PID:-EnterpriseDeveloper}"
+    # sqlcmd, plus bcp which HammerDB's schema build calls.
+    PATH="$PATH:$HDB_MSSQL_TOOLS_DIR"
+fi
 HDB_BUILD_TCL="${HDB_BUILD_TCL:-/opt/cloudinit-hammerdb/build.tcl}"
 HDB_RUN_TCL="${HDB_RUN_TCL:-/opt/cloudinit-hammerdb/run.tcl}"
 BUILD_MARKER="${HDB_BUILD_MARKER:-/var/lib/vstorm-hammerdb-build.done}"
@@ -68,6 +93,8 @@ HDB_RESULT_TXT="${HDB_RESULT_TXT:-/root/hammerdb-result.txt}"
 HDB_RESULTS_DIR="${HDB_RESULTS_DIR:-/root/hammerdb-results}"
 # Live pg_settings snapshot taken after the server starts (pg only).
 PG_EFFECTIVE_FILE="${HDB_RESULTS_DIR}/pg-effective-settings.txt"
+# The same for SQL Server's sys.configurations (mssql only).
+MSSQL_EFFECTIVE_FILE="${HDB_RESULTS_DIR}/mssql-effective-settings.txt"
 
 # Optional dedicated DB disk. Defaults to VSTORM_DATA_DISK (the by-id path vstorm
 # injects for --data-disk-size); both empty leaves the engine on the root filesystem.
@@ -95,10 +122,19 @@ case "$HDB_DB" in
         DB_DATA_OWNER="mysql:mysql"
         : "${HDB_DATA_MOUNT:=/var/lib/vstorm-dbdata}"
         ;;
+    mssql)
+        DB_DATADIR="$MSSQL_DIR/data"
+        DB_DATA_OWNER="mssql:mssql"
+        : "${HDB_DATA_MOUNT:=$MSSQL_DIR}"
+        if [[ -n "$HDB_DATA_DISK" && "$HDB_DATA_MOUNT" != "$MSSQL_DIR" ]]; then
+            echo "ERROR: HDB_DB=mssql keeps its data under $MSSQL_DIR; unset HDB_DATA_MOUNT" >&2
+            exit 1
+        fi
+        ;;
 esac
 # When a data disk is in use for non-pg engines, relocate the datadir under the
 # mount so we do not fight the package's root-disk files.
-if [[ -n "$HDB_DATA_DISK" && "$HDB_DB" != "pg" ]]; then
+if [[ -n "$HDB_DATA_DISK" && ( "$HDB_DB" == mysql || "$HDB_DB" == maria ) ]]; then
     DB_DATADIR="$HDB_DATA_MOUNT/$HDB_DB"
     case "$HDB_DB" in
         mysql) MYSQL_DATADIR="$DB_DATADIR" ;;
@@ -279,6 +315,11 @@ report_result() {
     [[ -n "${VSTORM_BATCH_ID:-}" ]] || \
         echo "WARN: VSTORM_BATCH_ID unset; collector will reject result POSTs" >&2
 
+    local mssql_vars="HDB_MSSQL_PID HDB_MSSQL_MEMORY_MB HDB_MSSQL_TEMPDB_FILES" tunable
+    for tunable in "${MSSQL_TUNABLES[@]}"; do
+        tunable="${tunable#*:}"
+        mssql_vars+=" ${tunable%%:*}"
+    done
     local pg_vars="" entry var
     for entry in "${PG_TUNABLES[@]}"; do
         var="${entry#*:}"
@@ -286,6 +327,7 @@ report_result() {
     done
     if ! RESULT_STATUS="$status" RESULT_ERROR_MESSAGE="$error_message" HDB_PG_VARS="$pg_vars" \
     HDB_PG_EFFECTIVE_FILE="$PG_EFFECTIVE_FILE" \
+    HDB_MSSQL_VARS="$mssql_vars" HDB_MSSQL_EFFECTIVE_FILE="$MSSQL_EFFECTIVE_FILE" \
     python3 - "${hdb_json:-}" "$payload_file" \
         "$reported_at_unix" "$started_at" "$stopped_at" \
         "$BOOT_TIMESTAMP_UNIX" "$SERVICE_START_UNIX" \
@@ -372,6 +414,21 @@ payload = {
         "HDB_DURATION": duration,
     },
 }
+if db == "mssql":
+    # Every setting is listed; null means unset (the server's value applied).
+    for key in os.environ.get("HDB_MSSQL_VARS", "").split():
+        payload["workload"][key] = os.environ.get(key) or None
+    # Values in use, from sys.configurations: name|value per line.
+    eff_path = os.environ.get("HDB_MSSQL_EFFECTIVE_FILE", "")
+    if eff_path and os.path.isfile(eff_path):
+        effective = {}
+        with open(eff_path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                name, sep, value = line.strip().partition("|")
+                if sep and name:
+                    effective[name] = value
+        if effective:
+            payload["mssql_effective"] = effective
 # Record the PostgreSQL tuning the run used.
 if db == "pg":
     # Every tunable is listed; null means unset (the engine default applied).
@@ -476,6 +533,14 @@ prepare_data_disk() {
 			return 1
 		fi
 	else
+		# A disk mounted somewhere else belongs to another user of it; mounting it
+		# twice would let two databases write into the same directories.
+		local elsewhere
+		elsewhere=$(findmnt -n -o TARGET -S "$(readlink -f "$dev" 2>/dev/null || printf '%s' "$dev")" 2>/dev/null || true)
+		if [[ -n "$elsewhere" ]]; then
+			echo "$dev is already mounted at ${elsewhere//$'\n'/, }; aborting" >&2
+			return 1
+		fi
 		# Not mounted: format only a blank disk, then mount it.
 		if blkid "$dev" &>/dev/null; then
 			echo "Data disk $dev already has a filesystem; mounting without reformat"
@@ -484,6 +549,13 @@ prepare_data_disk() {
 			"mkfs.$HDB_DATA_FSTYPE" "$dev" || return 1
 		fi
 		mount "$dev" "$HDB_DATA_MOUNT" || return 1
+	fi
+	# SQL Server's data directory has the same name as PostgreSQL's ("data"), so
+	# a disk reused from a pg run would otherwise be taken over.
+	if [[ "$HDB_DB" == mssql && -f "$DB_DATADIR/PG_VERSION" ]]; then
+		echo "$DB_DATADIR on $dev holds a PostgreSQL database; use an empty disk" >&2
+		umount "$HDB_DATA_MOUNT" || true
+		return 1
 	fi
 	# Datadir is a subdirectory of the mounted disk (never the fs root).
 	mkdir -p "$DB_DATADIR" || return 1
@@ -833,6 +905,156 @@ init_maria() {
 	_mysql_family_set_root_password maria
 }
 
+# Echo the SQL Server memory cap in MB: HDB_MSSQL_MEMORY_MB, else 60% of the
+# VM's RAM (at least 2048) so HammerDB in the same guest keeps the rest.
+_mssql_memory_mb() {
+	local mb="${HDB_MSSQL_MEMORY_MB:-}" total_kb
+	if [[ -n "$mb" ]]; then
+		if [[ ! "$mb" =~ ^[1-9][0-9]{0,8}$ ]] || (( mb < 2048 )); then
+			echo "ERROR: HDB_MSSQL_MEMORY_MB=$mb (want a whole number of MB, at least 2048)" >&2
+			return 1
+		fi
+	else
+		total_kb=$(awk '/^MemTotal:/ {print $2}' "$HDB_MEMINFO")
+		mb=$(( total_kb * 60 / 100 / 1024 ))
+		(( mb >= 2048 )) || mb=2048
+	fi
+	printf '%s\n' "$mb"
+}
+
+_mssql_query() {
+	SQLCMDPASSWORD="$HDB_MSSQL_SA_PASSWORD" sqlcmd -S localhost -U sa -C -b -Q "$1" "${@:2}"
+}
+
+# SQL Server settings vstorm can manage:
+# "<sp_configure name>:<env var>:<lowest>:<highest>".
+MSSQL_TUNABLES=(
+	'max server memory (MB):HDB_MSSQL_MAX_SERVER_MEMORY_MB:128:2147483647'
+	'min server memory (MB):HDB_MSSQL_MIN_SERVER_MEMORY_MB:0:2147483647'
+	'max degree of parallelism:HDB_MSSQL_MAXDOP:0:32767'
+	'cost threshold for parallelism:HDB_MSSQL_COST_THRESHOLD:0:32767'
+	'max worker threads:HDB_MSSQL_MAX_WORKER_THREADS:0:65535'
+)
+
+# Reject a bad tuning value before the server is touched.
+_mssql_check_tuning() {
+	local entry name var low high val
+	for entry in "${MSSQL_TUNABLES[@]}" 'tempdb files:HDB_MSSQL_TEMPDB_FILES:1:64'; do
+		IFS=: read -r name var low high <<< "$entry"
+		val="${!var:-}"
+		[[ -z "$val" ]] && continue
+		if [[ ! "$val" =~ ^(0|[1-9][0-9]{0,9})$ ]] || (( val < low || val > high )); then
+			echo "ERROR: $var=$val (want a whole number from $low to $high)" >&2
+			return 1
+		fi
+	done
+	val="${HDB_MSSQL_MAX_WORKER_THREADS:-0}"
+	if (( val > 0 && val < 128 )); then
+		echo "ERROR: HDB_MSSQL_MAX_WORKER_THREADS=$val (want 0 for automatic, or at least 128)" >&2
+		return 1
+	fi
+	if [[ -n "${HDB_MSSQL_MIN_SERVER_MEMORY_MB:-}" && -n "${HDB_MSSQL_MAX_SERVER_MEMORY_MB:-}" ]] \
+		&& (( HDB_MSSQL_MIN_SERVER_MEMORY_MB > HDB_MSSQL_MAX_SERVER_MEMORY_MB )); then
+		echo "ERROR: HDB_MSSQL_MIN_SERVER_MEMORY_MB is above HDB_MSSQL_MAX_SERVER_MEMORY_MB" >&2
+		return 1
+	fi
+}
+
+# Echo the T-SQL that adds tempdb data files until there are $1 of them, each the
+# size and growth of the first one and in the same directory.
+_mssql_tempdb_sql() {
+	cat <<SQL
+DECLARE @want int = $1, @have int, @dir nvarchar(260), @size nvarchar(30), @growth nvarchar(30), @sql nvarchar(max);
+SELECT @dir = LEFT(physical_name, LEN(physical_name) - PATINDEX('%[/\]%', REVERSE(physical_name)) + 1),
+    @size = CONCAT(CAST(size AS bigint) * 8, 'KB'),
+    @growth = CASE WHEN is_percent_growth = 1 THEN CONCAT(growth, '%') ELSE CONCAT(CAST(growth AS bigint) * 8, 'KB') END
+    FROM tempdb.sys.database_files WHERE file_id = 1;
+SELECT @have = COUNT(*) FROM tempdb.sys.database_files WHERE type = 0;
+WHILE @have < @want
+BEGIN
+    SET @have += 1;
+    SET @sql = CONCAT('ALTER DATABASE tempdb ADD FILE (NAME = vstorm_temp', @have,
+        ', FILENAME = ''', @dir, 'vstorm_temp', @have, '.ndf'', SIZE = ', @size, ', FILEGROWTH = ', @growth, ')');
+    EXEC (@sql);
+END
+SQL
+}
+
+# Apply the requested settings to the running server, then record what it runs
+# with for the result payload.
+_mssql_apply_tuning() {
+	local entry name var low high sql="" names=""
+	for entry in "${MSSQL_TUNABLES[@]}"; do
+		IFS=: read -r name var low high <<< "$entry"
+		names+="${names:+,}'$name'"
+		[[ -z "${!var:-}" ]] && continue
+		echo "SQL Server setting: $name = ${!var}"
+		sql+="EXEC sp_configure '$name', ${!var}; RECONFIGURE; "
+	done
+	if [[ -n "$sql" ]]; then
+		_mssql_query "EXEC sp_configure 'show advanced options', 1; RECONFIGURE; $sql"
+	fi
+	if [[ -n "${HDB_MSSQL_TEMPDB_FILES:-}" ]]; then
+		echo "SQL Server setting: tempdb data files >= $HDB_MSSQL_TEMPDB_FILES"
+		_mssql_query "$(_mssql_tempdb_sql "$HDB_MSSQL_TEMPDB_FILES")"
+	fi
+	# Best effort: a failed query just leaves the payload without it.
+	_mssql_query "SET NOCOUNT ON; SELECT name, CAST(value_in_use AS bigint) FROM sys.configurations WHERE name IN ($names) UNION ALL SELECT 'tempdb data files', COUNT(*) FROM tempdb.sys.database_files WHERE type = 0;" \
+		-h -1 -W -s '|' > "$MSSQL_EFFECTIVE_FILE" 2>/dev/null || rm -f "$MSSQL_EFFECTIVE_FILE"
+}
+
+# The server accepts logins some seconds after its unit reports started.
+_mssql_wait_ready() {
+	local -i i
+	for (( i = 0; i < HDB_MSSQL_WAIT; i++ )); do
+		if _mssql_query "SELECT 1" &>/dev/null; then
+			return 0
+		fi
+		sleep 2
+	done
+	echo "ERROR: SQL Server did not accept the sa login; check HDB_MSSQL_SA_PASSWORD and $MSSQL_DIR/log/errorlog" >&2
+	return 1
+}
+
+init_mssql() {
+	local memory_mb
+	if [[ "${HDB_MSSQL_ACCEPT_EULA:-}" != Y ]]; then
+		echo "ERROR: HDB_DB=mssql needs --env HDB_MSSQL_ACCEPT_EULA=Y to accept Microsoft's license terms (https://aka.ms/useterms)" >&2
+		return 1
+	fi
+	_mssql_check_tuning
+	memory_mb=$(_mssql_memory_mb)
+	if [[ -n "${HDB_MSSQL_MAX_SERVER_MEMORY_MB:-}" ]] && (( HDB_MSSQL_MAX_SERVER_MEMORY_MB >= memory_mb )); then
+		echo "WARNING: HDB_MSSQL_MAX_SERVER_MEMORY_MB should be below the ${memory_mb} MB memory limit" >&2
+	fi
+	# No master database: first boot, or a freshly mounted data disk. An image
+	# that is already configured keeps its sa password.
+	if [[ ! -f "$DB_DATADIR/master.mdf" ]]; then
+		echo "Configuring SQL Server (edition $HDB_MSSQL_PID)"
+		# A new server has no tpcc, whatever an earlier run recorded.
+		rm -f "$BUILD_MARKER"
+		ACCEPT_EULA=Y MSSQL_PID="$HDB_MSSQL_PID" MSSQL_SA_PASSWORD="$HDB_MSSQL_SA_PASSWORD" \
+			"$HDB_MSSQL_CONF" -n setup
+	fi
+	# A stop sent while the server is still starting can hang the restart below,
+	# so wait until it is up (setup, or boot on a configured image, started it).
+	systemctl start mssql-server
+	_mssql_wait_ready
+	echo "SQL Server memory limit: ${memory_mb} MB"
+	"$HDB_MSSQL_CONF" set memory.memorylimitmb "$memory_mb"
+	# Setup enables the unit; with a data disk it must not start before the mount.
+	if [[ -n "$HDB_DATA_DISK" ]]; then
+		systemctl disable mssql-server
+	else
+		systemctl enable mssql-server
+	fi
+	systemctl restart mssql-server
+	_mssql_wait_ready
+	rm -f "$MSSQL_EFFECTIVE_FILE"
+	_mssql_apply_tuning
+	export HDB_MSSQL_MEMORY_MB="$memory_mb"
+}
+
 drop_tpcc_schema() {
 	case "$HDB_DB" in
 		pg)
@@ -844,10 +1066,20 @@ drop_tpcc_schema() {
 		maria)
 			mysql -u root -pmaria -e "DROP DATABASE IF EXISTS tpcc;"
 			;;
+		mssql)
+			# A failed build can leave sessions open on the database.
+			_mssql_query "IF DB_ID('tpcc') IS NOT NULL BEGIN ALTER DATABASE tpcc SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE tpcc; END"
+			;;
 	esac
 }
 
 post_agent_heartbeat running || true
+
+# An image with SQL Server already configured starts it at boot; stop it before
+# the data disk is mounted over its directory.
+if [[ "$HDB_DB" == mssql && -n "$HDB_DATA_DISK" ]] && ! mountpoint -q "$HDB_DATA_MOUNT"; then
+	systemctl stop mssql-server || true
+fi
 
 if [[ -n "$HDB_DATA_DISK" ]]; then
 	echo "Using dedicated DB disk $HDB_DATA_DISK for $HDB_DB datadir ($DB_DATADIR)"
@@ -875,6 +1107,7 @@ case "$HDB_DB" in
 	pg) init_postgres ;;
 	mysql) init_mysql ;;
 	maria) init_maria ;;
+	mssql) init_mssql ;;
 esac
 trap - ERR
 set +E
@@ -908,7 +1141,9 @@ else
 	# crashed hammerdbcli must fall through to the guard below so the error
 	# heartbeat still fires, instead of aborting the script mid-pipe.
 	build_rc=0
-	./hammerdbcli auto "$HDB_BUILD_TCL" 2>&1 | tee "$HDB_BUILD_LOG" || build_rc=$?
+	# SQL Server's bulk load writes its temp files under TMP.
+	TMP="$HDB_RESULTS_DIR" TEMP="$HDB_RESULTS_DIR" \
+		./hammerdbcli auto "$HDB_BUILD_TCL" 2>&1 | tee "$HDB_BUILD_LOG" || build_rc=$?
 	# Trust the build only when hammerdbcli exited cleanly AND the log shows a
 	# completion marker (6.0+ prints "Schema complete" and/or "ALL VIRTUAL USERS
 	# COMPLETE") and no real error line. A broad 'error|failed' match

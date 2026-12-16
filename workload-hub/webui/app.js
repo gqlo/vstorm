@@ -55,6 +55,7 @@ const {
   normalizeApiBase,
   apiUrl,
   createApiCache,
+  toggleCheckCell,
 } = globalThis.WorkloadDashboardLib;
 
 const apiCache = createApiCache();
@@ -321,11 +322,14 @@ function bindPaginatedTable({ tbody, pagers = [], rowHtmls, pageSize = DEFAULT_P
   return { go: paint, getPage: () => current };
 }
 
+// The whole checkbox cell is a hit target, so a near miss does not open the row.
+document.addEventListener("click", (e) => toggleCheckCell(e.target));
+
 function bindClickableRows(root) {
   (root || document).querySelectorAll("tr.clickable").forEach((tr) => {
     tr.onclick = (e) => {
       if (e.target.closest("a")) return;
-      if (e.target.closest("input")) return;
+      if (e.target.closest("input, .col-check")) return;
       if (e.target.closest("button")) return;
       if (tr.dataset.href) location.hash = tr.dataset.href;
     };
@@ -826,7 +830,7 @@ async function renderRuns(app) {
           ${items
             .map(
               (b) => `<tr class="clickable" data-href="#/runs/${encodeURIComponent(b.batch_id)}">
-              <td class="col-check" onclick="event.stopPropagation()">
+              <td class="col-check">
                 <input type="checkbox" class="batch-check" data-batch="${escapeHtml(b.batch_id)}" ${
                   state.selectedBatches.has(b.batch_id) ? "checked" : ""
                 } />

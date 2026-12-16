@@ -1192,3 +1192,188 @@ PY
     [[ "$output" != *"MOCK postgresql-setup"* ]]
     _hdb_cleanup
 }
+
+# ===================================================================
+# SQL Server (HDB_DB=mssql)
+# ===================================================================
+
+# Mock mssql-conf and sqlcmd in a per-test dir. sqlcmd logs its query;
+# HDB_MOCK_SQLCMD_EXIT makes every login fail.
+_hdb_prepare_mssql() {
+    _hdb_prepare
+    export HDB_DB=mssql HDB_MSSQL_ACCEPT_EULA=Y
+    export MSSQL_DIR="$_HDB_WORK/mssql"
+    export HDB_MSSQL_TOOLS_DIR="$_HDB_WORK/tools"
+    export HDB_MSSQL_CONF="$HDB_MSSQL_TOOLS_DIR/mssql-conf"
+    export HDB_MEMINFO="$_HDB_WORK/meminfo"
+    export HDB_MSSQL_WAIT=1
+    printf 'MemTotal:       8388608 kB\n' > "$HDB_MEMINFO"
+    mkdir -p "$HDB_MSSQL_TOOLS_DIR"
+    printf '#!/bin/bash\necho "MOCK mssql-conf $* pid=${MSSQL_PID:-} eula=${ACCEPT_EULA:-}"\n' \
+        > "$HDB_MSSQL_CONF"
+    cat > "$HDB_MSSQL_TOOLS_DIR/sqlcmd" << 'MOCKEOF'
+#!/bin/bash
+# The settings query is the only one run with -h; answer it like sqlcmd would.
+if [[ "$*" == *" -h -1 "* ]]; then
+    printf 'max degree of parallelism|4\ntempdb data files|1\n'
+    exit 0
+fi
+echo "MOCK sqlcmd $*"
+exit "${HDB_MOCK_SQLCMD_EXIT:-0}"
+MOCKEOF
+    chmod +x "$HDB_MSSQL_TOOLS_DIR"/*
+    unset HDB_MSSQL_SA_PASSWORD HDB_MSSQL_PID HDB_MSSQL_MEMORY_MB HDB_DATA_MOUNT
+}
+
+_hdb_cleanup_mssql() {
+    unset HDB_DB HDB_MOCK_SQLCMD_EXIT "${!HDB_MSSQL_@}"
+    _hdb_cleanup
+}
+
+# HDB-MSSQL-1: HDB_DB=mssql ./hammerdb_workload.sh
+@test "HDB: mssql first boot configures the server, caps memory and runs" {
+    _hdb_prepare_mssql
+    # The payload is only built for a collector; this one is unreachable.
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results" RESULT_RETRY=1
+    run bash "$SCRIPT"
+    unset RESULT_SERVER_URL RESULT_RETRY
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MOCK mssql-conf -n setup pid=EnterpriseDeveloper eula=Y"* ]]
+    # 60% of 8 GiB.
+    [[ "$output" == *"MOCK mssql-conf set memory.memorylimitmb 4915"* ]]
+    [[ "$output" == *"MOCK systemctl restart mssql-server"* ]]
+    [[ "$output" == *"DROP DATABASE tpcc"* ]]
+    grep -q '"HDB_MSSQL_MEMORY_MB": "4915"' "$HDB_RESULTS_DIR/tproc-c-payload.json"
+    run grep -q 'Vstorm-Hdb-1' "$HDB_RESULTS_DIR/tproc-c-payload.json"
+    [ "$status" -ne 0 ]
+    _hdb_cleanup_mssql
+}
+
+# HDB-MSSQL-2: HDB_DB=mssql HDB_MSSQL_MEMORY_MB=3000, server already configured
+@test "HDB: mssql skips setup when master.mdf exists and honours the memory cap" {
+    _hdb_prepare_mssql
+    mkdir -p "$MSSQL_DIR/data" && touch "$MSSQL_DIR/data/master.mdf"
+    export HDB_MSSQL_MEMORY_MB=3000
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"mssql-conf -n setup"* ]]
+    [[ "$output" == *"set memory.memorylimitmb 3000"* ]]
+    _hdb_cleanup_mssql
+}
+
+# HDB-MSSQL-3: missing EULA, bad memory cap, server never ready
+@test "HDB: mssql stops before the build on a bad setting or unreachable server" {
+    local case_env
+    for case_env in HDB_MSSQL_ACCEPT_EULA= HDB_MSSQL_MEMORY_MB=1024 HDB_MOCK_SQLCMD_EXIT=1; do
+        _hdb_prepare_mssql
+        export "${case_env?}"
+        run bash "$SCRIPT"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"ERROR:"* ]]
+        # A server that never became ready must not be restarted.
+        [[ "$output" != *"systemctl restart mssql-server"* ]]
+        [ ! -f "$HDB_BUILD_LOG" ]
+        _hdb_cleanup_mssql
+    done
+}
+
+# HDB-MSSQL-4: HDB_DB=mssql HDB_DATA_DISK=/dev/vdb
+@test "HDB: mssql mounts the data disk on its directory and does not enable the unit" {
+    _hdb_prepare_mssql
+    export HDB_DATA_DISK=/dev/vdb
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MOCK systemctl stop mssql-server"* ]]
+    [[ "$output" == *"MOCK mount /dev/vdb $MSSQL_DIR"* ]]
+    [[ "$output" == *"MOCK systemctl disable mssql-server"* ]]
+    [[ "$output" != *"systemctl enable mssql-server"* ]]
+    export HDB_DATA_MOUNT="$_HDB_WORK/elsewhere"
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"unset HDB_DATA_MOUNT"* ]]
+    unset HDB_DATA_MOUNT HDB_DATA_DISK
+    _hdb_cleanup_mssql
+}
+
+# HDB-MSSQL-5: static check of the Tcl scripts
+@test "HDB: tcl scripts map mssql to HammerDB's mssqls target" {
+    local f
+    for f in "$BUILD_TCL" "$RUN_TCL"; do
+        grep -q 'set target mssqls' "$f"
+        grep -q 'mssqls_pass $env(HDB_MSSQL_SA_PASSWORD)' "$f"
+    done
+    grep -q '{target}_timeprofile' "$RUN_TCL"
+}
+
+# HDB-MSSQL-6: HDB_MSSQL_MAXDOP=4 HDB_MSSQL_TEMPDB_FILES=4 ...
+@test "HDB: mssql applies tuning settings and records them in the payload" {
+    _hdb_prepare_mssql
+    export HDB_MSSQL_MAXDOP=4 HDB_MSSQL_MAX_SERVER_MEMORY_MB=3000 HDB_MSSQL_TEMPDB_FILES=4
+    export RESULT_SERVER_URL="http://127.0.0.1:1/v1/results" RESULT_RETRY=1
+    run bash "$SCRIPT"
+    unset RESULT_SERVER_URL RESULT_RETRY
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"EXEC sp_configure 'max degree of parallelism', 4; RECONFIGURE;"* ]]
+    [[ "$output" == *"EXEC sp_configure 'max server memory (MB)', 3000; RECONFIGURE;"* ]]
+    [[ "$output" != *"sp_configure 'max worker threads'"* ]]
+    [[ "$output" == *"DECLARE @want int = 4,"* ]]
+    local payload="$HDB_RESULTS_DIR/tproc-c-payload.json"
+    grep -q '"HDB_MSSQL_MAXDOP": "4"' "$payload"
+    grep -q '"HDB_MSSQL_COST_THRESHOLD": null' "$payload"
+    grep -q '"mssql_effective": {"max degree of parallelism": "4", "tempdb data files": "1"}' "$payload"
+    _hdb_cleanup_mssql
+}
+
+# HDB-MSSQL-7: out-of-range or inconsistent tuning values
+@test "HDB: mssql rejects bad tuning values before configuring the server" {
+    local case_env
+    for case_env in HDB_MSSQL_MAXDOP=many HDB_MSSQL_MAX_SERVER_MEMORY_MB=64 \
+        HDB_MSSQL_MAX_WORKER_THREADS=64 HDB_MSSQL_TEMPDB_FILES=0 \
+        "HDB_MSSQL_COST_THRESHOLD=5; DROP DATABASE x"; do
+        _hdb_prepare_mssql
+        export "${case_env?}"
+        run bash "$SCRIPT"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"ERROR: ${case_env%%=*}="* ]]
+        [[ "$output" != *"mssql-conf -n setup"* ]]
+        _hdb_cleanup_mssql
+    done
+    _hdb_prepare_mssql
+    export HDB_MSSQL_MIN_SERVER_MEMORY_MB=3000 HDB_MSSQL_MAX_SERVER_MEMORY_MB=2000
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"is above HDB_MSSQL_MAX_SERVER_MEMORY_MB"* ]]
+    _hdb_cleanup_mssql
+}
+
+# HDB-MSSQL-8: data disk already used by PostgreSQL
+@test "HDB: mssql refuses a data disk that is mounted elsewhere or holds pg data" {
+    _hdb_prepare_mssql
+    export HDB_DATA_DISK=/dev/vdb HDB_MOCK_FINDMNT_SRC=/var/lib/pgsql
+    run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"already mounted at /var/lib/pgsql"* ]]
+    [[ "$output" != *"MOCK mount "* ]]
+    unset HDB_MOCK_FINDMNT_SRC
+    mkdir -p "$MSSQL_DIR/data" && touch "$MSSQL_DIR/data/PG_VERSION"
+    printf '#!/bin/bash\necho "MOCK umount $*"\n' > "$HDB_MSSQL_TOOLS_DIR/umount"
+    chmod +x "$HDB_MSSQL_TOOLS_DIR/umount"
+    PATH="$HDB_MSSQL_TOOLS_DIR:$PATH" run bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"holds a PostgreSQL database"* ]]
+    [[ "$output" == *"MOCK umount $MSSQL_DIR"* ]]
+    [[ "$output" != *"mssql-conf -n setup"* ]]
+    unset HDB_DATA_DISK
+    _hdb_cleanup_mssql
+}
+
+# HDB-MSSQL-9: build marker left by an earlier server
+@test "HDB: mssql rebuilds the schema after a fresh server setup" {
+    _hdb_prepare_mssql
+    printf 'db=mssql warehouses=1\n' > "$HDB_BUILD_MARKER"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"skipping build"* ]]
+    [ -f "$HDB_BUILD_LOG" ]
+    _hdb_cleanup_mssql
+}

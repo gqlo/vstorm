@@ -954,3 +954,25 @@ describe("deleteVmsFailureText", () => {
     assert.equal(text, "Delete failed for 2 VMs:\na: x\nb: y");
   });
 });
+
+describe("toggleCheckCell", () => {
+  const cell = (isCheckCell, box) => ({
+    matches: () => isCheckCell,
+    querySelector: () => box,
+  });
+  const fakeBox = () => ({ clicks: 0, click() { this.clicks += 1; } });
+
+  it("clicks the checkbox when the cell itself was hit", () => {
+    const box = fakeBox();
+    lib.toggleCheckCell(cell(true, box));
+    assert.equal(box.clicks, 1);
+  });
+
+  it("ignores other targets and cells without a checkbox", () => {
+    const box = fakeBox();
+    lib.toggleCheckCell(cell(false, box));
+    lib.toggleCheckCell(cell(true, null));
+    lib.toggleCheckCell(null);
+    assert.equal(box.clicks, 0);
+  });
+});
