@@ -505,3 +505,6 @@ pre.payload {
 }
 
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+.countdown { text-align: center; margin: 0.5rem 0 1rem; color: var(--warn); }
+.countdown-num { display: block; font-size: 4rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }

@@ -58,6 +58,45 @@ To add another group to the batch, run `vstorm` again with the **same**
 does not create more VMs: the ones that already exist are skipped and keep their
 old settings. `vstorm --delete=mem-tiering-proj` removes every group in the batch.
 
+## Example: synchronized run
+
+Schema builds finish at different times, so by default each VM starts its
+benchmark at a different moment. With `--env VSTORM_SYNC_START=1`, each VM
+builds its schema, reports ready to the collector, and waits. Once all VMs are
+ready, they start the timed run together.
+
+```bash
+vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
+  --dv-url=http://storage.scalelab.redhat.com/lee/vm-images/rhel9-hammerdb.qcow2 \
+  --env VSTORM_SYNC_START=1 \
+  --env HDB_WAREHOUSES=20 --env HDB_VU=4 \
+  --env HDB_RAMPUP=2 --env HDB_DURATION=10 \
+  --data-disk-size=50Gi --cores=8 --memory=16Gi --vms=10
+```
+
+Results go to the default collector, so no `RESULT_SERVER_URL` is needed. Open
+the batch's run page there to follow the run. The **Synchronized
+start** panel shows how many VMs are ready, then a countdown, then the first
+start time and the spread between VMs. From a terminal:
+
+```bash
+curl "http://n42-h01-b02-mx750c.rdu3.labs.perfscale.redhat.com:8080/v1/gate?batch_id=<batch-id>"
+```
+
+- The VMs start the run together, so each begins its `HDB_RAMPUP` at the same
+  time, and the measured `HDB_DURATION` window follows.
+- A VM that has waited `VSTORM_SYNC_START_TIMEOUT` seconds (default 3600) runs
+  on its own, and its result says `start_gate: "unsynchronized"`. Raise the
+  timeout if schema build times may differ by more than an hour.
+- **Start now** on the run page releases the waiting VMs early. VMs still
+  building start as soon as they finish, out of step with the rest.
+- Create all the VMs with one `vstorm` command and a new batch ID. When several
+  commands share a batch ID, the gate can release before the later groups are
+  registered.
+- The collector must run a version with the `/v1/gate` endpoint and be
+  reachable from the guests. See
+  [synchronized start](workload-result-sync-and-dashboard.md#synchronized-start-start-gate).
+
 ## Image requirements and recommendation
 
 **Pre-install HammerDB and the database engine(s) in the image.** Build a **custom
