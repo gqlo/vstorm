@@ -411,7 +411,7 @@ docs/
   logging.md         # logging, manifests, and logs/ directory structure
   cloud-init-stress-ng-workload.md # cloud-init and stress-ng workload
   cloud-init-fio-workload.md       # cloud-init and fio storage I/O workload
-  cloud-init-hammerdb-workload.md  # cloud-init and HammerDB workload (design plan)
+  cloud-init-hammerdb-workload.md  # cloud-init and HammerDB workload
   testing.md         # how tests work, categories, and CI pipeline
 cluster-tools/        # cluster observability / perf-analysis / ops (see cluster-tools/cluster-tools.md)
   prometheus/         # prom-query + prom_query_yaml.py + queries/ + tests/

@@ -1156,10 +1156,9 @@ PY
         max_parallel_workers_per_gather:HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER:int \
         max_parallel_maintenance_workers:HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS:int; do
         grep -qxF "	$entry" "$SCRIPT" || { echo "missing $entry"; return 1; }
-        # ...and in both user-facing tuning tables, so the docs cannot drift.
+        # ...and in the user-facing tuning table, so the docs cannot drift.
         local var="${entry#*:}"; var="${var%%:*}"
         grep -qF "\`$var\`" docs/hammerdb-tuning.md || { echo "undocumented in tuning doc: $var"; return 1; }
-        grep -qF "\`$var\`" docs/cloud-init-hammerdb-workload.md || { echo "undocumented in workload doc: $var"; return 1; }
     done
 }
 
