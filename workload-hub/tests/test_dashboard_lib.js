@@ -992,9 +992,15 @@ describe("gatePanelHtml", () => {
     assert.match(html, /btn-gate-release/);
   });
 
+  it("shows 0 ready without a button while every VM is still in setup", () => {
+    const html = lib.gatePanelHtml({ ...gate, ready: 0 }, 100);
+    assert.match(html, /0\/10/);
+    assert.doesNotMatch(html, /btn-gate-release/);
+  });
+
   it("counts down after release, without the button", () => {
     const html = lib.gatePanelHtml({ ...gate, released: true, start_at: 123 }, 100);
-    assert.match(html, /Starting in 23s/);
+    assert.match(html, /countdown-num">23<\/span> seconds to start/);
     assert.doesNotMatch(html, /btn-gate-release/);
   });
 

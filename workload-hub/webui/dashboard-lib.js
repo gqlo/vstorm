@@ -502,14 +502,19 @@
     const since = (t) => (t != null ? `${Math.max(0, now - t)}s` : "—");
     const stats = [];
     let button = "";
+    let countdown = "";
     if (!gate.started && !gate.released) {
       stats.push(stat("State", "Waiting for VMs"));
       stats.push(stat("Ready", `${gate.ready}/${total}`));
       stats.push(stat("Failed", gate.failed, gate.failed ? "bad" : ""));
       stats.push(stat("Waiting for", since(gate.first_ready_at)));
-      button = '<button type="button" class="btn" id="btn-gate-release">Start now</button>';
+      if (gate.ready) {
+        button = '<button type="button" class="btn" id="btn-gate-release">Start now</button>';
+      }
     } else if (gate.released && now < gate.start_at) {
-      stats.push(stat("State", `Starting in ${gate.start_at - now}s`));
+      const left = gate.start_at - now;
+      countdown = `<div class="countdown" role="timer"><span class="countdown-num">${escapeHtml(String(left))}</span> seconds to start</div>`;
+      stats.push(stat("State", "Starting"));
       stats.push(stat("Ready", `${gate.ready}/${total}`));
     } else {
       stats.push(stat("State", gate.running ? "Running" : gate.started ? "Finished" : "Released"));
@@ -521,7 +526,7 @@
     if (gate.unsynchronized) {
       stats.push(stat("Unsynchronized", gate.unsynchronized, "bad"));
     }
-    return `<div class="row" style="justify-content:space-between"><h3 style="margin-top:0">Synchronized start</h3>${button}</div><div class="stats">${stats.join("")}</div>`;
+    return `<div class="row" style="justify-content:space-between"><h3 style="margin-top:0">Synchronized start</h3>${button}</div>${countdown}<div class="stats">${stats.join("")}</div>`;
   }
 
   function statusBadge(status, fioRc) {

@@ -1160,11 +1160,19 @@ async function renderRun(app, batchId) {
     batchDlBtn.addEventListener("click", () => downloadResultsCsv(batchId, batchDlBtn));
   }
 
-  bindGatePanel(batchId, b.gate);
+  const syncStart = ((bp.guest_env || {}).VSTORM_SYNC_START || "") === "1";
+  // Until a VM reports ready the collector has no gate state: show 0 ready.
+  const idleGate = {
+    total: b.total_vms, ready: 0, failed: 0, started: 0, released: false,
+    now: Math.floor(Date.now() / 1000),
+  };
+  bindGatePanel(batchId, b.gate || (syncStart ? idleGate : null));
   await bindServerVmPager(batchId);
 }
 
-/** Start-gate panel: ticks every second and refetches every 5s on its own. */
+/**
+ * Start-gate panel: ticks every second and refetches every 5s on its own.
+ */
 function bindGatePanel(batchId, gate) {
   const panel = $("#gate-panel");
   if (!panel || !gate) return;
@@ -1199,6 +1207,8 @@ function bindGatePanel(batchId, gate) {
     }
   };
   paint();
+  // The page's copy may come from the GET cache; its clock would skew the countdown.
+  refresh().then(paint, () => {});
   const timer = setInterval(() => {
     // The page was re-rendered or left: this panel is gone.
     if (!panel.isConnected) {
