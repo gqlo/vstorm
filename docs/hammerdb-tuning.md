@@ -7,7 +7,8 @@ Defaults and behavior were checked against the PostgreSQL 19 documentation on
 2026-12-15.
 
 > **Note:** `HDB_DB` defaults to `pg`. To benchmark SQL Server, pass
-> `--env HDB_DB=mssql --env HDB_MSSQL_ACCEPT_EULA=Y`; without `HDB_DB=mssql`,
+> `--env HDB_DB=mssql`, which accepts Microsoft's
+> [license terms](https://aka.ms/useterms) by default; without `HDB_DB=mssql`,
 > the `HDB_MSSQL_*` settings are ignored with a warning.
 
 ## Tuning table
@@ -129,7 +130,7 @@ threshold are starting points to test, not Microsoft's numbers:
 ```bash
 vstorm --cloudinit=workload/hammerdb/cloudinit-hammerdb-workload.yaml \
   --dv-url=http://storage.scalelab.redhat.com/lee/vm-images/rhel9-hammerdb.qcow2 \
-  --env HDB_DB=mssql --env HDB_MSSQL_ACCEPT_EULA=Y \
+  --env HDB_DB=mssql \
   --env HDB_VU=4 --env HDB_WAREHOUSES=20 \
   --env HDB_MSSQL_MEMORY_MB=6144 \
   --env HDB_MSSQL_MAX_SERVER_MEMORY_MB=5120 \

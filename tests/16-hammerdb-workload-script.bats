@@ -1201,7 +1201,7 @@ PY
 # HDB_MOCK_SQLCMD_EXIT makes every login fail.
 _hdb_prepare_mssql() {
     _hdb_prepare
-    export HDB_DB=mssql HDB_MSSQL_ACCEPT_EULA=Y
+    export HDB_DB=mssql
     export MSSQL_DIR="$_HDB_WORK/mssql"
     export HDB_MSSQL_TOOLS_DIR="$_HDB_WORK/tools"
     export HDB_MSSQL_CONF="$HDB_MSSQL_TOOLS_DIR/mssql-conf"
@@ -1222,7 +1222,7 @@ echo "MOCK sqlcmd $*"
 exit "${HDB_MOCK_SQLCMD_EXIT:-0}"
 MOCKEOF
     chmod +x "$HDB_MSSQL_TOOLS_DIR"/*
-    unset HDB_MSSQL_SA_PASSWORD HDB_MSSQL_PID HDB_MSSQL_MEMORY_MB HDB_DATA_MOUNT
+    unset HDB_MSSQL_ACCEPT_EULA HDB_MSSQL_SA_PASSWORD HDB_MSSQL_PID HDB_MSSQL_MEMORY_MB HDB_DATA_MOUNT
 }
 
 _hdb_cleanup_mssql() {
@@ -1261,10 +1261,10 @@ _hdb_cleanup_mssql() {
     _hdb_cleanup_mssql
 }
 
-# HDB-MSSQL-3: missing EULA, bad memory cap, server never ready
+# HDB-MSSQL-3: declined EULA, bad memory cap, server never ready
 @test "HDB: mssql stops before the build on a bad setting or unreachable server" {
     local case_env
-    for case_env in HDB_MSSQL_ACCEPT_EULA= HDB_MSSQL_MEMORY_MB=1024 HDB_MOCK_SQLCMD_EXIT=1; do
+    for case_env in HDB_MSSQL_ACCEPT_EULA=N HDB_MSSQL_MEMORY_MB=1024 HDB_MOCK_SQLCMD_EXIT=1; do
         _hdb_prepare_mssql
         export "${case_env?}"
         run bash "$SCRIPT"

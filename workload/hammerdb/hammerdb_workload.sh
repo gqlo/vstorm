@@ -30,7 +30,7 @@
 #   HDB_PG_MAX_PARALLEL_WORKERS_PER_GATHER, HDB_PG_MAX_PARALLEL_MAINTENANCE_WORKERS.
 #   On/off: HDB_PG_JIT. Written to postgresql.auto.conf before the server starts
 #   (see docs/hammerdb-tuning.md).
-# SQL Server (HDB_DB=mssql only): HDB_MSSQL_ACCEPT_EULA=Y (required; accepts
+# SQL Server (HDB_DB=mssql only): HDB_MSSQL_ACCEPT_EULA (default Y: accepts
 #   Microsoft's license terms), HDB_MSSQL_SA_PASSWORD (test default), HDB_MSSQL_PID (edition),
 #   HDB_MSSQL_MEMORY_MB (server memory cap). Its data, logs and tempdb all live
 #   under /var/opt/mssql, which is where a dedicated data disk is mounted.
@@ -80,6 +80,7 @@ HDB_MSSQL_WAIT="${HDB_MSSQL_WAIT:-60}"
 HDB_MEMINFO="${HDB_MEMINFO:-/proc/meminfo}"
 if [[ "$HDB_DB" == mssql ]]; then
     # build.tcl / run.tcl read the password from the environment.
+    export HDB_MSSQL_ACCEPT_EULA="${HDB_MSSQL_ACCEPT_EULA:-Y}"
     export HDB_MSSQL_SA_PASSWORD="${HDB_MSSQL_SA_PASSWORD:-Vstorm-Hdb-1}"
     export HDB_MSSQL_PID="${HDB_MSSQL_PID:-EnterpriseDeveloper}"
     # sqlcmd, plus bcp which HammerDB's schema build calls.
@@ -1022,8 +1023,8 @@ _mssql_wait_ready() {
 
 init_mssql() {
 	local memory_mb
-	if [[ "${HDB_MSSQL_ACCEPT_EULA:-}" != Y ]]; then
-		echo "ERROR: HDB_DB=mssql needs --env HDB_MSSQL_ACCEPT_EULA=Y to accept Microsoft's license terms (https://aka.ms/useterms)" >&2
+	if [[ "$HDB_MSSQL_ACCEPT_EULA" != Y ]]; then
+		echo "ERROR: HDB_DB=mssql needs HDB_MSSQL_ACCEPT_EULA=Y (the default) to accept Microsoft's license terms (https://aka.ms/useterms)" >&2
 		return 1
 	fi
 	_mssql_check_tuning
