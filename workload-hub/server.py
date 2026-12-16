@@ -667,6 +667,10 @@ class Store:
             self._conn.execute("ALTER TABLE vm_policies ADD COLUMN last_status_at INTEGER")
         if "vmi_phase" not in pol_cols:
             self._conn.execute("ALTER TABLE vm_policies ADD COLUMN vmi_phase TEXT")
+        if "run_started_at" not in pol_cols:
+            self._conn.execute("ALTER TABLE vm_policies ADD COLUMN run_started_at INTEGER")
+        if "start_gate" not in pol_cols:
+            self._conn.execute("ALTER TABLE vm_policies ADD COLUMN start_gate TEXT")
         self._conn.commit()
         # One-time (user_version 0 -> 1): recompute error_count for every batch
         # under the current predicate. The list-stats backfill above only touches
@@ -690,11 +694,6 @@ class Store:
         if int(self._conn.execute("PRAGMA user_version").fetchone()[0]) < 3:
             self._backfill_results_db_engine()
             self._conn.execute("PRAGMA user_version = 3")
-        policy_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(vm_policies)")}
-        if "run_started_at" not in policy_cols:
-            self._conn.execute("ALTER TABLE vm_policies ADD COLUMN run_started_at INTEGER")
-        if "start_gate" not in policy_cols:
-            self._conn.execute("ALTER TABLE vm_policies ADD COLUMN start_gate TEXT")
             self._conn.commit()
 
     def _backfill_vm_run_meta(self) -> None:

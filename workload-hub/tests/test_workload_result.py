@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -3780,6 +3781,20 @@ class DbEngineTypeTests(unittest.TestCase):
         self.store.close()
         self.store = wr.Store(Path(self._tmp.name))
         self.assertEqual(self._types(), ("hammerdb-pg",) * 3)
+
+    def test_backfill_is_committed_on_reopen(self) -> None:
+        self._ingest()
+        self.store._conn.execute("UPDATE results SET db_engine = NULL")
+        self.store._conn.execute("PRAGMA user_version = 2")
+        self.store._conn.commit()
+        self.store.close()
+        self.store = wr.Store(Path(self._tmp.name))
+        # A second connection only sees committed changes.
+        other = sqlite3.connect(self.store._conn.execute("PRAGMA database_list").fetchone()[2])
+        try:
+            self.assertEqual(other.execute("PRAGMA user_version").fetchone()[0], 3)
+        finally:
+            other.close()
 
     def test_batch_type_keeps_kind_that_prefixes_another(self) -> None:
         for kind in ("stress", "stress-ng"):
