@@ -380,6 +380,7 @@ except json.JSONDecodeError:
     cmd = []
 payload = {
     "schema_version": 1,
+    "start_gate": os.environ.get("VSTORM_GATE_STATUS") or None,
     "record_type": "result",
     "source": "guest",
     "workload_kind": "fio",
@@ -512,7 +513,7 @@ PY
 # Dashboard "Workload status" is driven by agent_state on heartbeats.
 # One-shot fio does not poll policy, so tell the collector when the job starts.
 post_agent_heartbeat() {
-    local state="$1"
+    local state="$1" job="${2:-}"
     [[ -n "${RESULT_SERVER_URL:-}" ]] || return 0
     command -v python3 &>/dev/null || return 0
     command -v curl &>/dev/null || return 0
@@ -520,7 +521,7 @@ post_agent_heartbeat() {
     local hostname_s hb_file
     hostname_s=$(hostname -s 2>/dev/null || hostname || echo unknown)
     hb_file=$(mktemp)
-    if ! HB_STATE="$state" python3 - "$hb_file" \
+    if ! HB_STATE="$state" HB_JOB="$job" python3 - "$hb_file" \
         "${VSTORM_BATCH_ID:-}" "$vm_name" "$hostname_s" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
@@ -538,6 +539,9 @@ payload = {
     "batch_id": batch_id,
     "vm_name": vm_name,
 }
+if os.environ.get("HB_JOB"):
+    payload["job_started_at"] = now
+    payload["start_gate"] = os.environ.get("VSTORM_GATE_STATUS") or None
 with open(out, "w", encoding="utf-8") as f:
     json.dump(payload, f)
     f.write("\n")
@@ -586,7 +590,26 @@ echo "Job name: $JOB_NAME"
 echo "=========================================="
 echo ""
 
-post_agent_heartbeat running || true
+# Start gate (--env VSTORM_SYNC_START=1): lay out the test file first so the
+# measured I/O starts together, then wait for the rest of the batch.
+if [[ "${VSTORM_SYNC_START:-0}" == "1" ]]; then
+    echo "Start gate: laying out test files..."
+    if [[ -n "${FIO_CUSTOM_OPTS:-}" ]]; then
+        # shellcheck disable=SC2086
+        fio $FIO_CUSTOM_OPTS --name="$JOB_NAME" --create_only=1
+    else
+        fio --name="$JOB_NAME" --filename="$FIO_FILENAME" --size="$FIO_SIZE" \
+            --numjobs="$FIO_NUMJOBS" --rw="$FIO_RW" --create_only=1
+    fi
+    if bash "${VSTORM_START_GATE_SCRIPT:-/opt/vstorm-start-gate.sh}" fio; then
+        VSTORM_GATE_STATUS=released
+    else
+        VSTORM_GATE_STATUS=unsynchronized
+    fi
+    export VSTORM_GATE_STATUS
+fi
+
+post_agent_heartbeat running job || true
 
 fio_json="${FIO_DIRECTORY}/results/${JOB_NAME}.json"
 started_at=$(date -u +%s)

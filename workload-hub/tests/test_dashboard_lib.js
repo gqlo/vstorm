@@ -976,3 +976,38 @@ describe("toggleCheckCell", () => {
     assert.equal(box.clicks, 0);
   });
 });
+
+describe("gatePanelHtml", () => {
+  const gate = { total: 10, ready: 8, failed: 0, started: 0, running: 0, released: false };
+
+  it("is empty for ungated batches", () => {
+    assert.equal(lib.gatePanelHtml(null, 100), "");
+  });
+
+  it("shows readiness and a Start now button while waiting", () => {
+    const html = lib.gatePanelHtml({ ...gate, first_ready_at: 40 }, 100);
+    assert.match(html, /Waiting for VMs/);
+    assert.match(html, /8\/10/);
+    assert.match(html, /60s/);
+    assert.match(html, /btn-gate-release/);
+  });
+
+  it("counts down after release, without the button", () => {
+    const html = lib.gatePanelHtml({ ...gate, released: true, start_at: 123 }, 100);
+    assert.match(html, /Starting in 23s/);
+    assert.doesNotMatch(html, /btn-gate-release/);
+  });
+
+  it("shows start spread, elapsed time and unsynchronized VMs once started", () => {
+    const html = lib.gatePanelHtml(
+      { ...gate, released: true, start_at: 90, started: 10, running: 9,
+        first_start_at: 90, spread_s: 2, unsynchronized: 1 },
+      100,
+    );
+    assert.match(html, /Running/);
+    assert.match(html, /10\/10/);
+    assert.match(html, /2s/);
+    assert.match(html, /Elapsed/);
+    assert.match(html, /Unsynchronized/);
+  });
+});

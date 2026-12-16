@@ -580,6 +580,10 @@ class Store:
 
     def _ensure_columns(self) -> None:
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(results)")}
+        batch_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(batches)")}
+        for col in ("gate_start_at", "gate_first_ready_at"):
+            if col not in batch_cols:
+                self._conn.execute(f"ALTER TABLE batches ADD COLUMN {col} INTEGER")
         if "status" not in cols:
             self._conn.execute("ALTER TABLE results ADD COLUMN status TEXT")
         if "error_message" not in cols:
@@ -663,6 +667,10 @@ class Store:
             self._conn.execute("ALTER TABLE vm_policies ADD COLUMN last_status_at INTEGER")
         if "vmi_phase" not in pol_cols:
             self._conn.execute("ALTER TABLE vm_policies ADD COLUMN vmi_phase TEXT")
+        if "run_started_at" not in pol_cols:
+            self._conn.execute("ALTER TABLE vm_policies ADD COLUMN run_started_at INTEGER")
+        if "start_gate" not in pol_cols:
+            self._conn.execute("ALTER TABLE vm_policies ADD COLUMN start_gate TEXT")
         self._conn.commit()
         # One-time (user_version 0 -> 1): recompute error_count for every batch
         # under the current predicate. The list-stats backfill above only touches
@@ -1009,6 +1017,7 @@ class Store:
                 self._touch_agent_status(
                     batch_id, vm_for_policy, agent_state, vmi_phase=vmi_phase_s
                 )
+                self._track_job_start(batch_id, vm_for_policy, agent_state, payload)
 
         if _is_manifest(record_type) or _is_result(record_type) or _is_error(record_type):
             self._refresh_batch_list_stats(batch_id)
@@ -1811,6 +1820,7 @@ class Store:
             "checked_in": 0,
             "idle": 0,
             "running": 0,
+            "ready": 0,
             "queued": 0,
             "waiting": 0,
             "error": 0,
@@ -2274,6 +2284,7 @@ class Store:
             "vms": [],
             "boot_stats": None,
             "vm_summary": vm_summary,
+            "gate": self.gate_summary(batch_id),
             "workload_kind": self._batch_workload_kind(batch_id),
             "batch_metrics": self._batch_metrics_object(meta),
             "latest_metrics": self._latest_run_metrics(batch_id),
@@ -2639,6 +2650,11 @@ class Store:
                     (batch_id, name),
                 ).fetchone()
                 item.update(self._vm_policy_ui_fields(pol, batch_id, name, now))
+                if item["ui_status"] == "running" and pol["run_started_at"] is not None:
+                    # Show the job in progress, not the previous job's times.
+                    item["latest_job_started_at"] = pol["run_started_at"]
+                    item["latest_job_stopped_at"] = None
+                    item["latest_job_duration_s"] = None
                 items.append(item)
 
             return {
@@ -2719,8 +2735,8 @@ class Store:
     _STALE_AFTER_S = 120
 
     def _policy_ui_status(self, p: dict[str, Any], now: int) -> str:
-        if p.get("agent_state") == "running":
-            return "running"
+        if p.get("agent_state") in ("running", "ready"):
+            return p["agent_state"]
         if p.get("agent_state") == "error":
             return "error"
         expects_more = p["mode"] == "forever" or (p["mode"] == "count" and p["remaining"] > 0)
@@ -3030,6 +3046,7 @@ class Store:
             "checked_in": 0,
             "idle": 0,
             "running": 0,
+            "ready": 0,
             "queued": 0,
             "waiting": 0,
             "error": 0,
@@ -3386,6 +3403,127 @@ class Store:
             self._conn.commit()
         return self.get_batch(batch_id)
 
+    # Delay between releasing a start gate and the common start time. Must exceed
+    # the guests' poll interval so every waiting VM learns the time before it.
+    _GATE_START_DELAY_S = 30
+
+    def _track_job_start(
+        self, batch_id: str, vm_name: str, agent_state: str, payload: dict[str, Any]
+    ) -> None:
+        """Record gate arrival and measured-job start from a guest heartbeat."""
+        started = _payload_unix(payload, "job_started_at")
+        with self._lock:
+            if agent_state == "ready":
+                self._conn.execute(
+                    "UPDATE batches SET gate_first_ready_at = ?"
+                    " WHERE batch_id = ? AND gate_first_ready_at IS NULL",
+                    (int(time.time()), batch_id),
+                )
+            if started is not None or agent_state in ("ready", "booted"):
+                gate = payload.get("start_gate")
+                self._conn.execute(
+                    "UPDATE vm_policies SET run_started_at = ?, start_gate = ?"
+                    " WHERE batch_id = ? AND vm_name = ?",
+                    (started, str(gate) if gate else None, batch_id, vm_name),
+                )
+            self._conn.commit()
+
+    def gate_summary(self, batch_id: str) -> dict[str, Any] | None:
+        """Gate and job-start state for the run page; None for ungated batches.
+
+        Read-only: unlike get_gate it never releases the gate.
+        """
+        now = int(time.time())
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT total_vms, gate_start_at, gate_first_ready_at"
+                " FROM batches WHERE batch_id = ?",
+                (batch_id,),
+            ).fetchone()
+            if not row or (
+                row["gate_start_at"] is None and row["gate_first_ready_at"] is None
+            ):
+                return None
+            vms = self._conn.execute(
+                "SELECT agent_state, run_started_at, start_gate FROM vm_policies"
+                " WHERE batch_id = ?",
+                (batch_id,),
+            ).fetchall()
+        starts = [r["run_started_at"] for r in vms if r["run_started_at"] is not None]
+        return {
+            "now": now,
+            "total": row["total_vms"],
+            "released": row["gate_start_at"] is not None,
+            "start_at": row["gate_start_at"],
+            "first_ready_at": row["gate_first_ready_at"],
+            "ready": sum(r["agent_state"] == "ready" for r in vms),
+            "failed": sum(r["agent_state"] == "error" for r in vms),
+            "running": sum(
+                r["agent_state"] == "running" and r["run_started_at"] is not None
+                for r in vms
+            ),
+            "started": len(starts),
+            "first_start_at": min(starts) if starts else None,
+            "spread_s": max(starts) - min(starts) if starts else None,
+            "unsynchronized": sum(r["start_gate"] == "unsynchronized" for r in vms),
+        }
+
+    def get_gate(self, batch_id: str, *, release: bool = False) -> dict[str, Any]:
+        """Start-gate state for a batch.
+
+        The gate releases once every VM in the manifest has either reported
+        ready or failed its setup (at least one ready), or when *release* is
+        set. The start time is then fixed for the batch.
+        """
+        now = int(time.time())
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT total_vms, gate_start_at FROM batches WHERE batch_id = ?",
+                (batch_id,),
+            ).fetchone()
+            total = row["total_vms"] if row else None
+            start_at = row["gate_start_at"] if row else None
+            states = {
+                str(r["vm_name"]): r["agent_state"]
+                for r in self._conn.execute(
+                    "SELECT vm_name, agent_state FROM vm_policies WHERE batch_id = ?",
+                    (batch_id,),
+                )
+            }
+            ready = {n for n, s in states.items() if s == "ready"}
+            failed = {n for n, s in states.items() if s == "error"}
+            failed.update(
+                str(r["vm_name"])
+                for r in self._conn.execute(
+                    "SELECT vm_name FROM results WHERE batch_id = ?"
+                    " AND status = 'setup_error' AND vm_name IS NOT NULL",
+                    (batch_id,),
+                )
+            )
+            failed -= ready
+            complete = bool(total and ready and len(ready) + len(failed) >= total)
+            if start_at is None and (release or complete):
+                start_at = now + self._GATE_START_DELAY_S
+                self._conn.execute(
+                    """
+                    INSERT INTO batches (batch_id, gate_start_at, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(batch_id) DO UPDATE SET gate_start_at=excluded.gate_start_at
+                    """,
+                    (batch_id, start_at, now),
+                )
+                self._conn.commit()
+        released = start_at is not None
+        return {
+            "batch_id": batch_id,
+            "released": released,
+            "start_at": start_at,
+            "wait_s": max(0, start_at - now) if released else None,
+            "ready": len(ready),
+            "failed": len(failed),
+            "total": total,
+        }
+
     def delete_batch(self, batch_id: str) -> bool:
         with self._lock:
             rows = self._conn.execute(
@@ -3662,6 +3800,14 @@ def make_handler(app: App):
                     self._json(500, {"error": str(exc)})
                 return
 
+            if path == "/v1/gate/release":
+                batch_id = (parse_qs(parsed.query).get("batch_id") or [None])[0]
+                if not batch_id:
+                    self._json(400, {"error": "batch_id is required"})
+                    return
+                self._json(200, app.store.get_gate(batch_id, release=True))
+                return
+
             m = re.fullmatch(r"/v1/batches/([^/]+)/policy", path)
             if m:
                 try:
@@ -3825,6 +3971,14 @@ def make_handler(app: App):
                         date_to=(qs.get("date_to") or [None])[0],
                     ),
                 )
+                return
+
+            if path == "/v1/gate":
+                batch_id = (qs.get("batch_id") or [None])[0]
+                if not batch_id:
+                    self._json(400, {"error": "batch_id is required"})
+                    return
+                self._json(200, app.store.get_gate(batch_id))
                 return
 
             if path == "/v1/policy":

@@ -1,0 +1,14 @@
+title = "vstorm gitleaks config"
+
+# Keep the built-in rules. Without this, this file replaces them and nothing is detected.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public test-only values"
+
+# Matched against the detected secret, so other findings in the same files are still reported.
+regexes = [
+  # Default SQL Server sa password for the HammerDB test workload
+  '''^Vstorm-Hdb-1$''',
+]

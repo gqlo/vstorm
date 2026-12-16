@@ -1377,3 +1377,13 @@ _hdb_cleanup_mssql() {
     [ -f "$HDB_BUILD_LOG" ]
     _hdb_cleanup_mssql
 }
+
+# VSTORM_SYNC_START=1: the gate runs after the schema build, before the run.
+@test "HDB: start gate waits between schema build and timed run" {
+    _hdb_prepare
+    echo 'echo "MOCK GATE $1"' > "$_HDB_WORK/gate.sh"
+    VSTORM_SYNC_START=1 VSTORM_START_GATE_SCRIPT="$_HDB_WORK/gate.sh" run bash "$SCRIPT"
+    _hdb_cleanup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Schema complete"*"MOCK GATE hammerdb"*"NOPM"* ]]
+}

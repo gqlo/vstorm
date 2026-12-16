@@ -2054,6 +2054,7 @@ firmware:
 	local -A _ci_file_splices=(
 	    [VSTORM_BOOT_SCRIPT]="shared/vstorm-boot-timestamp.sh"
 	    [VSTORM_BOOT_SERVICE]="shared/vstorm-boot-timestamp.service"
+	    [VSTORM_START_GATE_SCRIPT]="shared/vstorm-start-gate.sh"
 	    [FIO_WORKLOAD_SCRIPT]="fio/fio_workload.sh"
 	    [FIO_WORKLOAD_SERVICE]="fio/fio-workload.service"
 	    [STRESS_NG_WORKLOAD_SCRIPT]="stress-ng/stress_ng_random_vm.sh"

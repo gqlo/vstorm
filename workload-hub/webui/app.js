@@ -25,6 +25,7 @@ const DEFAULT_API_BASE =
   "http://n42-h01-b02-mx750c.rdu3.labs.perfscale.redhat.com:8080";
 
 const {
+  gatePanelHtml,
   escapeHtml,
   fmtTs,
   fmtInt,
@@ -1045,6 +1046,8 @@ async function renderRun(app, batchId) {
       </div>
     </div>
 
+    <div class="panel" id="gate-panel" hidden></div>
+
     <div class="panel">
       <h3 style="margin-top:0">Workload</h3>
       <div class="stats">
@@ -1157,7 +1160,55 @@ async function renderRun(app, batchId) {
     batchDlBtn.addEventListener("click", () => downloadResultsCsv(batchId, batchDlBtn));
   }
 
+  bindGatePanel(batchId, b.gate);
   await bindServerVmPager(batchId);
+}
+
+/** Start-gate panel: ticks every second and refetches every 5s on its own. */
+function bindGatePanel(batchId, gate) {
+  const panel = $("#gate-panel");
+  if (!panel || !gate) return;
+  let data = gate;
+  let fetchedAt = Date.now();
+  let ticks = 0;
+  const paint = () => {
+    const now = data.now + Math.floor((Date.now() - fetchedAt) / 1000);
+    panel.hidden = false;
+    panel.innerHTML = gatePanelHtml(data, now);
+    const btn = $("#btn-gate-release");
+    if (btn) btn.onclick = release;
+  };
+  const refresh = async () => {
+    const b = await api(`/v1/batches/${encodeURIComponent(batchId)}?view=summary`, {
+      bypassCache: true,
+    });
+    if (b.gate) {
+      data = b.gate;
+      fetchedAt = Date.now();
+    }
+  };
+  const release = async () => {
+    const total = data.total != null ? data.total : "?";
+    if (!confirm(`Start now with ${data.ready}/${total} VMs ready? This cannot be undone.`)) return;
+    try {
+      await api("/v1/gate/release?batch_id=" + encodeURIComponent(batchId), { method: "POST" });
+      await refresh();
+      paint();
+    } catch (err) {
+      alert("Start failed: " + (err && err.message ? err.message : err));
+    }
+  };
+  paint();
+  const timer = setInterval(() => {
+    // The page was re-rendered or left: this panel is gone.
+    if (!panel.isConnected) {
+      clearInterval(timer);
+      return;
+    }
+    ticks += 1;
+    if (ticks % 5 === 0) refresh().catch(() => {});
+    paint();
+  }, 1000);
 }
 
 /** Server-side VM table pages, latest job stop first (GET /v1/batches/:id/vms). */

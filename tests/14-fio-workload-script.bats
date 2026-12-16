@@ -411,3 +411,19 @@ BLKID
     [[ "$(_fio_args)" != *"--rw="* ]]
 }
 
+
+# VSTORM_SYNC_START=1: the test file is laid out, then the gate runs, then fio.
+@test "FIO: start gate lays out files and waits before the measured run" {
+    local script_path gate args
+    script_path=$(_extract_fio_script)
+    gate=$(mktemp)
+    echo 'echo "MOCK GATE $1"' > "$gate"
+    unset FIO_CUSTOM_OPTS FIO_TIME_BASED
+    _fio_prepare
+    VSTORM_SYNC_START=1 VSTORM_START_GATE_SCRIPT="$gate" run bash "$script_path"
+    rm -f "$script_path" "$gate"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"laying out test files"*"MOCK GATE fio"*"ACTIVE - Running fio"* ]]
+    args=$(_fio_args)
+    [ "$(grep -c -- '--create_only=1' <<< "$args")" -eq 1 ]
+}

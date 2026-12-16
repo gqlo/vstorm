@@ -26,6 +26,35 @@ vstorm --cloudinit=workload/fio/cloudinit-fio-workload.yaml \
 
 Dashboard is browse-first (batches → VMs → results → payload). No run-once / run-N / forever controls in the UI or guest.
 
+## Synchronized start (start gate)
+
+With `--env VSTORM_SYNC_START=1`, fio and HammerDB guests finish their setup
+(fio file layout, HammerDB schema build), report `ready`, and wait until the
+whole batch is ready before the measured run.
+
+```bash
+vstorm --cloudinit=workload/fio/cloudinit-fio-workload.yaml \
+  --env VSTORM_SYNC_START=1 --data-disk-size=20G --vms=10
+
+# Progress: ready / failed / total
+curl "http://<host>:8080/v1/gate?batch_id=<id>"
+
+# Release now without waiting for the remaining VMs
+curl -X POST "http://<host>:8080/v1/gate/release?batch_id=<id>"
+```
+
+- The gate releases when every VM in the manifest is `ready` or has failed
+  setup, with at least one ready. The start time is 30s later, and guests
+  receive the seconds left, so their clocks need not agree.
+- A guest that waits longer than `VSTORM_SYNC_START_TIMEOUT` (default 3600s) runs
+  anyway. Its result has `start_gate: "unsynchronized"` instead of `"released"`.
+- The run page shows the ready count, a **Start now** button, the countdown,
+  and then the first start time, start spread and elapsed time. Start times
+  come from guest clocks, so the spread includes any clock differences.
+- There is one gate per batch ID. VMs added or rebooted after the release start
+  without waiting, so use a new batch ID for a new synchronized run.
+- The collector must be updated and reachable from the guests.
+
 ## Goals
 
 - **Pass fio / workload knobs once at VM create** (`vstorm --env`); guest runs a single job with those params.

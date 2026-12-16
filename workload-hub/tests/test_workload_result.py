@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -300,6 +301,134 @@ class TestHelpers(unittest.TestCase):
         )
         self.assertEqual(set(got), {"vm1"})
         self.assertEqual(got["vm1"], 1784699340)
+
+
+class TestStartGate(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.store = wr.Store(Path(self._td.name))
+
+    def tearDown(self) -> None:
+        self.store._conn.close()
+        self._td.cleanup()
+
+    def _manifest(self, total: int) -> None:
+        self.store.ingest(
+            {"record_type": "manifest", "batch_id": "g1", "total_vms": total}
+        )
+
+    def _beat(self, vm: str, state: str) -> None:
+        self.store.ingest(
+            {
+                "record_type": "heartbeat",
+                "batch_id": "g1",
+                "vm_name": vm,
+                "agent_state": state,
+            }
+        )
+
+    def test_waits_for_all_vms_then_fixes_start_time(self) -> None:
+        self._manifest(2)
+        self._beat("vm1", "ready")
+        gate = self.store.get_gate("g1")
+        self.assertFalse(gate["released"])
+        self.assertIsNone(gate["wait_s"])
+        self.assertEqual((gate["ready"], gate["total"]), (1, 2))
+        self._beat("vm2", "ready")
+        first = self.store.get_gate("g1")
+        self.assertTrue(first["released"])
+        self.assertGreater(first["wait_s"], 0)
+        self._beat("vm1", "running")
+        later = self.store.get_gate("g1")
+        self.assertEqual(later["start_at"], first["start_at"])
+
+    def test_not_released_without_manifest(self) -> None:
+        self._beat("vm1", "ready")
+        gate = self.store.get_gate("g1")
+        self.assertFalse(gate["released"])
+        self.assertIsNone(gate["total"])
+
+    def test_failed_vms_do_not_block_the_rest(self) -> None:
+        self._manifest(3)
+        self._beat("vm1", "ready")
+        self._beat("vm2", "error")
+        self.store.ingest(
+            {
+                "record_type": "error",
+                "batch_id": "g1",
+                "vm_name": "vm3",
+                "status": "setup_error",
+            }
+        )
+        gate = self.store.get_gate("g1")
+        self.assertTrue(gate["released"])
+        self.assertEqual((gate["ready"], gate["failed"]), (1, 2))
+
+    def test_manual_release(self) -> None:
+        self._manifest(5)
+        self.assertTrue(self.store.get_gate("g1", release=True)["released"])
+
+    def _start(self, vm: str, at: int, gate: str) -> None:
+        self.store.ingest(
+            {
+                "record_type": "heartbeat",
+                "batch_id": "g1",
+                "vm_name": vm,
+                "agent_state": "running",
+                "job_started_at": at,
+                "start_gate": gate,
+            }
+        )
+
+    def test_summary_is_read_only_and_tracks_job_starts(self) -> None:
+        self._manifest(2)
+        self.assertIsNone(self.store.gate_summary("g1"))
+        self._beat("vm1", "ready")
+        self._beat("vm2", "ready")
+        gate = self.store.gate_summary("g1")
+        self.assertEqual((gate["released"], gate["ready"]), (False, 2))
+        self.assertIsNotNone(gate["first_ready_at"])
+        self._start("vm1", 1000, "released")
+        self._start("vm2", 1007, "unsynchronized")
+        gate = self.store.get_batch("g1", view="summary")["gate"]
+        self.assertEqual((gate["started"], gate["running"]), (2, 2))
+        self.assertEqual((gate["first_start_at"], gate["spread_s"]), (1000, 7))
+        self.assertEqual(gate["unsynchronized"], 1)
+
+    def test_vm_list_shows_ready_and_live_job_start(self) -> None:
+        self._manifest(2)
+        self._beat("vm1", "ready")
+        self._start("vm2", 1000, "released")
+        items = {
+            v["vm_name"]: v for v in self.store.list_batch_vms("g1")["items"]
+        }
+        self.assertEqual(items["vm1"]["ui_status"], "ready")
+        self.assertEqual(items["vm2"]["latest_job_started_at"], 1000)
+        self.assertIsNone(items["vm2"]["latest_job_duration_s"])
+        summary = self.store.get_batch("g1", view="summary")["vm_summary"]
+        self.assertEqual((summary["ready"], summary["running"]), (1, 1))
+
+    def test_http_endpoints(self) -> None:
+        httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0), wr.make_handler(wr.App(self.store, token=None))
+        )
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}/v1/gate"
+        try:
+            self._manifest(2)
+            with urllib.request.urlopen(f"{base}?batch_id=g1") as resp:
+                self.assertFalse(json.load(resp)["released"])
+            req = urllib.request.Request(f"{base}/release?batch_id=g1", method="POST")
+            with urllib.request.urlopen(req) as resp:
+                self.assertTrue(json.load(resp)["released"])
+            for url, method in ((base, "GET"), (f"{base}/release", "POST")):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(urllib.request.Request(url, method=method))
+                self.assertEqual(ctx.exception.code, 400)
+                ctx.exception.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 class TestStoreIngest(unittest.TestCase):
@@ -3652,6 +3781,20 @@ class DbEngineTypeTests(unittest.TestCase):
         self.store.close()
         self.store = wr.Store(Path(self._tmp.name))
         self.assertEqual(self._types(), ("hammerdb-pg",) * 3)
+
+    def test_backfill_is_committed_on_reopen(self) -> None:
+        self._ingest()
+        self.store._conn.execute("UPDATE results SET db_engine = NULL")
+        self.store._conn.execute("PRAGMA user_version = 2")
+        self.store._conn.commit()
+        self.store.close()
+        self.store = wr.Store(Path(self._tmp.name))
+        # A second connection only sees committed changes.
+        other = sqlite3.connect(self.store._conn.execute("PRAGMA database_list").fetchone()[2])
+        try:
+            self.assertEqual(other.execute("PRAGMA user_version").fetchone()[0], 3)
+        finally:
+            other.close()
 
     def test_batch_type_keeps_kind_that_prefixes_another(self) -> None:
         for kind in ("stress", "stress-ng"):
