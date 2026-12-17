@@ -1,8 +1,25 @@
 # workload-hub — result collector + dashboard
 
 Ingests guest and vstorm JSON (`POST /v1/results`), indexes it in SQLite, and serves
-the browser dashboard. Design notes:
+the browser dashboard. The **dashboard UI** is a real-time browser interface for browsing workload results,
+VM timelines, and batch metrics — no manual log collection needed. VMs POST results to the collector at
+boot and after workloads finish; view them live.
+
+Design notes:
 [`docs/workload-result-sync-and-dashboard.md`](../../docs/workload-result-sync-and-dashboard.md).
+
+## End-to-end workflow: HammerDB TPROC-C batch
+
+![vstorm workflow diagram](../../docs/vstorm-workflow.png)
+
+The diagram shows:
+
+- **Host steps** 1–3: cluster validation, namespace/disk/snapshot creation, VMs and cloud-init setup
+- **Guest steps** 4–7: boot, disk mount, synchronized wait (with `VSTORM_SYNC_START`), and benchmark execution
+- **Result flow**: manifests, heartbeats, and results POSTed to workload-hub (SQLite + JSON)
+- **Dashboard**: displays NOPM, TPM, latency, status, and timings
+
+## Component reference
 
 | Path | Role |
 |------|------|
