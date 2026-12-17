@@ -154,6 +154,24 @@ Run `./vstorm -h` from the repo directory to see all options and their defaults 
 
 For UserDefinedNetwork (UDN) and VM Service options, see [`docs/udn-and-services.md`](docs/udn-and-services.md).
 
+### Custom cloud-init
+
+Use `--cloudinit=FILE` to inject any cloud-init user-data file. Built-in workloads live under
+`workload/` — see the [Workload](#workload) section above for the catalog and per-workload examples.
+
+### Storage considerations
+
+vstorm auto-detects most storage settings from the cluster. Here are the common pitfalls:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| DV stuck in `PendingPopulation` | Access mode mismatch (e.g. RWX on RWO-only storage) | Use `--access-mode=ReadWriteOnce`, or let auto-detection handle it |
+| PVC / DV rejected or stuck on NFS | Storage class only supports Filesystem, but default is Block | Pass `--volume-mode=Filesystem` |
+| PVC stuck `Pending` ("waiting for first consumer") | WaitForFirstConsumer storage with an intermediate base PVC | Handled automatically -- snapshots disabled; DataSource path skips base PVC; URL-import base DV gets `cdi.kubevirt.io/storage.bind.immediate.requested`. See [docs/wffc-base-dv-deadlock.md](docs/wffc-base-dv-deadlock.md) |
+| `CloneValidationFailed: target size smaller than source` | Default 32Gi is smaller than your golden image | Use `--storage-size=50Gi` (or larger) |
+| VolumeSnapshot never becomes ready | No matching VolumeSnapshotClass for your storage | Pass `--snapshot-class=CLASS`, or omit it to auto-disable snapshots |
+| VMs can't live-migrate | PVCs use ReadWriteOnce (local storage) | Expected -- use shared storage (Ceph/NFS) with RWX for live migration |
+
 ## Development
 
 For CI and testing details, see [`docs/ci-workflow.md`](docs/ci-workflow.md). For git hooks (pre-commit and pre-push), see [`docs/git-hooks.md`](docs/git-hooks.md).
