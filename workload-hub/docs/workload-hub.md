@@ -8,13 +8,12 @@ boot and after workloads finish; view them live.
 Design notes:
 [`docs/workload-result-sync-and-dashboard.md`](../../docs/workload-result-sync-and-dashboard.md).
 
-## End-to-end workflow
-
-**Example: HammerDB TPROC-C batch**
+## End-to-end workflow: HammerDB TPROC-C batch
 
 ![vstorm workflow diagram](../../docs/vstorm-workflow.png)
 
 The diagram shows:
+
 - **Host steps** 1–3: cluster validation, namespace/disk/snapshot creation, VMs and cloud-init setup
 - **Guest steps** 4–7: boot, disk mount, synchronized wait (with `VSTORM_SYNC_START`), and benchmark execution
 - **Result flow**: manifests, heartbeats, and results POSTed to workload-hub (SQLite + JSON)

@@ -2,14 +2,15 @@
 
 Mass-provision hundreds of VMs on OpenShift Virtualization with built-in workloads and cloud-init injection. Run workloads at scale without writing YAML, then monitor results in real time via the dashboard.
 
-### Core features
+## Core features
 
 **Cloud-init workload injection** — pick a built-in profile with `--cloudinit=FILE`, tune it with repeatable `--env KEY=VALUE`, and every VM runs it at boot. Built-in workloads:
-  - **stress-ng** — CPU and memory stress testing (balanced, CPU-heavy, or memory-heavy profiles)
-  - **fio** — storage I/O benchmarking (random read/write, configurable patterns and sizes)
-  - **dirty memory** — steady anonymous dirty-page workload for live migration stress testing (configure rate with `--env DIRTY_RATE_FRACTION`)
-  - **HammerDB** — real-world OLTP database load (PostgreSQL or SQL Server TPROC-C); use `--env VSTORM_SYNC_START=1` to [start all workload runs synchronously](docs/workload-result-sync-and-dashboard.md#synchronized-start-start-gate)
-  - See the [Workload](#workload) catalog for full details and examples.
+
+- **stress-ng** — CPU and memory stress testing (balanced, CPU-heavy, or memory-heavy profiles)
+- **fio** — storage I/O benchmarking (random read/write, configurable patterns and sizes)
+- **dirty memory** — steady anonymous dirty-page workload for live migration stress testing (configure rate with `--env DIRTY_RATE_FRACTION`)
+- **HammerDB** — real-world OLTP database load (PostgreSQL or SQL Server TPROC-C); use `--env VSTORM_SYNC_START=1` to [start all workload runs synchronously](docs/workload-result-sync-and-dashboard.md#synchronized-start-start-gate)
+- See the [Workload](#workload) catalog for full details and examples.
 
 **Self-built minimal guests** (high-density VM testing) — a stripped x86_64-only kernel and small rootfs (~80 MB per guest), so you can pack many VMs onto finite CPU and RAM and stress scheduling, networking, and storage. Host the disk where the cluster can import it (for example `--dv-url` or your DataSource). Example layout and image live under [`custom-build-images/`](custom-build-images/).
 
